@@ -531,12 +531,14 @@ describe('Zielkarte', () => {
     await tick();
     expect(calls.map((c) => c.url)).toEqual([
       '/api/board/entwurf',
+      `/api/board/${U(7)}/meilenstein`,
       '/api/board/projekt/neon/beziehung',
       `/api/board/${U(7)}/zuweisen`,
     ]);
     expect(calls[0].body).toMatchObject({ titel: 'Brückengeländer', abt: 'welt', projekt: 'neon' });
-    expect(calls[1].body).toEqual({ von: `karte:${U(7)}`, art: 'bezieht_sich_auf', nach: 'punkt:bruecke' });
-    expect(calls[2].body).toEqual({ an: 'dddddddd-1111-4111-8111-111111111111' });
+    expect(calls[1].body).toEqual({ meilenstein: 'bruecke' });
+    expect(calls[2].body).toEqual({ von: `karte:${U(7)}`, art: 'bezieht_sich_auf', nach: 'punkt:bruecke' });
+    expect(calls[3].body).toEqual({ an: 'dddddddd-1111-4111-8111-111111111111' });
 
     calls.length = 0;
     await click('#pbViews button:not([aria-pressed="true"])');

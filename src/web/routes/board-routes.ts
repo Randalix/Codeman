@@ -637,10 +637,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   // A card's milestone and "folgt aus" cards (`board meilenstein`): the provisional source until
   // Taskwarrior delivers milestones (tag meilenstein + depends). Any session; the newest counts.
+  // Joe from the board too (the map's "+ Aufgabe": the draft shows in its column at once), as Board.
   app.post('/api/board/:task/meilenstein', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
     const from = caller(req);
-    if (!from) {
+    const ui = !from && clickOrigin(req) === 'browser-ui';
+    if (!from && !ui) {
       reply.code(403);
       return createErrorResponse(
         ApiErrorCode.FORBIDDEN,
@@ -691,11 +693,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       }
       folgt.push(d.card.task);
     }
-    if (!limiter.take(from)) {
+    if (!limiter.take(from ?? 'browser')) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
     }
-    const session = ctx.sessions.get(from);
+    const session = from ? ctx.sessions.get(from) : undefined;
     const label = [
       body.meilenstein === null
         ? 'ohne Meilenstein'
@@ -719,11 +721,14 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           ...(body.meilenstein !== undefined ? { key: body.meilenstein as string | null } : {}),
           ...(folgt.length || body.folgt !== undefined ? { folgt } : {}),
         },
-        autor: {
-          session: from,
-          name: session?.name ?? from.slice(0, 8),
-          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
-        },
+        autor: from
+          ? {
+              session: from,
+              name: session?.name ?? from.slice(0, 8),
+              ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+            }
+          : null,
+        ...(ui ? { ort: 'Board (Zielkarte)' } : {}),
       });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
       return { success: true, data: { id: entry.id, task: card.task, meilenstein: entry.meilenstein } };

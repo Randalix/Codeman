@@ -940,7 +940,7 @@ describe('board milestones (meilenstein) and the project map', () => {
   const map = async () => (await h.app.inject({ method: 'GET', url: '/api/board/projekt/neon/karte' })).json().data;
 
   it('a session sets a milestone and folgt; the map shows them vorläufig; unknown keys and self-follow refused', async () => {
-    expect((await setMs('3f2a', { meilenstein: 'l6-10' }, asUi)).statusCode).toBe(403);
+    expect((await setMs('3f2a', { meilenstein: 'l6-10' }, {})).statusCode).toBe(403);
     const bad = await setMs('3f2a', { meilenstein: 'gibtsnicht' });
     expect(bad.statusCode).toBe(400);
     expect(bad.json().error).toContain('open: l6-10');
@@ -962,6 +962,10 @@ describe('board milestones (meilenstein) and the project map', () => {
     // The card itself carries the newest entry.
     const card = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
     expect(card.meilensteinEintrag).toMatchObject({ key: null, folgt: [T2], autor: 'welt-w2' });
+    // Joe from the board (the map's "+ Aufgabe") sets it too, as Board.
+    expect((await setMs('3f2a', { meilenstein: 'l6-10' }, asUi)).statusCode).toBe(200);
+    const viaUi = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
+    expect(viaUi.meilensteinEintrag).toMatchObject({ key: 'l6-10', autor: 'Board' });
     expect((await h.app.inject({ method: 'GET', url: '/api/board/projekt/gibtsnicht/karte' })).statusCode).toBe(404);
   });
 

@@ -259,12 +259,17 @@ Object.assign(CodemanApp.prototype, {
       }
       if (vor && projekt.value) {
         if (msSel?.value) {
+          // The milestone itself (the draft shows in its column at once) and the relation for the index.
+          const ms = await boardPost(`/api/board/${encodeURIComponent(task)}/meilenstein`, {
+            meilenstein: msSel.value,
+          });
+          if (!ms.ok) failed.push(`Meilenstein: ${ms.error}`);
           const z = await boardPost(`/api/board/projekt/${encodeURIComponent(projekt.value)}/beziehung`, {
             von: `karte:${task}`,
             art: 'bezieht_sich_auf',
             nach: `punkt:${msSel.value}`,
           });
-          if (!z.ok) failed.push(`Meilenstein: ${z.error}`);
+          if (!z.ok) failed.push(`Bezug: ${z.error}`);
         }
         const a = await boardPost(`/api/board/${encodeURIComponent(task)}/zuweisen`, vor.an ? { an: vor.an.id } : {});
         if (!a.ok) failed.push(`Zuweisen: ${a.error}`);
