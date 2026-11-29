@@ -92,6 +92,14 @@ The session's **todo list** (the Ralph panel in the web UI) is in the CLI too:
 work in every mode, tracker enabled or not; ids take a unique prefix as `ls` prints
 them (HTTP: `GET/POST /api/v1/sessions/:id/ralph-todos`, `POST|DELETE …/ralph-todos/:todoId`).
 
+The **problem board** (Taskwarrior tag `problem`, web UI opt-in) takes an agent's stations:
+`codeman agent board ls [--abt X] [--haengt]` / `show <task>` /
+`ursache|befund|fix|beleg|notiz <task> "<text>" [--datei <pfad>]… [--commit sha[@repo]]…`.
+The first line of the text is the title (a real line break, or `$'title\ntext'`). Each answers in one line. `beleg` needs `--datei` (checked where you run it). A `fix` without
+`--commit` shows yellow on the board. Approval (`abnahme`) and rework (`nachbessern`) are
+Joe's clicks in the browser and never a CLI verb. A rework reason arrives in your mailbox
+as `[Board-Klick] …`. A board approval is no release for merge, deploy or delete.
+
 **Coordinating workers: `codeman agent watch`** blocks until one of the sessions you
 spawned (or the ids you name) has finished its turn, is stuck on a permission/question
 dialog, or died, prints `IDLE`/`BLOCKED`/`EXITED`/`GONE` lines plus `cursor <n>`, and

@@ -1,0 +1,312 @@
+/**
+ * @fileoverview Problem board core (src/board/): append-only store, flow derivation,
+ * Taskwarrior source (cached, single-flight, wrapper only) and the service that joins them.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, statSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  BoardInputError,
+  BoardRateLimiter,
+  BoardStore,
+  MAX_ENTRIES_PER_PROBLEM,
+  normalizeRef,
+  type AppendInput,
+} from '../src/board/board-store.js';
+import { deriveFlow, STUCK_MS } from '../src/board/board-flow.js';
+import { parseTwTask, parseWrapperAnswer, TwSource, type ExecFn } from '../src/board/tw-source.js';
+import { BoardService, matchOwner, type BoardSessionView } from '../src/board/board-service.js';
+
+const T1 = '3f2a91c0-1111-4111-8111-000000000001';
+const T2 = '8c41d2e7-2222-4222-8222-000000000002';
+const AUTOR = { session: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'welt-w2' };
+const FILE = { art: 'datei', host: 'albus', pfad: '/x/beleg.mp4' };
+const COMMIT = { art: 'commit', sha: '9e1f2a7' };
+
+let dir: string;
+let clock: number;
+let store: BoardStore;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'board-core-'));
+  clock = Date.parse('2026-11-29T09:00:00Z');
+  store = new BoardStore(dir, { now: () => new Date(clock) });
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const add = (station: AppendInput['station'], text: string, extra: Partial<AppendInput> = {}) => {
+  clock += 60_000;
+  return store.append({ task: T1, station, text, autor: AUTOR, ...extra });
+};
+
+describe('BoardStore', () => {
+  it('appends JSONL with 0600, numbers entries and reads them back', () => {
+    expect(add('ursache', 'Zwei Decals').nr).toBe(1);
+    expect(add('befund', 'Ringe ab 40 m', { refs: [FILE] }).nr).toBe(2);
+    const file = join(dir, `${T1}.jsonl`);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(2);
+    const entries = store.read(T1);
+    expect(entries.map((e) => e.station)).toEqual(['ursache', 'befund']);
+    expect(entries[1].refs).toEqual([FILE]);
+    expect(store.tasks()).toEqual([T1]);
+  });
+
+  it('refuses a non-uuid task, empty or oversized text and bad refs', () => {
+    expect(() => store.append({ task: '3f2a', station: 'fix', text: 'x', autor: AUTOR })).toThrow(BoardInputError);
+    expect(() => add('fix', '   ')).toThrow(BoardInputError);
+    expect(() => add('fix', 'x'.repeat(2001))).toThrow(BoardInputError);
+    expect(() => add('fix', 'x', { refs: [{ art: 'datei', host: 'a', pfad: 'relativ' }] })).toThrow(BoardInputError);
+    expect('error' in normalizeRef({ art: 'commit', sha: 'zz' })).toBe(true);
+    expect(normalizeRef({ art: 'commit', sha: 'ABCDEF1', repo: 'nightburn' })).toEqual({
+      art: 'commit',
+      sha: 'abcdef1',
+      repo: 'nightburn',
+    });
+  });
+
+  it('skips corrupt lines and lines with a foreign task', () => {
+    add('ursache', 'a');
+    appendFileSync(join(dir, `${T1}.jsonl`), '{kaputt\n' + JSON.stringify({ v: 1, task: T2, station: 'fix' }) + '\n');
+    add('befund', 'b');
+    expect(store.read(T1).map((e) => e.text)).toEqual(['a', 'b']);
+  });
+
+  it('stops at the per-problem cap with kind "full"', () => {
+    for (let i = 0; i < MAX_ENTRIES_PER_PROBLEM; i++) add('notiz', `n${i}`);
+    try {
+      add('notiz', 'zu viel');
+      expect.unreachable();
+    } catch (e) {
+      expect((e as BoardInputError).kind).toBe('full');
+    }
+  });
+
+  it('strips control characters from a click origin', () => {
+    const { entry } = add('abnahme', 'ok', {
+      autor: null,
+      klick: { quelle: 'api', ua: 'curl\n\u001b[31mX', ip: '127.0.0.1' },
+    });
+    expect(entry.klick?.ua).not.toMatch(/[\n\u001b]/);
+  });
+});
+
+describe('BoardRateLimiter', () => {
+  it('allows max per window per key', () => {
+    let t = 0;
+    const l = new BoardRateLimiter(2, 1000, () => t);
+    expect([l.take('a'), l.take('a'), l.take('a'), l.take('b')]).toEqual([true, true, false, true]);
+    t = 1001;
+    expect(l.take('a')).toBe(true);
+  });
+});
+
+describe('deriveFlow', () => {
+  const now = () => clock;
+
+  it('shows placeholders, then an open approval once evidence is complete', () => {
+    add('ursache', 'U');
+    let f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.nodes.filter((n) => n.empty).map((n) => n.station)).toEqual(['befund', 'fix', 'beleg', 'abnahme']);
+    expect(f.category).toBe('run');
+    add('befund', 'B');
+    add('fix', 'F', { refs: [COMMIT] });
+    add('beleg', 'E', { refs: [FILE] });
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.waitNodeId).toMatch(/^offen-/);
+    expect(f.category).toBe('wait');
+  });
+
+  it('warns about a fix without commit, evidence without file and evidence older than the fix', () => {
+    add('fix', 'F');
+    add('beleg', 'E', { refs: [COMMIT] });
+    const f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.nodes.find((n) => n.station === 'fix')?.warn).toBe('Fix ohne Commit');
+    expect(f.nodes.find((n) => n.station === 'beleg' && !n.empty)?.warn).toBe('Beleg ohne Datei');
+    expect(f.waitNodeId).toBeNull();
+  });
+
+  it('rework starts a new round at fix; approval closes it', () => {
+    add('ursache', 'U');
+    add('befund', 'B');
+    add('fix', 'F1', { refs: [COMMIT] });
+    add('beleg', 'E1', { refs: [FILE] });
+    add('nachbessern', 'bei 0:13 noch sichtbar', { autor: null, ort: 'Board', klick: { quelle: 'browser-ui' } });
+    let f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.rounds).toBe(2);
+    expect(f.category).toBe('run');
+    expect(f.nodes.find((n) => n.station === 'abnahme' && n.state === 'bad')).toBeTruthy();
+    add('fix', 'F2', { refs: [COMMIT] });
+    add('beleg', 'E2', { refs: [FILE] });
+    expect(deriveFlow(store.read(T1), { now: now() }).category).toBe('wait');
+    add('abnahme', 'Board-Abnahme', { autor: null, ort: 'Board (Kopfzeile)', klick: { quelle: 'browser-ui' } });
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.category).toBe('ok');
+    expect(f.waitNodeId).toBeNull();
+    const ok = f.nodes.find((n) => n.state === 'ok');
+    expect(ok?.via).toBe('Board (Kopfzeile)');
+    expect(ok?.klick).toBe('browser-ui');
+  });
+
+  it('notes stay out of the flow', () => {
+    add('notiz', 'warte auf Refactor');
+    const f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.notes).toHaveLength(1);
+    expect(f.nodes.some((n) => !n.empty)).toBe(false);
+  });
+
+  it('is stuck after 48 h without an entry', () => {
+    add('ursache', 'U');
+    expect(deriveFlow(store.read(T1), { now: clock + STUCK_MS + 1 }).category).toBe('stuck');
+  });
+});
+
+describe('tw-source', () => {
+  it('parses tasks; owner from field or newest owner annotation', () => {
+    expect(parseTwTask({ uuid: T1, description: 'x', tags: ['problem'], owner: 'welt-w2' })?.owner).toBe('welt-w2');
+    const viaAnno = parseTwTask({
+      uuid: T1,
+      description: 'x',
+      annotations: [
+        { entry: '20261128T100000Z', description: 'owner alt-w1' },
+        { entry: '20261129T100000Z', description: 'owner neu-w2' },
+      ],
+    });
+    expect(viaAnno?.owner).toBe('neu-w2');
+    expect(parseTwTask({ uuid: 'nope', description: 'x' })).toBeNull();
+  });
+
+  it('reads the wrapper answer shapes and errors', () => {
+    expect(parseWrapperAnswer(JSON.stringify({ ok: true, ergebnis: [{ uuid: T1, description: 'a' }] }))).toHaveLength(
+      1
+    );
+    expect(
+      parseWrapperAnswer(JSON.stringify({ ok: true, ergebnis: { tasks: [{ uuid: T1, description: 'a' }] } }))
+    ).toHaveLength(1);
+    expect(parseWrapperAnswer(JSON.stringify({ fehler: 'rate' }))).toEqual({ error: expect.stringContaining('rate') });
+    expect('error' in (parseWrapperAnswer('kein json') as object)).toBe(true);
+  });
+
+  it('is unconfigured without board.json and never execs then', async () => {
+    let calls = 0;
+    const exec: ExecFn = async () => {
+      calls++;
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    const tw = new TwSource({ loadConfig: () => null, exec });
+    expect((await tw.get()).state).toBe('unconfigured');
+    expect(calls).toBe(0);
+  });
+
+  it('sends list tag problem on stdin, caches for the TTL and shares one read', async () => {
+    let t = 0;
+    const seen: { argv: string[]; stdin: string }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const exec: ExecFn = async (argv, stdin) => {
+      seen.push({ argv, stdin });
+      await gate;
+      return { code: 0, stdout: JSON.stringify({ ok: true, ergebnis: [{ uuid: T1, description: 'a' }] }), stderr: '' };
+    };
+    const tw = new TwSource({
+      loadConfig: () => ({ taskwarrior: { argv: ['/bin/wrapper'], limit: 50 } }),
+      exec,
+      now: () => t,
+    });
+    const a = tw.get();
+    const b = tw.get();
+    release();
+    const [ra, rb] = await Promise.all([a, b]);
+    expect(ra).toBe(rb);
+    expect(ra.state).toBe('ok');
+    expect(seen).toHaveLength(1);
+    expect(JSON.parse(seen[0].stdin)).toEqual({ cmd: 'list', tag: 'problem', limit: 50 });
+    t = 30_000;
+    await tw.get();
+    expect(tw.reads).toBe(1);
+    t = 61_000;
+    await tw.get();
+    expect(tw.reads).toBe(2);
+  });
+
+  it('keeps the last good list as stale when a later read fails, and caches the failure', async () => {
+    let t = 0;
+    let fail = false;
+    const exec: ExecFn = async () =>
+      fail
+        ? { code: 2, stdout: JSON.stringify({ fehler: 'kaputt' }), stderr: '' }
+        : { code: 0, stdout: JSON.stringify({ ok: true, ergebnis: [{ uuid: T1, description: 'a' }] }), stderr: '' };
+    const tw = new TwSource({ loadConfig: () => ({ taskwarrior: { argv: ['/w'] } }), exec, now: () => t });
+    await tw.get();
+    fail = true;
+    t = 61_000;
+    const s = await tw.get();
+    expect(s.state).toBe('stale');
+    expect(s.tasks).toHaveLength(1);
+    t = 62_000;
+    await tw.get();
+    expect(tw.reads).toBe(2);
+  });
+});
+
+describe('BoardService', () => {
+  const sessions: BoardSessionView[] = [
+    { id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'welt-w2', status: 'idle', suspended: false },
+  ];
+  const twWith = (tasks: object[]) =>
+    new TwSource({
+      loadConfig: () => ({ taskwarrior: { argv: ['/w'] } }),
+      exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, ergebnis: tasks }), stderr: '' }),
+    });
+
+  it('matches owners by name (case-insensitive) or an 8+ id prefix', () => {
+    expect(matchOwner('WELT-w2', sessions)?.id).toBe(sessions[0].id);
+    expect(matchOwner('aaaaaaaa', sessions)?.id).toBe(sessions[0].id);
+    expect(matchOwner('aaaa', sessions)).toBeNull();
+  });
+
+  it('resolves prefixes, refuses ambiguity, allows a new full uuid only on request', async () => {
+    const svc = new BoardService(
+      store,
+      twWith([
+        { uuid: T1, description: 'a' },
+        { uuid: '3f2a0000-0000-4000-8000-000000000009', description: 'b' },
+      ]),
+      () => sessions
+    );
+    const snap = await svc.snapshot();
+    expect(svc.resolve('3f2a91', snap)).toEqual({ task: T1 });
+    expect(svc.resolve('3f2a', snap)).toMatchObject({ error: 'ambiguous' });
+    expect(svc.resolve('xyz', snap)).toMatchObject({ error: 'invalid' });
+    expect(svc.resolve(T2, snap)).toMatchObject({ error: 'none' });
+    expect(svc.resolve(T2, snap, { allowNew: true })).toEqual({ task: T2 });
+  });
+
+  it('lists TW problems and protocol-only problems; owner joined to a live session', async () => {
+    store.append({ task: T2, station: 'ursache', text: 'nur Protokoll', autor: AUTOR, titel: 'Heli' });
+    const svc = new BoardService(
+      store,
+      twWith([{ uuid: T1, description: 'Kegel', project: 'neon.welt', tags: ['problem', 'joe_ok'], owner: 'welt-w2' }]),
+      () => sessions,
+      () => clock
+    );
+    const { cards, tw } = await svc.list();
+    expect(tw.state).toBe('ok');
+    const k = cards.find((c) => c.task === T1)!;
+    // joe_ok is a badge only: it never approves.
+    expect(k).toMatchObject({ abt: 'welt', joeOk: true, category: 'run' });
+    expect(k.owner?.session?.id).toBe(sessions[0].id);
+    const h = cards.find((c) => c.task === T2)!;
+    expect(h).toMatchObject({ twMissing: true, title: 'Heli' });
+  });
+
+  it('a TW problem without entries for 48 h is stuck', async () => {
+    const svc = new BoardService(
+      store,
+      twWith([{ uuid: T1, description: 'a', modified: '20261127T000000Z' }]),
+      () => [],
+      () => clock
+    );
+    expect((await svc.list()).cards[0].category).toBe('stuck');
+  });
+});

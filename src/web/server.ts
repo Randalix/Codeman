@@ -154,6 +154,7 @@ import { composerIsEmpty, plainFrame } from '../session-submit-verifier.js';
 import { detectUsageLimitPause } from '../usage-limit-patterns.js';
 import { EditHistorySync, remoteTranscriptIds } from './edit-history-sync.js';
 import { EditHistoryStore } from '../edit-history-store.js';
+import { createBoard } from '../board/board-wiring.js';
 import { probeLocalPaths, readClaudeEditSources, resolveClaudeTranscript } from '../edit-history-local-source.js';
 import {
   remoteLocateClaudeTranscript,
@@ -250,6 +251,7 @@ import {
   registerReadMyMindRoutes,
   registerGitStatusRoutes,
   registerEditHistoryRoutes,
+  registerBoardRoutes,
   registerStatusTelemetryRoutes,
   registerSystemRoutes,
   registerCaseRoutes,
@@ -1493,6 +1495,8 @@ export class WebServer extends EventEmitter {
     registerReadMyMindRoutes(this.app, ctx);
     registerGitStatusRoutes(this.app, ctx);
     registerEditHistoryRoutes(this.app, ctx, this.editHistorySync);
+    // Downstream (Randalix fork): problem board. Reads Taskwarrior only on request (src/board/).
+    registerBoardRoutes(this.app, ctx, { ...createBoard(() => this.sessions.values()), nudger: this.inboxNudger });
     // Git fetch on an interval: this is only the wake-up, the scheduler itself decides what is due. Off in
     // tests for the same reason as the polls below: a test drives `tick()` directly instead of waiting on
     // a timer the harness would have to keep alive. The setting is read FRESH inside `tick()`, so turning

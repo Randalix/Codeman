@@ -1,0 +1,818 @@
+/**
+ * @fileoverview Problem board (downstream, Randalix fork): a full-screen panel showing every
+ * problem (Taskwarrior tag `problem`) as a flow Ursache → Befund → Fix → Beleg → Abnahme, after
+ * the prototype Joe approved (board-workflow/prototyp/problem-board.html).
+ *
+ * OPTIONAL and per-device: localStorage `codeman-board-enabled` (App Settings → Header chip
+ * "Problem board"), default OFF. While off, the header button is hidden and nothing is fetched.
+ *
+ * Reads only when it is open: `GET /api/board` and `GET /api/board/:task` on open, on a manual
+ * reload, and (debounced) on the SSE event `board:updated`. No poll: the server's Taskwarrior
+ * read is cached and shared, and the wrapper's read budget is common to all agents.
+ *
+ * Writes: only Joe's two clicks, approve (with a confirm tap) and send back (with a reason),
+ * `POST /api/board/:task/klick` with the `X-Codeman-Board-Ui: 1` marker. A click is an
+ * approval like the approval page, NEVER a release for merge, deploy or deletion. The
+ * Taskwarrior tag `joe_ok` shows as a badge, display only until its protection is verified.
+ *
+ * Everything from the server is untrusted text: written with `textContent`, never `innerHTML`.
+ *
+ * @mixin Extends CodemanApp.prototype via Object.assign
+ * @dependency app.js (this.sessions, this.selectSession), api-client.js (_apiJson), panels-ui.js (openFilePreview)
+ * @loadorder after edit-history-ui.js
+ */
+
+const BOARD_ENABLED_KEY = 'codeman-board-enabled';
+const BOARD_SSE_DEBOUNCE_MS = 400;
+const BOARD_ST = ['ursache', 'befund', 'fix', 'beleg', 'abnahme'];
+const BOARD_ST_LABEL = { ursache: 'Ursache', befund: 'Befund', fix: 'Fix', beleg: 'Beleg', abnahme: 'Abnahme' };
+const BOARD_FILTERS = [
+  { k: 'alle', t: 'Alle' },
+  { k: 'wait', t: 'Wartet auf dich' },
+  { k: 'run', t: 'In Arbeit' },
+  { k: 'stuck', t: 'Hängt > 48 h' },
+  { k: 'ok', t: 'Abgenommen' },
+];
+const BOARD_SVG_NS = 'http://www.w3.org/2000/svg';
+
+function boardEl(tag, cls, txt) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt != null) e.textContent = txt;
+  return e;
+}
+
+function boardTime(iso, withDate) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  const t = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return withDate ? `${p(d.getDate())}.${p(d.getMonth() + 1)}. ${t}` : t;
+}
+
+/** A rework the owner cannot see yet: it sleeps, is offline, or has no session. Null when fine. */
+function boardReworkWaits(c) {
+  if (!c.reworkOpen) return null;
+  const s = c.owner?.session;
+  if (!s) return 'Owner ohne Session, Post an Koordinator';
+  if (s.status === 'sleep') return 'Owner schläft, Post wartet';
+  if (s.status === 'gone') return 'Owner offline, Post wartet';
+  return null;
+}
+
+function boardAge(iso) {
+  if (!iso) return '–';
+  const h = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 3600000));
+  if (h < 1) return 'unter 1 h';
+  return h < 48 ? `${h} h` : `${Math.round(h / 24)} Tagen`;
+}
+
+function boardFileKind(pfad) {
+  const ext = (pfad.split('.').pop() || '').toLowerCase();
+  if (['mp4', 'webm', 'mov', 'mkv'].includes(ext)) return 'video';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif'].includes(ext)) return 'bild';
+  if (['csv', 'tsv', 'json', 'log', 'txt'].includes(ext)) return 'daten';
+  return 'datei';
+}
+
+Object.assign(CodemanApp.prototype, {
+  isBoardEnabled() {
+    try {
+      return localStorage.getItem(BOARD_ENABLED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  },
+
+  setBoardEnabled(on) {
+    try {
+      localStorage.setItem(BOARD_ENABLED_KEY, on ? '1' : '0');
+    } catch {
+      /* blocked storage: applies to this page only */
+    }
+    this._boardEnabledOverride = !!on;
+    this.applyBoardVisibility();
+  },
+
+  applyBoardVisibility() {
+    const on = this._boardEnabledOverride ?? this.isBoardEnabled();
+    document.getElementById('problemBoardBtn')?.classList.toggle('btn-problem-board--hidden', !on);
+    const chip = document.getElementById('appSettingsShowProblemBoard');
+    if (chip) chip.checked = on;
+    if (!on) this.closeBoard();
+  },
+
+  // ── Open / close ─────────────────────────────────────────────────────────
+
+  toggleBoard() {
+    if (this._board?.open) this.closeBoard();
+    else this.openBoard();
+  },
+
+  openBoard() {
+    if (!this._board) this._board = { filter: 'alle', task: null, nid: null, list: null, detail: null, epoch: 0 };
+    const b = this._board;
+    b.open = true;
+    let root = document.getElementById('problemBoard');
+    if (!root) root = this._buildBoardShell();
+    root.hidden = false;
+    document.getElementById('problemBoardBtn')?.setAttribute('aria-expanded', 'true');
+    if (!this._boardKeyHandler) {
+      this._boardKeyHandler = (ev) => {
+        if (
+          ev.key === 'Escape' &&
+          this._board?.open &&
+          !document.getElementById('filePreviewOverlay')?.classList.contains('visible')
+        ) {
+          this.closeBoard();
+        }
+      };
+      document.addEventListener('keydown', this._boardKeyHandler);
+    }
+    if (!this._boardResize) {
+      let rz;
+      this._boardResize = () => {
+        clearTimeout(rz);
+        rz = setTimeout(() => this._board?.open && this._renderBoardFlow(), 120);
+      };
+      window.addEventListener('resize', this._boardResize);
+    }
+    this._renderBoard();
+    this.loadBoard();
+  },
+
+  closeBoard() {
+    if (!this._board?.open) return;
+    this._board.open = false;
+    const root = document.getElementById('problemBoard');
+    if (root) root.hidden = true;
+    document.getElementById('problemBoardBtn')?.setAttribute('aria-expanded', 'false');
+  },
+
+  _buildBoardShell() {
+    const root = boardEl('div', 'pb-root');
+    root.id = 'problemBoard';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-label', 'Problem-Board');
+    root.hidden = true;
+    const top = boardEl('header', 'pb-top');
+    const h1 = boardEl('h1', null, 'Problem-Board');
+    h1.append(boardEl('span', null, ' · Taskwarrior'));
+    const tw = boardEl('span', 'pb-badge');
+    tw.id = 'pbTwState';
+    const filters = boardEl('div', 'pb-filters');
+    filters.id = 'pbFilters';
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Filter');
+    const reload = boardEl('button', 'pb-chip', 'Neu laden');
+    reload.type = 'button';
+    reload.onclick = () => this.loadBoard();
+    const close = boardEl('button', 'pb-chip pb-close', 'Schließen ✕');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Problem-Board schließen');
+    close.onclick = () => this.closeBoard();
+    top.append(h1, tw, filters, reload, close);
+    const warn = boardEl('p', 'pb-banner');
+    warn.id = 'pbBanner';
+    warn.hidden = true;
+    const app = boardEl('main', 'pb-app');
+    const list = boardEl('nav', 'pb-list');
+    list.id = 'pbList';
+    list.setAttribute('aria-label', 'Probleme');
+    const board = boardEl('section', 'pb-board');
+    board.setAttribute('aria-live', 'polite');
+    const head = boardEl('div', 'pb-board-h');
+    head.id = 'pbHead';
+    const scroll = boardEl('div', 'pb-scroll');
+    const flow = boardEl('div', 'pb-flow');
+    flow.id = 'pbFlow';
+    scroll.append(flow);
+    const legend = boardEl('div', 'pb-legend');
+    for (const [cls, t] of [
+      ['', 'Eintrag vorhanden'],
+      ['e', 'fehlt noch'],
+      ['w', 'wartet auf dich'],
+      ['y', 'Lücke (z. B. Beleg älter als Fix)'],
+      ['g', 'abgenommen'],
+      ['r', 'nachbessern'],
+    ]) {
+      const s = boardEl('span');
+      s.append(boardEl('b', cls), document.createTextNode(t));
+      legend.append(s);
+    }
+    board.append(head, scroll, legend);
+    const detail = boardEl('aside', 'pb-detail');
+    detail.id = 'pbDetail';
+    detail.setAttribute('aria-label', 'Details');
+    app.append(list, board, detail);
+    const toast = boardEl('div', 'pb-toast');
+    toast.id = 'pbToast';
+    toast.hidden = true;
+    root.append(top, warn, app, toast);
+    document.body.append(root);
+    return root;
+  },
+
+  // ── Data ─────────────────────────────────────────────────────────────────
+
+  async loadBoard() {
+    const b = this._board;
+    if (!b?.open) return;
+    const epoch = ++b.epoch;
+    const list = await this._apiJson('/api/board');
+    if (epoch !== b.epoch || !b.open) return;
+    if (!list) {
+      b.error = 'Board konnte nicht geladen werden.';
+      this._renderBoard();
+      return;
+    }
+    b.error = null;
+    b.list = list;
+    const cards = this._boardVisibleCards();
+    if (!b.task || !list.cards.some((c) => c.task === b.task)) {
+      b.task = (cards[0] || list.cards[0])?.task ?? null;
+      b.nid = null;
+    }
+    await this._loadBoardDetail(epoch);
+  },
+
+  async _loadBoardDetail(epoch = this._board?.epoch) {
+    const b = this._board;
+    if (!b?.task) {
+      b.detail = null;
+      this._renderBoard();
+      return;
+    }
+    const d = await this._apiJson(`/api/board/${encodeURIComponent(b.task)}`);
+    if (epoch !== b.epoch || !b.open) return;
+    b.detail = d;
+    if (d && (!b.nid || !d.flow.nodes.some((n) => n.id === b.nid))) {
+      const w = d.flow.nodes.find((n) => n.state === 'wait');
+      const filled = d.flow.nodes.filter((n) => !n.empty);
+      b.nid = (w || filled[filled.length - 1] || d.flow.nodes[0])?.id ?? null;
+    }
+    this._renderBoard();
+  },
+
+  /** SSE `board:updated` ({ task }): reload while open, debounced. */
+  _onBoardUpdated() {
+    if (!this._board?.open) return;
+    clearTimeout(this._boardDebounce);
+    this._boardDebounce = setTimeout(() => this.loadBoard(), BOARD_SSE_DEBOUNCE_MS);
+  },
+
+  _boardVisibleCards() {
+    const b = this._board;
+    const cards = b.list?.cards ?? [];
+    return b.filter === 'alle' ? cards : cards.filter((c) => c.category === b.filter);
+  },
+
+  // ── Render ───────────────────────────────────────────────────────────────
+
+  _renderBoard() {
+    if (!this._board?.open) return;
+    this._renderBoardTop();
+    this._renderBoardList();
+    this._renderBoardHead();
+    this._renderBoardFlow();
+    this._renderBoardDetail();
+  },
+
+  _renderBoardTop() {
+    const b = this._board;
+    const tw = b.list?.tw;
+    const badge = document.getElementById('pbTwState');
+    const banner = document.getElementById('pbBanner');
+    if (badge) {
+      const word = !tw
+        ? 'lädt …'
+        : tw.state === 'ok'
+          ? `Taskwarrior ${boardTime(new Date(tw.fetchedAt).toISOString())}`
+          : `Taskwarrior: ${tw.state}`;
+      badge.textContent = word;
+      badge.classList.toggle('pb-badge--warn', !!tw && tw.state !== 'ok');
+    }
+    if (banner) {
+      let text = '';
+      if (b.error) text = b.error;
+      else if (tw?.state === 'unconfigured') {
+        text =
+          'Taskwarrior ist nicht verbunden (Wrapper v8 und Leseschlüssel fehlen noch). Gezeigt werden nur Probleme aus dem Board-Protokoll.';
+      } else if (tw?.state === 'error' || tw?.state === 'stale') {
+        text = `Taskwarrior nicht erreichbar${tw.state === 'stale' ? ', letzter Stand' : ''}: ${tw.error || 'unbekannter Fehler'}`;
+      }
+      banner.textContent = text;
+      banner.hidden = !text;
+    }
+    const box = document.getElementById('pbFilters');
+    if (!box) return;
+    box.replaceChildren();
+    const cards = b.list?.cards ?? [];
+    for (const f of BOARD_FILTERS) {
+      const n = f.k === 'alle' ? cards.length : cards.filter((c) => c.category === f.k).length;
+      const btn = boardEl('button', 'pb-chip', f.t);
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(b.filter === f.k));
+      btn.append(boardEl('span', 'pb-n', String(n)));
+      btn.onclick = () => {
+        b.filter = f.k;
+        const vis = this._boardVisibleCards();
+        if (vis.length && !vis.some((c) => c.task === b.task)) {
+          b.task = vis[0].task;
+          b.nid = null;
+          this._loadBoardDetail();
+        }
+        this._renderBoard();
+      };
+      box.append(btn);
+    }
+  },
+
+  _boardAgentEl(owner) {
+    const s = boardEl('span', 'pb-agent');
+    const st = owner?.session?.status;
+    const d = boardEl(
+      'span',
+      `pb-sd ${st === 'busy' ? 'busy' : st === 'sleep' ? 'sleep' : st === 'gone' ? 'gone' : ''}`
+    );
+    d.title = !owner?.session
+      ? 'keine Codeman-Session'
+      : st === 'busy'
+        ? 'arbeitet'
+        : st === 'sleep'
+          ? 'schläft'
+          : st === 'gone'
+            ? 'beendet'
+            : 'frei';
+    s.append(d, boardEl('span', null, owner?.name ?? 'kein Zuständiger'));
+    return s;
+  },
+
+  _boardCatPill(c) {
+    if (c.category === 'wait') return boardEl('span', 'pb-pill wait', 'wartet auf dich');
+    if (c.category === 'ok') return boardEl('span', 'pb-pill ok', 'abgenommen');
+    if (c.category === 'stuck') return boardEl('span', 'pb-pill warn', `hängt ${boardAge(c.lastActivity)}`);
+    return boardEl('span', 'pb-pill run', 'in Arbeit');
+  },
+
+  _renderBoardList() {
+    const b = this._board;
+    const box = document.getElementById('pbList');
+    if (!box) return;
+    box.replaceChildren(boardEl('h2', null, 'Probleme'));
+    if (!b.list) {
+      box.append(boardEl('p', 'pb-note', 'Lädt …'));
+      return;
+    }
+    for (const c of this._boardVisibleCards()) {
+      const btn = boardEl('button', 'pb-pcard');
+      btn.type = 'button';
+      btn.setAttribute('aria-current', String(c.task === b.task));
+      btn.append(boardEl('span', 'pb-t', c.title));
+      const dots = boardEl('span', 'pb-dots');
+      c.dots.forEach((cls, i) => {
+        const d = boardEl('i', cls);
+        d.title = BOARD_ST_LABEL[BOARD_ST[i]];
+        dots.append(d);
+      });
+      const meta = boardEl('span', 'pb-meta');
+      meta.append(this._boardCatPill(c), this._boardAgentEl(c.owner), boardEl('span', 'pb-mono', c.task.slice(0, 8)));
+      if (c.joeOk) meta.append(boardEl('span', 'pb-pill tw', 'joe_ok'));
+      const waits = boardReworkWaits(c);
+      if (waits) meta.append(boardEl('span', 'pb-pill warn', waits));
+      btn.append(dots, meta);
+      btn.onclick = () => {
+        b.task = c.task;
+        b.nid = null;
+        this._renderBoardList();
+        this._loadBoardDetail();
+      };
+      box.append(btn);
+    }
+    if (box.children.length === 1) {
+      box.append(
+        boardEl(
+          'p',
+          'pb-note',
+          b.list.cards.length
+            ? 'Keine Probleme in diesem Filter.'
+            : 'Noch keine Probleme. Agenten tragen sie mit `codeman agent board …` ein.'
+        )
+      );
+    }
+  },
+
+  _boardCurrent() {
+    const d = this._board?.detail;
+    return d && d.card.task === this._board.task ? d : null;
+  },
+
+  _renderBoardHead() {
+    const h = document.getElementById('pbHead');
+    if (!h) return;
+    h.replaceChildren();
+    const d = this._boardCurrent();
+    if (!d) return;
+    const c = d.card;
+    h.append(boardEl('h2', null, c.title));
+    const acts = boardEl('div', 'pb-actions');
+    const w = d.flow.nodes.find((n) => n.state === 'wait');
+    if (w) {
+      const a = boardEl('button', 'pb-btn primary', 'Abnehmen');
+      a.type = 'button';
+      this._boardArmConfirm(a, () => this._boardClick('abnahme', 'Board (Kopfzeile)'));
+      const r = boardEl('button', 'pb-btn danger', 'Nachbessern …');
+      r.type = 'button';
+      r.onclick = () => {
+        this._board.nid = w.id;
+        this._renderBoard();
+        setTimeout(() => document.getElementById('pbReason')?.focus(), 0);
+      };
+      acts.append(a, r);
+    }
+    const sid = c.owner?.session?.id;
+    const go = boardEl('button', 'pb-btn', 'Zum Agenten ↗');
+    go.type = 'button';
+    go.disabled = !sid;
+    if (!sid) go.title = 'Keine passende Codeman-Session';
+    go.onclick = () => {
+      if (!sid) return;
+      this.closeBoard();
+      this.selectSession(sid);
+    };
+    acts.append(go);
+    h.append(acts);
+    const sub = boardEl('div', 'pb-sub');
+    sub.append(this._boardAgentEl(c.owner), boardEl('span', 'pb-mono', `Taskwarrior ${c.task}`));
+    if (c.abt) sub.append(boardEl('span', null, `Abteilung ${c.abt}`));
+    if (c.twMissing) sub.append(boardEl('span', 'pb-pill warn', 'nicht in der Taskwarrior-Liste'));
+    if (c.joeOk) sub.append(boardEl('span', 'pb-pill tw', 'joe_ok per Login · nur Anzeige, Absicherung ungeprüft'));
+    const waits = boardReworkWaits(c);
+    if (waits) sub.append(boardEl('span', 'pb-pill warn', waits));
+    sub.append(boardEl('span', null, `letzte Änderung vor ${boardAge(c.lastActivity)}`));
+    h.append(sub);
+  },
+
+  _renderBoardFlow() {
+    const flow = document.getElementById('pbFlow');
+    if (!flow) return;
+    flow.replaceChildren();
+    const d = this._boardCurrent();
+    if (!d) return;
+    const nodes = d.flow.nodes;
+    const vertical = window.matchMedia('(max-width: 760px)').matches;
+    const lanes = Math.max(0, ...nodes.map((n) => n.lane)) + 1;
+    if (vertical) {
+      flow.style.gridTemplateColumns = `repeat(${lanes}, 196px)`;
+      flow.style.gridTemplateRows = '';
+    } else {
+      flow.style.gridTemplateColumns = 'repeat(5, 196px)';
+      flow.style.gridTemplateRows = `auto repeat(${lanes}, auto)`;
+      BOARD_ST.forEach((s, i) => {
+        const c = boardEl('div', 'pb-colh', BOARD_ST_LABEL[s]);
+        c.style.gridColumn = String(i + 1);
+        c.style.gridRow = '1';
+        if (s === 'abnahme') c.append(boardEl('small', null, 'nur Joe'));
+        flow.append(c);
+      });
+    }
+    const svg = document.createElementNS(BOARD_SVG_NS, 'svg');
+    svg.classList.add('pb-edges');
+    flow.append(svg);
+    const els = {};
+    for (const n of nodes) {
+      const col = BOARD_ST.indexOf(n.station);
+      const btn = boardEl('button', 'pb-node');
+      btn.type = 'button';
+      if (n.empty) btn.classList.add('empty');
+      if (n.state) btn.classList.add(n.state);
+      if (n.warn) btn.classList.add('warn');
+      if (n.id === this._board.nid) btn.classList.add('sel');
+      if (vertical) {
+        btn.style.gridColumn = String(n.lane + 1);
+        btn.style.gridRow = String(col + 1);
+      } else {
+        btn.style.gridColumn = String(col + 1);
+        btn.style.gridRow = String(n.lane + 2);
+      }
+      const stl = boardEl('span', 'pb-st');
+      stl.append(boardEl('span', null, BOARD_ST_LABEL[n.station]));
+      if (n.ts) stl.append(boardEl('span', 'pb-mono', boardTime(n.ts, false)));
+      btn.append(stl, boardEl('span', 'pb-nt', n.title));
+      const nb = boardEl('span', 'pb-nb');
+      const who = n.autor?.name ?? (n.via ? 'Board-Klick' : null);
+      if (who) nb.append(boardEl('span', null, n.via ? `${who} · ${n.via}` : who));
+      for (const r of n.refs || []) if (r.art === 'commit') nb.append(boardEl('span', 'pb-mono', r.sha.slice(0, 7)));
+      if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
+      if (nb.childNodes.length) btn.append(nb);
+      const files = (n.refs || []).filter((r) => r.art === 'datei');
+      if (files.length) {
+        const m = boardEl('span', 'pb-mini');
+        files.slice(0, 3).forEach((f) => m.append(boardEl('span', `pb-thumb ${boardFileKind(f.pfad)}`)));
+        btn.append(m);
+      }
+      btn.setAttribute('aria-label', `${BOARD_ST_LABEL[n.station]}: ${n.title}`);
+      if (n.empty) btn.disabled = true;
+      else
+        btn.onclick = () => {
+          this._board.nid = n.id;
+          this._renderBoardFlow();
+          this._renderBoardDetail();
+        };
+      flow.append(btn);
+      els[n.id] = btn;
+    }
+    requestAnimationFrame(() => this._boardDrawEdges(nodes, svg, els, vertical, flow));
+  },
+
+  _boardDrawEdges(nodes, svg, els, vertical, flow) {
+    const fr = flow.getBoundingClientRect();
+    svg.setAttribute('width', String(flow.scrollWidth));
+    svg.setAttribute('height', String(flow.scrollHeight));
+    svg.replaceChildren();
+    const defs = document.createElementNS(BOARD_SVG_NS, 'defs');
+    const mk = document.createElementNS(BOARD_SVG_NS, 'marker');
+    for (const [k, v] of [
+      ['id', 'pbArr'],
+      ['viewBox', '0 0 10 10'],
+      ['refX', '9'],
+      ['refY', '5'],
+      ['markerWidth', '7'],
+      ['markerHeight', '7'],
+      ['orient', 'auto-start-reverse'],
+    ])
+      mk.setAttribute(k, v);
+    const tip = document.createElementNS(BOARD_SVG_NS, 'path');
+    tip.setAttribute('d', 'M0,0 L10,5 L0,10 z');
+    tip.setAttribute('fill', 'var(--pb-edge)');
+    mk.append(tip);
+    defs.append(mk);
+    svg.append(defs);
+    const box = (id) => {
+      const r = els[id].getBoundingClientRect();
+      return {
+        l: r.left - fr.left,
+        t: r.top - fr.top,
+        r: r.right - fr.left,
+        b: r.bottom - fr.top,
+        w: r.width,
+        h: r.height,
+      };
+    };
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    for (const n of nodes) {
+      for (const pid of n.parents || []) {
+        if (!els[pid] || !els[n.id]) continue;
+        const a = box(pid);
+        const c = box(n.id);
+        const parent = byId.get(pid);
+        const back = BOARD_ST.indexOf(n.station) < BOARD_ST.indexOf(parent.station);
+        let d;
+        if (!vertical) {
+          if (!back) {
+            const x1 = a.r,
+              y1 = a.t + a.h / 2,
+              x2 = c.l - 2,
+              y2 = c.t + c.h / 2,
+              mx = (x1 + x2) / 2;
+            d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
+          } else {
+            const x1 = a.l + a.w / 2,
+              y1 = a.b,
+              x2 = c.l + c.w / 2,
+              y2 = c.t - 2,
+              my = (y1 + y2) / 2;
+            d = `M${x1},${y1} C${x1},${my + 10} ${x2},${my - 10} ${x2},${y2}`;
+          }
+        } else if (!back) {
+          const x1 = a.l + a.w / 2,
+            y1 = a.b,
+            x2 = c.l + c.w / 2,
+            y2 = c.t - 2,
+            my = (y1 + y2) / 2;
+          d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}`;
+        } else {
+          const x1 = a.r,
+            y1 = a.t + a.h / 2,
+            x2 = c.l + c.w / 2,
+            y2 = c.t - 2;
+          d = `M${x1},${y1} C${x1 + 30},${y1} ${x2},${y2 - 40} ${x2},${y2}`;
+        }
+        const path = document.createElementNS(BOARD_SVG_NS, 'path');
+        path.setAttribute('d', d);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', back ? 'var(--pb-bad)' : 'var(--pb-edge)');
+        path.setAttribute('stroke-width', '1.6');
+        if (n.empty) path.setAttribute('stroke-dasharray', '4 4');
+        if (back) path.setAttribute('stroke-dasharray', '6 4');
+        path.setAttribute('marker-end', 'url(#pbArr)');
+        svg.append(path);
+      }
+    }
+  },
+
+  _renderBoardDetail() {
+    const box = document.getElementById('pbDetail');
+    if (!box) return;
+    box.replaceChildren();
+    const d = this._boardCurrent();
+    if (!d) {
+      box.append(boardEl('p', 'pb-note', this._board.list ? 'Kein Problem gewählt.' : 'Lädt …'));
+      return;
+    }
+    const c = d.card;
+    const n = d.flow.nodes.find((x) => x.id === this._board.nid) || d.flow.nodes[0];
+    if (!n) return;
+    box.append(boardEl('div', 'pb-panel-h', `${BOARD_ST_LABEL[n.station]} · ${c.title}`));
+    box.append(boardEl('h3', null, n.title));
+    if (n.text) box.append(boardEl('p', 'pb-text', n.text));
+    const kv = boardEl('dl', 'pb-kv');
+    const row = (k, v) => {
+      kv.append(boardEl('dt', null, k), boardEl('dd', null, v));
+    };
+    if (n.autor)
+      row('Von', `${n.autor.name}${n.autor.host ? ` (${n.autor.host})` : ''} · Session ${n.autor.session.slice(0, 8)}`);
+    else if (n.via) row('Von', n.via);
+    if (n.ts) row('Zeit', boardTime(n.ts, true));
+    // Codeman has no password: the board's header marks the origin, a curl call can copy it.
+    if (n.klick)
+      row(
+        'Herkunft',
+        n.klick === 'browser-ui' ? 'Board im Browser (Angabe, kein Beweis)' : 'direkter API-Aufruf (ohne Board-Kennung)'
+      );
+    row('Task', c.task);
+    box.append(kv);
+
+    const refs = n.refs || [];
+    if (refs.length) {
+      const r = boardEl('div', 'pb-refs');
+      for (const f of refs) {
+        if (f.art === 'commit') {
+          r.append(boardEl('span', 'pb-commit', `${f.repo ? `${f.repo} · ` : ''}${f.sha}`));
+          continue;
+        }
+        const w = boardEl('button', 'pb-file');
+        w.type = 'button';
+        w.append(
+          boardEl('span', `pb-thumb big ${boardFileKind(f.pfad)}`),
+          boardEl('span', 'pb-cap', `${f.host}:${f.pfad}`)
+        );
+        const sid = n.autor?.session && this.sessions?.has?.(n.autor.session) ? n.autor.session : null;
+        if (sid) {
+          w.title = 'In der Datei-Vorschau öffnen';
+          w.onclick = () => this.openFilePreview(f.pfad, sid);
+        } else {
+          w.disabled = true;
+          w.title = 'Die Session des Autors gibt es nicht mehr: Vorschau nicht möglich';
+        }
+        r.append(w);
+      }
+      box.append(r);
+    }
+
+    if (n.autor) box.append(boardEl('p', 'pb-note', 'Agenten-Eintrag. Zählt nie als Joes Wort.'));
+    if (n.state === 'ok') {
+      box.append(
+        boardEl(
+          'p',
+          'pb-note src',
+          'Board-Abnahme – keine Freigabe für Merge/Deploy/Löschen. Die laufen nur über die Konsole.'
+        )
+      );
+    }
+    if (n.state === 'bad')
+      box.append(
+        boardEl('p', 'pb-note src', 'Nachbessern per Board-Klick. Der Grund ging als Mailbox-Post an den Zuständigen.')
+      );
+    if (c.joeOk && n.station === 'abnahme' && n.state !== 'ok')
+      box.append(
+        boardEl(
+          'p',
+          'pb-note src',
+          'Haken joe_ok in Taskwarrior: nur Anzeige, entscheidet nichts, bis die Absicherung der Taskwarrior-App auf Albus geprüft ist.'
+        )
+      );
+    if (c.joeOk && n.state === 'ok')
+      box.append(boardEl('p', 'pb-note', 'Zusätzlich in Taskwarrior per Login bestätigt (joe_ok, nur Anzeige).'));
+
+    // Approval at several places: the open approval node, and the evidence leading to it.
+    const waitNode = d.flow.nodes.find((x) => x.state === 'wait');
+    const canDecide =
+      waitNode && (n.id === waitNode.id || (n.station === 'beleg' && (waitNode.parents || []).includes(n.id)));
+    if (canDecide) {
+      box.append(boardEl('div', 'pb-panel-h', 'Deine Entscheidung'));
+      const acts = boardEl('div', 'pb-actions');
+      const ok = boardEl('button', 'pb-btn primary', 'Abnehmen');
+      ok.type = 'button';
+      this._boardArmConfirm(ok, () =>
+        this._boardClick('abnahme', n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)')
+      );
+      acts.append(ok);
+      box.append(acts);
+      const lab = boardEl('label', 'pb-label', 'Nachbessern, mit Grund:');
+      lab.htmlFor = 'pbReason';
+      const ta = boardEl('textarea', 'pb-textarea');
+      ta.id = 'pbReason';
+      ta.maxLength = 2000;
+      ta.placeholder = 'z. B. bei 0:13 noch sichtbar, rechter Kegel';
+      const send = boardEl('button', 'pb-btn danger', `Zurück an ${c.owner?.name ?? 'den Zuständigen'}`);
+      send.type = 'button';
+      send.onclick = () => {
+        const v = ta.value.trim();
+        if (!v) {
+          this._boardToast('Bitte kurz sagen, was fehlt.');
+          ta.focus();
+          return;
+        }
+        send.disabled = true;
+        this._boardClick('nachbessern', n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)', v);
+      };
+      box.append(lab, ta, send);
+      box.append(
+        boardEl(
+          'p',
+          'pb-note',
+          'Ein Board-Klick ist eine Abnahme wie auf der Abnahmeseite, keine Freigabe für Merge, Deploy oder Löschen. Die Herkunft (Board oder API) wird als Angabe gespeichert, nicht als Beweis.'
+        )
+      );
+    }
+    if (d.flow.notes.length) {
+      box.append(boardEl('div', 'pb-panel-h', `Notizen (${d.flow.notes.length})`));
+      for (const e of d.flow.notes.slice(-5)) {
+        box.append(boardEl('p', 'pb-note', `${boardTime(e.ts, true)} · ${e.autor?.name ?? '?'}: ${e.text}`));
+      }
+    }
+  },
+
+  _boardArmConfirm(btn, fn) {
+    let armed = false;
+    let timer;
+    btn.onclick = () => {
+      if (!armed) {
+        armed = true;
+        btn.classList.add('confirm');
+        btn.textContent = 'Wirklich abnehmen? Tippen = ja';
+        timer = setTimeout(() => {
+          armed = false;
+          btn.classList.remove('confirm');
+          btn.textContent = 'Abnehmen';
+        }, 4000);
+      } else {
+        clearTimeout(timer);
+        btn.disabled = true;
+        fn();
+      }
+    };
+  },
+
+  async _boardClick(art, ort, text) {
+    const b = this._board;
+    const task = b?.task;
+    if (!task) return;
+    let res;
+    try {
+      res = await fetch(`/api/board/${encodeURIComponent(task)}/klick`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Codeman-Board-Ui': '1' },
+        body: JSON.stringify(text ? { art, ort, text } : { art, ort }),
+      });
+    } catch {
+      res = null;
+    }
+    let body = null;
+    try {
+      body = res ? await res.json() : null;
+    } catch {
+      body = null;
+    }
+    if (!res || !res.ok || !body?.success) {
+      this._boardToast(`Nicht gespeichert: ${body?.error || 'Server nicht erreichbar'}`);
+      this._renderBoard();
+      return;
+    }
+    const owner = b.detail?.card.owner?.name ?? 'den Zuständigen';
+    if (art === 'abnahme') this._boardToast('Abgenommen (Board). Keine Freigabe für Merge/Deploy/Löschen.');
+    else if (body.data.cc?.ok) this._boardToast(`Zurück an ${owner}. Owner nicht wach: Kopie an den Koordinator.`);
+    else if (body.data.posted?.ok) this._boardToast(`Zurück an ${owner}. Der Grund steht in der Mailbox.`);
+    else this._boardToast('Nachbessern gespeichert. Kein Mailbox-Post: keine passende Codeman-Session.');
+    b.nid = null;
+    await this.loadBoard();
+  },
+
+  _boardToast(msg) {
+    const t = document.getElementById('pbToast');
+    if (!t) return;
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(this._boardToastT);
+    this._boardToastT = setTimeout(() => {
+      t.hidden = true;
+    }, 3800);
+  },
+});
+
+// Boot: apply the per-device switch once the DOM (header button, settings chip) exists.
+document.addEventListener('DOMContentLoaded', () => {
+  window.app?.applyBoardVisibility?.();
+});

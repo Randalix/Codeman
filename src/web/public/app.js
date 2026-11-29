@@ -173,6 +173,9 @@ const _SSE_HANDLER_MAP = [
   // Core
   [SSE_EVENTS.INIT, '_onInit'],
 
+  // Downstream (Randalix fork): problem board (board-ui.js)
+  ['board:updated', '_onBoardUpdated'],
+
   // Session lifecycle
   [SSE_EVENTS.SESSION_CREATED, '_onSessionCreated'],
   [SSE_EVENTS.SESSION_UPDATED, '_onSessionUpdated'],

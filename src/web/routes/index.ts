@@ -18,6 +18,8 @@ export { registerAgentWatchRoutes } from './agent-watch-routes.js';
 export { registerReadMyMindRoutes } from './readmymind-routes.js';
 export { registerGitStatusRoutes } from './git-status-routes.js';
 export { registerEditHistoryRoutes } from './edit-history-routes.js';
+// Downstream (Randalix fork): problem board (src/board/).
+export { registerBoardRoutes } from './board-routes.js';
 export { registerStatusTelemetryRoutes } from './status-telemetry-routes.js';
 export { registerCaseRoutes } from './case-routes.js';
 export { registerWorktreeRoutes } from './worktree-routes.js';

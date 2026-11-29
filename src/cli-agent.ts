@@ -60,6 +60,7 @@ import {
 } from './codeman-credentials.js';
 import { getCli } from './config/cli-registry/registry.js';
 import { GLYPH, palette, table } from './cli-style.js';
+import { registerBoardCommands } from './cli-agent-board.js';
 import { getErrorMessage } from './types.js';
 import { stripAnsi as stripAnsiSequences } from './utils/regex-patterns.js';
 import {
@@ -3598,6 +3599,8 @@ export function registerAgentCommands(program: Command): Command {
     );
 
   registerTodoCommands(agent);
+  // Downstream (Randalix fork): problem board (cli-agent-board.ts).
+  registerBoardCommands(agent, run);
 
   return agent;
 }
