@@ -917,6 +917,20 @@ export class BoardStore {
 
   /** Validate and append one entry; returns it with its 1-based number in the protocol. */
   append(input: AppendInput & { wechsel?: { von: string; nach: string } }): { entry: BoardEntry; nr: number } {
+    return this.write(input);
+  }
+
+  /** The Taskwarrior import's append: the same checks as `append`, with the entry's own time `ts` (ISO). */
+  appendImport(input: AppendInput, ts: string): { entry: BoardEntry; nr: number } {
+    if (Number.isNaN(Date.parse(ts)) || new Date(ts).toISOString() !== ts)
+      throw new BoardInputError('ts must be an ISO time');
+    return this.write(input, ts);
+  }
+
+  private write(
+    input: AppendInput & { wechsel?: { von: string; nach: string } },
+    tsOverride?: string
+  ): { entry: BoardEntry; nr: number } {
     this.checkTask(input.task);
     // A plan names its project; otherwise the caller's, else the service's guess, else _ohne.
     const planProjekt =
@@ -985,7 +999,7 @@ export class BoardStore {
     const entry: BoardEntry = {
       v: 1,
       id: randomUUID(),
-      ts: this.now().toISOString(),
+      ts: tsOverride ?? this.now().toISOString(),
       task: input.task,
       station: input.station,
       text: input.text,

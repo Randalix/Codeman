@@ -1,0 +1,17 @@
+[
+  {"ok": true, "ergebnis": [
+    {"uuid": "11111111-1111-4111-8111-111111111111", "description": "Reaktive Bots", "project": "neon.verkehr", "status": "pending", "tags": ["plan", "joe_ok"], "entry": "20261101T080000Z", "modified": "20261120T100000Z", "start": "20261105T090000Z",
+     "annotations": [{"entry": "20261101T080100Z", "description": "owner: welt-w2"}, {"entry": "20261102T080000Z", "description": "plan: erst messen"}, {"entry": "20261103T080000Z", "description": "joe: erst mergen, dann Runde 2"}],
+     "depends": ["22222222-2222-4222-8222-222222222222", "99999999-9999-4999-8999-999999999999"], "priority": "H"},
+    {"uuid": "22222222-2222-4222-8222-222222222222", "description": "Stau-Ausbruch", "project": "neon.verkehr", "status": "waiting", "wait": "20261210T000000Z", "entry": "20261102T080000Z", "tags": []}
+  ]},
+  {"ok": true, "ergebnis": {"tasks": [
+    {"uuid": "33333333-3333-4333-8333-333333333333", "description": "HUD Position", "project": "neon.hud", "status": "completed", "tags": ["joe_ok"], "entry": "20261001T080000Z", "end": "20261010T120000Z", "modified": "20261010T120000Z",
+     "annotations": [{"entry": "20261005T080000Z", "description": "next: Chip ausblenden"}, {"entry": "20261006T080000Z", "description": "Joe 09.11. passt"}]},
+    {"uuid": "44444444-4444-4444-8444-444444444444", "description": "Sirene", "project": "neon.audio", "status": "deleted"}
+  ]}},
+  {"aufgaben": [
+    {"uuid": "55555555-5555-4555-8555-555555555555", "description": "Fremd", "project": "wiki.pflege", "status": "pending"},
+    {"uuid": "66666666-6666-4666-8666-666666666666", "description": "Meilenstein M1", "project": "neon.plattform", "status": "pending", "tags": ["meilenstein"]}
+  ]}
+]
