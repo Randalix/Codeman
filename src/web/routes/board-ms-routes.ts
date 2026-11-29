@@ -113,7 +113,11 @@ export function registerBoardMsRoutes(
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, teile.error);
     }
-    const joe = typeof body.joe === 'string' ? body.joe : '';
+    if (body.joe !== undefined && typeof body.joe !== 'string') {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'joe must be a sentence');
+    }
+    const joe = body.joe ?? '';
     const words = [
       ...new Set(
         jargonIn([...Object.values(nf.felder), joe, ...teile.map((t) => `${t.name} ${t.text ?? ''}`)].join(' \n '))
@@ -185,6 +189,10 @@ export function registerBoardMsRoutes(
     }
     const k = await known(req, reply);
     if ('error' in k) return k.error;
+    const now = Date.now();
+    for (const [pk, v] of pending) if (now - v.at > 3_600_000) pending.delete(pk);
+    // Abandoned uploads of this milestone (expired, or from before a restart) leave the budget first.
+    ms.sweep(k.projekt, k.key, new Set(pending.keys()));
     const used = () => ms.filesBytes(k.projekt, k.key);
     const declared = Number(req.headers['content-length'] ?? 0);
     if (used() + Math.min(Number.isFinite(declared) ? declared : 0, MAX_ANHANG_BYTES) > MAX_MS_BYTES) {
@@ -252,9 +260,7 @@ export function registerBoardMsRoutes(
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'milestone limit 50 MB reached');
     }
-    const now = Date.now();
-    for (const [pk, v] of pending) if (now - v.at > 3_600_000) pending.delete(pk);
-    pending.set(id, { ms: `${k.projekt}/${k.key}`, from, mime, size, at: now });
+    pending.set(id, { ms: `${k.projekt}/${k.key}`, from, mime, size, at: Date.now() });
     return { success: true, data: { projekt: k.projekt, key: k.key, kopie: { id, mime, size } } };
   });
 

@@ -43,15 +43,34 @@ Object.assign(CodemanApp.prototype, {
     const url = `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(s.key)}`;
     const d = await this._apiJson(url);
     if (b.steckbrief !== s || projekt !== this._boardProjekt()) return;
-    s.data = d && d.key === s.key ? d : null;
-    s.error = s.data ? null : 'Steckbrief konnte nicht geladen werden.';
+    if (!d || d.key !== s.key) {
+      // A failed reload keeps the profile that is showing.
+      if (s.data) return;
+      s.error = 'Steckbrief konnte nicht geladen werden.';
+    } else {
+      // Unchanged (most board updates are other cards): no redraw.
+      const json = JSON.stringify(d);
+      if (json === s.json) return;
+      s.json = json;
+      s.data = d;
+      s.error = null;
+    }
     this._renderBoard();
   },
 
-  /** The panel (appended by _boardRenderZiel while a profile is open). */
+  /**
+   * The panel (appended by _boardRenderZiel while a profile is open). A redraw keeps what Joe
+   * unfolded, where he scrolled and what had focus.
+   */
   _boardSteckbriefEl() {
     const b = this._board;
     const s = b.steckbrief;
+    const old = document.querySelector('.pb-sb');
+    const keep = old && {
+      open: new Set([...old.querySelectorAll('details[open]')].map((x) => x.dataset.sb)),
+      scroll: old.querySelector('.pb-sb-body')?.scrollTop ?? 0,
+      focus: [...old.querySelectorAll('button, [tabindex], summary')].indexOf(document.activeElement),
+    };
     const wrap = boardEl('div', 'pb-sb-w');
     wrap.onclick = (ev) => {
       if (ev.target === wrap) this._boardSteckbriefClose();
@@ -160,7 +179,7 @@ Object.assign(CodemanApp.prototype, {
         dd.append(boardEl('small', 'pb-sb-her', `${f.aktuell.autor}, vor ${boardAge(f.aktuell.ts)}`));
       } else dd.append(boardEl('span', 'pb-sb-wert', 'noch offen'));
       const older = f.aktuell ? f.verlauf.slice(1) : f.verlauf;
-      if (older.length) dd.append(this._boardSteckbriefVerlauf(older));
+      if (older.length) dd.append(this._boardSteckbriefVerlauf(older, f.key));
       dl.append(dt, dd);
     }
     body.append(dl);
@@ -190,6 +209,7 @@ Object.assign(CodemanApp.prototype, {
 
     if (d.joeVerlauf.length > 1 || d.bilderVerlauf.length) {
       const more = boardEl('details', 'pb-sb-mehr');
+      more.dataset.sb = 'mehr';
       more.append(boardEl('summary', null, 'Früher'));
       for (const j of d.joeVerlauf.slice(1)) {
         const q = boardEl('p', 'pb-sb-joe alt', j.wert);
@@ -202,6 +222,14 @@ Object.assign(CodemanApp.prototype, {
       }
       body.append(more);
     }
+    if (keep) {
+      for (const det of p.querySelectorAll('details')) det.open = keep.open.has(det.dataset.sb);
+      // After _boardRenderZiel has put the panel in place.
+      queueMicrotask(() => {
+        body.scrollTop = keep.scroll;
+        if (keep.focus >= 0) p.querySelectorAll('button, [tabindex], summary')[keep.focus]?.focus?.();
+      });
+    } else queueMicrotask(() => close.focus?.());
     body.append(
       boardEl(
         'p',
@@ -213,8 +241,9 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** A field's earlier values, folded. */
-  _boardSteckbriefVerlauf(list) {
+  _boardSteckbriefVerlauf(list, key) {
     const det = boardEl('details', 'pb-sb-verlauf');
+    det.dataset.sb = `v-${key}`;
     det.append(boardEl('summary', null, `Verlauf (${list.length})`));
     const ul = boardEl('ul');
     for (const v of list) {

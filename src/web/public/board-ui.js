@@ -307,6 +307,7 @@ Object.assign(CodemanApp.prototype, {
     // Every opening starts at "Für dich" (board-fuerdich-ui.js), when that view is loaded.
     b.view = this._boardRenderView ? 'fuer' : 'projekt';
     b.fuerAt = 0;
+    b.steckbrief = null;
     b.zielStufe = 1;
     b.zielMark = null;
     b.open = true;

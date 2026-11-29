@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { multipartFile } from '../../src/cli-agent-board.js';
@@ -256,6 +256,24 @@ describe('milestone profiles (routes)', () => {
     // A wrong type is refused by its bytes.
     expect((await upload('lv-06', asAgent, Buffer.from('nicht ein Bild'))).statusCode).toBe(415);
     expect((await upload('lv-99')).statusCode).toBe(404);
+  });
+
+  it('pictures stay when an entry only updates parts; abandoned uploads leave the budget; joe must be text', async () => {
+    const k1 = (await upload()).json().data.kopie;
+    expect((await info({ refs: [ref(k1)] })).statusCode).toBe(200);
+    expect((await info({ teile: [{ name: 'L6', zustand: 'ok', text: 'passt' }] })).statusCode).toBe(200);
+    expect((await get()).bilder.refs[0].kopie.id).toBe(k1.id);
+    // An upload nothing named, from before a restart (no longer pending), older than an hour.
+    const files = join(dir, 'meilensteine', 'neon', 'lv-06.files');
+    const orphan = '0f0f0f0f-1111-4222-8333-444455556666';
+    writeFileSync(join(files, orphan), Buffer.alloc(1024));
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    utimesSync(join(files, orphan), old, old);
+    const young = (await upload()).json().data.kopie;
+    expect(existsSync(join(files, orphan))).toBe(false);
+    expect(existsSync(join(files, k1.id))).toBe(true);
+    expect(existsSync(join(files, young.id))).toBe(true);
+    expect((await info({ joe: 42 })).statusCode).toBe(400);
   });
 
   it('a card part under a listed name shows with its card (newest), and the card is linked', async () => {

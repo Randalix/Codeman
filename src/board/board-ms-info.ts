@@ -12,7 +12,7 @@
  * session header, a hint and never proof; an entry here is never Joe's word.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dataPath } from '../config/instance.js';
@@ -162,6 +162,36 @@ export class MsInfoStore {
       }
     }
     return sum;
+  }
+
+  /**
+   * Remove abandoned uploads: copies no entry names, older than `ageMs`, not in `keep` (still
+   * pending). A crashed CLI or a server restart otherwise leaves files that nothing serves or
+   * deletes but that count against the milestone's 50 MB. Returns how many were removed.
+   */
+  sweep(projekt: string, key: string, keep: ReadonlySet<string>, ageMs = 3_600_000): number {
+    validKey(projekt, key);
+    const dir = join(this.dir, projekt, `${key}.files`);
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return 0;
+    }
+    const entries = this.read(projekt, key);
+    const cutoff = this.now().getTime() - ageMs;
+    let n = 0;
+    for (const id of names) {
+      if (!UUID_RE.test(id) || keep.has(id) || namedKopie(entries, id)) continue;
+      try {
+        if (statSync(join(dir, id)).mtimeMs > cutoff) continue;
+        rmSync(join(dir, id), { force: true });
+        n++;
+      } catch {
+        /* removed meanwhile */
+      }
+    }
+    return n;
   }
 
   /** Milestone keys of a project that have a profile. */
@@ -349,8 +379,9 @@ export function deriveSteckbrief(
     return { key, label, aktuell: top && top.wert ? top : null, verlauf };
   });
   const joeVerlauf = newest.filter((e) => e.joe).map((e) => wert(e, e.joe as string));
+  // The current pictures: the newest entry that has pictures (an entry with parts only keeps them).
   const sets = newest
-    .filter((e) => e.refs.length || e.teile?.length)
+    .filter((e) => e.refs.length)
     .map((e) => ({ refs: e.refs, teile: e.teile ?? [], ts: e.ts, autor: e.autor.name }));
   return {
     ...base,

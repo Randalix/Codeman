@@ -459,6 +459,9 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     if (!files.includes(abs)) files.push(abs);
   }
   for (const t of teile) if (t.datei && !files.includes(t.datei)) files.push(t.datei);
+  // The board takes at most 10 pictures per entry: refuse before anything is uploaded.
+  if (files.length > 10)
+    return failWith(deps, `höchstens 10 Bilder oder Videos je Eintrag (jetzt ${files.length})`, BOARD_EXIT.refused);
   if (!Object.keys(felder).length && !joe && !files.length && !teile.length)
     return failWith(deps, 'nichts zu speichern: --feld, --joe, --datei oder --teil angeben', BOARD_EXIT.refused);
   let projekt = o.projekt?.trim();
@@ -500,17 +503,24 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     }
     refs.push({ art: 'datei', host, pfad: abs, kopie: c.kopie });
   }
-  const res = await deps.request(deps.ctx, {
-    method: 'POST',
-    path: `${base}/info`,
-    body: {
-      felder,
-      ...(joe ? { joe } : {}),
-      refs,
-      ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
-      ...(o.trotzdem ? { trotzdem: true } : {}),
-    },
-  });
+  let res: Awaited<ReturnType<typeof deps.request>>;
+  try {
+    res = await deps.request(deps.ctx, {
+      method: 'POST',
+      path: `${base}/info`,
+      body: {
+        felder,
+        ...(joe ? { joe } : {}),
+        refs,
+        ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
+        ...(o.trotzdem ? { trotzdem: true } : {}),
+      },
+    });
+  } catch (err) {
+    // Server gone or timed out: take the uploaded copies back where possible, then report.
+    await takeBack();
+    throw err;
+  }
   if (!res.json?.success) {
     await takeBack();
     if (res.status === 404)

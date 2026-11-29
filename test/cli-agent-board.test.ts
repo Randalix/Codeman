@@ -956,6 +956,28 @@ describe('agent board meilenstein-info', () => {
     expect(x.calls[2].path).toBe(`/api/board/projekt/neon/meilenstein/lv-99/kopie/c1${KOPIE.id.slice(2)}`);
   });
 
+  it('a dead server on the entry still takes the copies back; more than 10 files refused before upload', async () => {
+    const x = routed();
+    const req = x.d.request;
+    x.d.request = async (ctx, o) => {
+      if (o.path.endsWith('/info')) {
+        x.calls.push(o);
+        throw new Error('connect ECONNREFUSED');
+      }
+      return req(ctx, o);
+    };
+    await expect(
+      agentBoardMeilensteinInfo(x.d, { meilenstein: 'lv-06', projekt: 'neon', dateien: ['a.png'], ...files })
+    ).rejects.toThrow('ECONNREFUSED');
+    expect(x.calls.map((c) => c.method)).toEqual(['POST', 'POST', 'DELETE']);
+    const y = routed();
+    const many = Array.from({ length: 11 }, (_, i) => `b${i}.png`);
+    expect(
+      await agentBoardMeilensteinInfo(y.d, { meilenstein: 'lv-06', projekt: 'neon', dateien: many, ...files })
+    ).toBe(BOARD_EXIT.refused);
+    expect(y.calls).toHaveLength(0);
+  });
+
   it('is registered with its options', () => {
     const program = new Command();
     registerBoardCommands(program.command('agent'));
