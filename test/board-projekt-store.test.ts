@@ -4,7 +4,16 @@
  * between projects with `moveTo`, and a crash mid-move is finished on the next start.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoardInputError, BoardStore } from '../src/board/board-store.js';
@@ -98,6 +107,22 @@ describe('board store, one folder per project', () => {
     expect(store.moveTo(T1, 'landingpage', AUTOR)).toBeNull();
     expect(store.read(T1)).toHaveLength(2);
     expect(new BoardStore(dir).projektOf(T1)).toBe('landingpage');
+  });
+
+  it('moveTo: a copies folder already at the target takes the missing files, a shared name stays', () => {
+    note(T1, { projekt: 'neon' });
+    const von = join(dir, 'projekte', 'neon', 'dateien', T1);
+    const nach = join(dir, 'projekte', 'landingpage', 'dateien', T1);
+    mkdirSync(von, { recursive: true });
+    mkdirSync(nach, { recursive: true });
+    writeFileSync(join(von, K1), 'alt');
+    writeFileSync(join(von, 'nur-alt'), 'x');
+    writeFileSync(join(nach, K1), 'neu');
+    store.moveTo(T1, 'landingpage', AUTOR);
+    expect(readdirSync(nach).sort()).toEqual([K1, 'nur-alt'].sort());
+    expect(readFileSync(join(nach, K1), 'utf8')).toBe('neu');
+    expect(readdirSync(von)).toEqual([K1]);
+    expect(readFileSync(join(von, K1), 'utf8')).toBe('alt');
   });
 
   it('moveTo refuses a card without protocol, a bad project, a target that has the card', () => {

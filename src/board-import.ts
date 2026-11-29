@@ -134,8 +134,10 @@ async function main(): Promise<number> {
     return 2;
   }
   try {
-    if (a.modus === 'echt' && a.port && (await portAntwortet(a.port)))
-      throw new Error(`something answers on port ${a.port}: stop the server first`);
+    // The port is --port, else CODEMAN_PORT, else 3459: the import never runs next to a live server.
+    const port = a.port ?? (Number.parseInt(process.env.CODEMAN_PORT ?? '', 10) || 3459);
+    if (a.modus === 'echt' && (await portAntwortet(port)))
+      throw new Error(`something answers on port ${port}: stop the server first`);
     const r = runImport(a);
     console.log(
       `${r.modus}: ${r.summe.offen} offen, ${r.summe.erledigt} erledigt; neu ${r.zuSchreiben.neu}, ergaenzt ${r.zuSchreiben.ergaenzt}, schon ${r.zuSchreiben.schon}; ` +

@@ -19,7 +19,16 @@
  * and never proof. An entry here is never Joe's word.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmdirSync,
+  statSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { OHNE, PROJEKT_DIR_RE, dateienDir, kartenDir, projektDir, projekteRoot, validProjekt } from './board-paths.js';
@@ -841,6 +850,16 @@ export class BoardStore {
     if (existsSync(fromFiles) && !existsSync(toFiles)) {
       mkdirSync(dateienDir(this.root, nach), { recursive: true, mode: 0o700 });
       renameSync(fromFiles, toFiles);
+    } else if (existsSync(fromFiles)) {
+      // The target has a copies folder already (a stray one, or a crash after a first move): move
+      // over what it lacks. A name both have stays where it is, never overwritten or deleted.
+      const have = new Set(readdirSync(toFiles));
+      for (const n of readdirSync(fromFiles)) if (!have.has(n)) renameSync(join(fromFiles, n), join(toFiles, n));
+      try {
+        rmdirSync(fromFiles); // only succeeds when empty
+      } catch {
+        /* a name both folders had: left in the old folder */
+      }
     }
     const fromFile = this.kartenFile(von, task);
     const toFile = this.kartenFile(nach, task);
