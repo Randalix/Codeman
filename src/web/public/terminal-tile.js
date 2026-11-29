@@ -338,6 +338,7 @@
         if (ev.type === 'keydown' && global.app?.shouldToggleSessionSidebarFromShortcut?.(ev)) {
           return false;
         }
+        if (ev.type === 'keydown' && global.app?.shouldTogglePlanBoardFromShortcut?.(ev)) return false;
         // Tile grid chords (focus, toggle): acted on by the capture handler, so
         // they must never reach this tile's PTY. Every event type, and before
         // the Shift+Enter branch below.

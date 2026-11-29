@@ -110,10 +110,39 @@ Object.assign(CodemanApp.prototype, {
 
   applyBoardVisibility() {
     const on = this._boardEnabledOverride ?? this.isBoardEnabled();
-    document.getElementById('problemBoardBtn')?.classList.toggle('btn-problem-board--hidden', !on);
+    const btn = document.getElementById('problemBoardBtn');
+    btn?.classList.toggle('btn-problem-board--hidden', !on);
+    if (btn) {
+      this._boardRefreshBtnTitle(btn);
+      // A rebind in Settings → Shortcuts shows on the next hover, without a reload.
+      btn.onpointerenter = () => this._boardRefreshBtnTitle(btn);
+    }
     const chip = document.getElementById('appSettingsShowProblemBoard');
     if (chip) chip.checked = on;
     if (!on) this.closeBoard();
+  },
+
+  /** The board chord as the user has it (rebound or disabled in Settings → Shortcuts), e.g. "Alt+Shift+P". */
+  _boardShortcutLabel() {
+    const s = this.getShortcutRegistry?.().find((x) => x.id === 'toggle-plan-board');
+    const b = s && !s.disabled ? s.bindings?.[0] : null;
+    if (!b) return '';
+    const name = { ctrl: 'Ctrl', meta: 'Cmd', alt: 'Alt', shift: 'Shift' };
+    const key = b.code?.startsWith('Key') ? b.code.slice(3) : b.key || b.code || '';
+    return [...(b.modifiers || []).map((m) => name[m] || m), key.length === 1 ? key.toUpperCase() : key].join('+');
+  },
+
+  _boardRefreshBtnTitle(btn) {
+    const keys = this._boardShortcutLabel();
+    btn.title = keys ? `Plan Board (${keys})` : 'Plan Board';
+    if (keys) btn.setAttribute('aria-keyshortcuts', keys);
+    else btn.removeAttribute('aria-keyshortcuts');
+  },
+
+  /** The registry action: only while the board is switched on (the xterm gate asks the same). */
+  togglePlanBoardFromShortcut() {
+    if (!(this._boardEnabledOverride ?? this.isBoardEnabled())) return;
+    this.toggleBoard();
   },
 
   // ── Open / close ─────────────────────────────────────────────────────────

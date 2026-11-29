@@ -553,6 +553,15 @@ const DEFAULT_SHORTCUTS = [
     bindings: [{ modifiers: ['alt'], key: 'b', code: 'KeyB' }],
     action: 'toggleSessionSidebar',
   },
+  {
+    id: 'toggle-plan-board',
+    group: 'Panels',
+    label: 'Toggle Plan Board',
+    // Alt+Shift+P, not Alt+P: Claude Code switches the model on Alt/Option+P inside the
+    // terminal. Only while the board is switched on (shouldTogglePlanBoardFromShortcut).
+    bindings: [{ modifiers: ['alt', 'shift'], key: 'P', code: 'KeyP' }],
+    action: 'togglePlanBoard',
+  },
   // Tile grid (tile-grid.js). Dispatched by tileShortcutFor()/runTileShortcut()
   // and deliberately absent from SHORTCUT_ACTIONS: each applies only in some
   // states (the focus chords only while the grid is open), and outside them the
@@ -5983,6 +5992,23 @@ class CodemanApp {
       return false;
     }
     const shortcut = this.getShortcutRegistry().find((s) => s.id === 'toggle-session-sidebar');
+    if (!shortcut || shortcut.disabled) return false;
+    return this.matchesShortcutEvent(e, shortcut);
+  }
+
+  /**
+   * Whether `e` is the Plan Board chord (default Alt+Shift+P) while the board is switched on.
+   * The xterm handlers ask before passing a key on: without this gate the same keydown that
+   * toggles the board would also type ESC P into the session. A disabled board or a disabled
+   * shortcut leaves the chord reaching the terminal.
+   */
+  shouldTogglePlanBoardFromShortcut(e) {
+    if (!e || !e.altKey) return false;
+    if (!(this._boardEnabledOverride ?? this.isBoardEnabled?.())) return false;
+    if (typeof this.getShortcutRegistry !== 'function' || typeof this.matchesShortcutEvent !== 'function') {
+      return false;
+    }
+    const shortcut = this.getShortcutRegistry().find((s) => s.id === 'toggle-plan-board');
     if (!shortcut || shortcut.disabled) return false;
     return this.matchesShortcutEvent(e, shortcut);
   }
@@ -11485,6 +11511,7 @@ class CodemanApp {
       moveActiveTabLeft: () => this.moveActiveTabLeft(),
       moveActiveTabRight: () => this.moveActiveTabRight(),
       toggleSessionSidebar: () => this.toggleSessionSidebar(),
+      togglePlanBoard: () => this.togglePlanBoardFromShortcut?.(),
     };
   }
 

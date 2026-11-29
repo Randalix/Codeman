@@ -921,6 +921,8 @@ Object.assign(CodemanApp.prototype, {
       if (ev.type === 'keydown' && this.shouldToggleSessionSidebarFromShortcut?.(ev)) {
         return false;
       }
+      // Plan Board chord (Alt+Shift+P): toggled by the capture handler, never ESC P into the PTY.
+      if (ev.type === 'keydown' && this.shouldTogglePlanBoardFromShortcut?.(ev)) return false;
 
       // Ctrl+V / Cmd+V: intercept before xterm sends ^V to PTY.
       // Route through our paste trap which handles both images and text.
