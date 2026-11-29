@@ -1,0 +1,298 @@
+/**
+ * @fileoverview Project view "Zielkarte" (board-ziel-ui.js): Stufe 1 areas with counters and the
+ * finished list, Stufe 2 milestones with tiles, Stufe 3 the card's picture sequence with where it
+ * comes from; Escape zooms out; "im Projekt zeigen" opens at the card's area. No timeline.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const read = (f: string) => readFileSync(join(__dirname, '..', 'src', 'web', 'public', f), 'utf8');
+const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4222-8333-444455556666`;
+const K = 'c0c0c0c0-1111-4222-8333-444455556666';
+
+const card = (n: number, extra: Record<string, unknown> = {}) => ({
+  task: U(n),
+  title: `Karte ${n}`,
+  titelJoe: null,
+  abt: 'welt',
+  projekt: 'neon',
+  owner: { name: `w${n}`, session: null },
+  category: 'run',
+  dots: [],
+  offeneAnmerkungen: 0,
+  entscheidungenOffen: 0,
+  vorschau: null,
+  wartet: null,
+  lastActivity: '2026-11-29T10:00:00Z',
+  ...extra,
+});
+
+const LANG =
+  'Verkehrs-Spawner: Fahrzeugpool pro Chunk deterministisch aus Seed ableiten und beim Entladen des Chunks wieder freigeben';
+const cards = [
+  card(1, {
+    title: LANG,
+    category: 'wait',
+    vorschau: { kopie: K, mime: 'image/png' },
+    wartet: { art: 'abnahme', text: 'Sind die Ringe weg?', ts: '2026-11-29T09:00:00Z', id: 'n2' },
+  }),
+  card(2, { title: 'Leitplanken' }),
+  card(3, { title: 'Brücke', category: 'stuck' }),
+  card(4, { title: 'Ampeln', abt: 'gameplay' }),
+];
+
+const node = (id: string, station: string, ts: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  station,
+  ts,
+  title: `${station} ${id}`,
+  refs: [],
+  parents: [],
+  lane: 0,
+  ...extra,
+});
+
+const detail = (task: string) => ({
+  card: cards.find((c) => c.task === task) ?? cards[0],
+  flow: {
+    waitNodeId: task === U(1) ? 'n2' : null,
+    notes: [],
+    nodes:
+      task === U(1)
+        ? [
+            node('n0', 'ursache', '2026-11-29T07:00:00Z', { title: LANG }),
+            node('n2', 'abnahme', '2026-11-29T09:00:00Z', {
+              state: 'wait',
+              anfrage: { aenderung: 'Kegel ohne Ringe', frage: 'Sind die Ringe weg?' },
+            }),
+            node('n1', 'befund', '2026-11-29T08:00:00Z', { joe: 'Die Autos verschwinden nicht mehr am Chunkrand.' }),
+            node('e', 'fix', '', { empty: true }),
+          ]
+        : [node('m0', 'befund', '2026-11-29T08:00:00Z', { joe: 'Brücke hängt.' })],
+  },
+  kommentare: [],
+  entscheidungen: [],
+});
+
+const ms = (key: string, bereich: string, karten: string[], extra: Record<string, unknown> = {}) => ({
+  key,
+  bereich,
+  name: `MS ${key}`,
+  status: 'offen',
+  herkunft: 'board.json',
+  vorlaeufig: true,
+  wartetAuf: null,
+  tw: null,
+  karten,
+  unbekannt: 0,
+  quelle: 'Wiki Next Steps',
+  abgeleitet: false,
+  ...extra,
+});
+
+const area = (key: string, extra: Record<string, unknown> = {}) => ({
+  key,
+  name: key[0].toUpperCase() + key.slice(1),
+  kurz: key,
+  farbe: '#4ade80',
+  bild: null,
+  abteilungen: [],
+  bautAuf: [],
+  quelle: null,
+  abgeleitet: false,
+  meilensteine: [],
+  ohneMeilenstein: [],
+  zaehler: { offen: 0, wartet: 0, laeuft: 0, haengt: 0, meilensteineFertig: 0 },
+  ...extra,
+});
+
+const karte = {
+  projekt: 'neon',
+  name: 'Neon Getaway',
+  quelle: 'vorlaeufig',
+  bereiche: [
+    area('welt', {
+      bautAuf: [{ nach: 'release', quelle: null, abgeleitet: false }],
+      meilensteine: [
+        ms('alt', 'welt', [], { status: 'fertig' }),
+        ms('verkehr', 'welt', [U(2), U(1)]),
+        ms('bruecke', 'welt', [U(3)]),
+      ],
+      ohneMeilenstein: [U(4)],
+      zaehler: { offen: 4, wartet: 1, laeuft: 2, haengt: 1, meilensteineFertig: 1 },
+    }),
+    area('release', { meilensteine: [ms('store', 'release', [])] }),
+    area('fundament'),
+  ],
+  ohneBereich: { meilensteine: [], karten: [] },
+  releasePfad: ['store'],
+  pfeile: [{ von: U(2), nach: U(1), art: 'folgt', herkunft: 'board' }],
+  zuordnung: {
+    [U(1)]: { meilenstein: 'verkehr', bereich: 'welt', herkunft: 'board.json' },
+    [U(2)]: { meilenstein: 'verkehr', bereich: 'welt', herkunft: 'board.json' },
+    [U(3)]: { meilenstein: 'bruecke', bereich: 'welt', herkunft: 'board.json' },
+    [U(4)]: { meilenstein: null, bereich: 'welt', herkunft: null },
+  },
+  erledigt: {
+    state: 'nur-board',
+    tage: 14,
+    karten: [{ task: U(9), title: 'Limo fährt', end: '2026-11-28T10:00:00Z' }],
+  },
+};
+
+async function boot() {
+  const dom = new JSDOM(`<!doctype html><body></body>`, { url: 'http://localhost/', runScripts: 'outside-only' });
+  const win = dom.window as any;
+  win.matchMedia = () => ({ matches: false });
+  win.requestAnimationFrame = (f: () => void) => setTimeout(f, 0);
+  win.eval(
+    `class CodemanApp {}\n${[
+      'board-ui.js',
+      'board-plan-ui.js',
+      'board-comment-ui.js',
+      'board-media-ui.js',
+      'board-decision-ui.js',
+      'board-fuerdich-ui.js',
+      'board-ziel-ui.js',
+    ]
+      .map(read)
+      .join('\n')}\nwindow.__App = CodemanApp;`
+  );
+  const app = Object.create(win.__App.prototype);
+  app.sessions = new Map();
+  app._apiJson = vi.fn(async (url: string) => {
+    if (url === '/api/board')
+      return { tw: { state: 'ok', fetchedAt: 0 }, cards, projekte: [{ key: 'neon', name: 'Neon' }], standard: 'neon' };
+    if (url.startsWith('/api/board/projekt/neon/karte')) return karte;
+    return detail(decodeURIComponent(url.split('/').pop()!));
+  });
+  win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: {} }) }));
+  app.openBoard();
+  const tick = async () => {
+    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  await tick();
+  const doc = win.document as Document;
+  const key = async (k: string) => {
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true }));
+    await tick();
+  };
+  const click = async (sel: string | Element) => {
+    (typeof sel === 'string' ? (doc.querySelector(sel) as HTMLElement) : (sel as HTMLElement)).click();
+    await tick();
+  };
+  const toProjekt = async () =>
+    click([...doc.querySelectorAll('#pbViews button')].find((b) => b.textContent === 'Projekt')!);
+  const hidden = (id: string) => (doc.getElementById(id) as HTMLElement).hidden;
+  return { app, doc, key, click, toProjekt, hidden, tick };
+}
+
+const texts = (doc: Document, sel: string) => [...doc.querySelectorAll(sel)].map((e) => e.textContent);
+
+describe('Zielkarte', () => {
+  it('Stufe 1: areas placed along "baut auf", counters and dots, the carrier strip, finished list', async () => {
+    const { doc, toProjekt, hidden, click } = await boot();
+    await toProjekt();
+    expect(hidden('pbZiel')).toBe(false);
+    expect(hidden('pbApp')).toBe(true);
+    expect(hidden('pbKrumen')).toBe(false);
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('1 Bereiche');
+    expect(doc.querySelector('#pbKrumen .pb-pill')!.textContent).toBe('vorläufig');
+    const grid = [...doc.querySelectorAll('.pb-ziele > .pb-bereich')] as HTMLElement[];
+    expect(grid.map((e) => [e.dataset.n, e.style.gridColumn])).toEqual([
+      ['welt', '1'],
+      ['release', '2'],
+    ]);
+    expect(texts(doc, '[data-n="welt"] .pb-zahlen span')).toEqual([
+      '✋ 1 für dich',
+      '⛔ 1 hängt',
+      '● 2 laufen',
+      '✓ 1/3 Meilensteine',
+    ]);
+    // A dot per card, the one waiting for Joe first.
+    expect([...doc.querySelectorAll('[data-n="welt"] .pb-pk')].map((d) => d.className)).toEqual([
+      'pb-pk st-joe',
+      'pb-pk st-haengt',
+      'pb-pk st-laeuft',
+      'pb-pk st-laeuft',
+    ]);
+    expect(texts(doc, '.pb-ziel-fund .pb-bereich b')).toEqual(['Fundament']);
+    expect(doc.querySelector('.pb-erl-h')!.textContent).toBe('✓ 1 Karten erledigt (14 Tage) ▸');
+    await click('.pb-erl-h');
+    expect(doc.querySelector('.pb-erl li')!.textContent).toContain('Limo fährt');
+    expect(doc.querySelector('.pb-erl')!.textContent).toContain('Nur Board-Abnahmen');
+  });
+
+  it('Stufe 2: finished milestones folded, a column per open milestone with sorted tiles, neighbours', async () => {
+    const { doc, toProjekt, click, key, hidden } = await boot();
+    await toProjekt();
+    await click('.pb-ziele [data-n="welt"]');
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('2 Meilensteine');
+    expect(texts(doc, '#pbKrumen .pb-krume')).toEqual(['Neon Getaway', 'Welt']);
+    expect(doc.querySelector('.pb-erl-h')!.textContent).toBe('✓ 1 Meilensteine fertig · 0 Karten erledigt (14 Tage) ▸');
+    expect(texts(doc, '.pb-msk > b')).toEqual(['MS verkehr', 'MS bruecke', 'Ohne Meilenstein']);
+    expect(texts(doc, '.pb-msk-st')).toEqual(['wartet auf dich', 'hängt > 48 h']);
+    expect(doc.querySelector('.pb-msk .pb-herkunft')!.textContent).toBe('vorläufig');
+    // Joe's card first in its column; the long title cut for the tile.
+    const tiles = [...doc.querySelectorAll('.pb-spalte:nth-child(2) .pb-tk')] as HTMLElement[];
+    expect(tiles.map((t) => t.dataset.n)).toEqual([U(1), U(2)]);
+    expect(tiles[0].querySelector('.pb-tk-t')!.firstChild!.textContent!.endsWith(' …')).toBe(true);
+    expect(tiles[0].querySelector('img')!.getAttribute('src')).toContain(K);
+    expect(texts(doc, '.pb-z2-seite:last-child .pb-geist b')).toEqual(['release →']);
+    expect(texts(doc, '.pb-z2-seite:first-child .pb-geist')).toEqual(['Anfang']);
+    await key('Escape');
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('1 Bereiche');
+    expect(hidden('problemBoard')).toBe(false);
+  });
+
+  it('Stufe 3: steps as pictures in time order, sentence for Joe or the marked title, "Jetzt du"', async () => {
+    const { doc, toProjekt, click, key, hidden } = await boot();
+    await toProjekt();
+    await click('.pb-ziele [data-n="welt"]');
+    await click(`.pb-tk[data-n="${U(1)}"]`);
+    expect(hidden('pbZiel')).toBe(true);
+    expect(hidden('pbApp')).toBe(false);
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('3 Schritte');
+    const steps = [...doc.querySelectorAll('#pbFlow .pb-sch.pb-node')];
+    expect(steps.map((s) => s.querySelector('.pb-st span')!.textContent)).toEqual([
+      'Ursache',
+      'Befund',
+      'Abnahme-Anfrage',
+    ]);
+    expect(steps[0].querySelector('.pb-pill')!.textContent).toBe('kein Satz für Joe');
+    expect(steps[0].querySelector('.pb-nt')!.textContent!.length).toBeLessThan(LANG.length);
+    expect(steps[0].querySelector('.pb-sch-ohne')!.textContent).toBe('kein Bild');
+    expect(steps[1].querySelector('.pb-nt')!.textContent).toBe('Die Autos verschwinden nicht mehr am Chunkrand.');
+    const jetzt = doc.querySelector('#pbFlow .pb-sch.du')!;
+    expect(jetzt.classList.contains('joe')).toBe(true);
+    expect(jetzt.querySelector('.pb-st')!.textContent).toBe('Jetzt du');
+    expect(jetzt.querySelector('.pb-nt')!.textContent).toBe('Sind die Ringe weg?');
+    expect(texts(doc, '#pbFlow .pb-pfeilchen')).toHaveLength(3);
+    // Where it comes from (area, milestone, the card it follows) instead of the task list.
+    expect(texts(doc, '#pbList h2')).toEqual(['Kommt von', 'Davon hängt ab']);
+    expect(texts(doc, '#pbList .pb-geist b')).toEqual([
+      'Bereich: welt',
+      'Meilenstein: MS verkehr',
+      'Leitplanken',
+      'release →',
+    ]);
+    // No timeline any more.
+    expect(doc.querySelector('.pb-tl, input[type="range"]')).toBeNull();
+    await key('Escape');
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('2 Meilensteine');
+    // "In „Für dich" öffnen" from the card view.
+    await click(`.pb-tk[data-n="${U(1)}"]`);
+    await click('#pbFlow .pb-sch.du button');
+    expect(hidden('pbFuer')).toBe(false);
+    expect(doc.querySelector('.pb-fuer-card h2')!.textContent).toBe(LANG);
+  });
+
+  it('"im Projekt zeigen" opens the map at the card\'s area with its tile marked', async () => {
+    const { doc, click } = await boot();
+    await click('.pb-fuer-link');
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('2 Meilensteine');
+    expect((doc.querySelector('.pb-tk.fokus') as HTMLElement).dataset.n).toBe(U(1));
+  });
+});

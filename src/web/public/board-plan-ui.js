@@ -7,7 +7,6 @@
  *   An assignment is an ordinary order, never Joe's word for merge, deploy or deletion.
  * - Ctrl+K quick search; j/k move through the list, a = approve (with the confirm tap),
  *   n = send back (focuses the reason).
- * - Timeline: a slider rebuilds the flow from the protocol, step by step.
  * - Before/after: two belege side by side.
  *
  * Same rules as board-ui.js: server text only through textContent, writes only with the
@@ -446,55 +445,10 @@ Object.assign(CodemanApp.prototype, {
     );
   },
 
-  // ── Timeline and before/after (board head) ───────────────────────────────
-
-  /** The flow's nodes up to the timeline step (all of them without a step). */
-  _boardTimelineNodes(d) {
-    const b = this._board;
-    const all = d.flow.nodes;
-    if (b.tl == null || b.tlTask !== d.card.task) return all;
-    const filled = all.filter((n) => !n.empty && n.ts);
-    const order = filled
-      .map((n, i) => ({ n, i }))
-      .sort((x, y) => Date.parse(x.n.ts) - Date.parse(y.n.ts) || x.i - y.i)
-      .slice(0, b.tl)
-      .map((x) => x.n.id);
-    const keep = new Set(order);
-    return all.filter((n) => keep.has(n.id));
-  },
+  // ── Before/after (board head) ─────────────────────────────────────────────
 
   _boardRenderExtras(h, d) {
-    const b = this._board;
-    const steps = d.flow.nodes.filter((n) => !n.empty && n.ts).sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts));
     const bar = boardEl('div', 'pb-extras');
-    if (steps.length >= 2) {
-      const on = b.tl != null && b.tlTask === d.card.task;
-      const k = on ? b.tl : steps.length;
-      const lab = boardEl('label', 'pb-tl');
-      lab.append(boardEl('span', null, 'Zeitleiste'));
-      const r = boardEl('input');
-      r.type = 'range';
-      r.min = '1';
-      r.max = String(steps.length);
-      r.value = String(k);
-      r.setAttribute('aria-label', 'Zeitleiste: Flow Schritt für Schritt');
-      const at = steps[k - 1];
-      const cap = boardEl(
-        'span',
-        'pb-mono',
-        `${k}/${steps.length} · ${boardTime(at.ts, true)} · ${BOARD_ST_LABEL[at.station] || at.station}`
-      );
-      r.oninput = () => {
-        const v = Number(r.value);
-        b.tl = v >= steps.length ? null : v;
-        b.tlTask = d.card.task;
-        const s = steps[v - 1];
-        cap.textContent = `${v}/${steps.length} · ${boardTime(s.ts, true)} · ${BOARD_ST_LABEL[s.station] || s.station}`;
-        this._renderBoardFlow();
-      };
-      lab.append(r, cap);
-      bar.append(lab);
-    }
     const belege = d.flow.nodes.filter((n) => n.station === 'beleg' && !n.empty);
     if (belege.length >= 2) {
       const vn = boardEl('button', 'pb-btn', 'Vorher / Nachher');
@@ -635,6 +589,7 @@ Object.assign(CodemanApp.prototype, {
     const t = ev.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
     if (b.view === 'fuer' && this._boardFuerKeys) return this._boardFuerKeys(ev);
+    if (this._boardZielKeys?.(ev)) return true;
     if (ev.key === 'j' || ev.key === 'k') {
       const cards = this._boardVisibleCards();
       if (!cards.length) return true;

@@ -10,7 +10,8 @@
  * reload, and (debounced) on the SSE event `board:updated`. No poll: the server's Taskwarrior
  * read is cached and shared, and the wrapper's read budget is common to all agents.
  *
- * Drafts, assignments, quick search, timeline and before/after live in board-plan-ui.js.
+ * Drafts, assignments, quick search and before/after live in board-plan-ui.js; the project view's
+ * map (Zielkarte, three zoom levels) in board-ziel-ui.js.
  *
  * Writes: Joe's two clicks, approve (with a confirm tap) and send back (with a reason),
  * `POST /api/board/:task/klick` with the `X-Codeman-Board-Ui: 1` marker. A click is an
@@ -53,6 +54,15 @@ function boardEl(tag, cls, txt) {
   if (cls) e.className = cls;
   if (txt != null) e.textContent = txt;
   return e;
+}
+
+/** A long technical title cut at a word (the full one goes into the tooltip). */
+function boardKurzTitelUi(t, max = 90) {
+  const str = String(t || '').trim();
+  if (str.length <= max) return str;
+  const cut = str.slice(0, max);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > max / 2 ? cut.slice(0, sp) : cut).trimEnd()} …`;
 }
 
 const BOARD_TEIL_ST = {
@@ -272,7 +282,7 @@ Object.assign(CodemanApp.prototype, {
       let rz;
       this._boardResize = () => {
         clearTimeout(rz);
-        rz = setTimeout(() => this._board?.open && this._renderBoardFlow(), 120);
+        rz = setTimeout(() => this._board?.open && this._boardZielResize?.(), 120);
       };
       window.addEventListener('resize', this._boardResize);
     }
@@ -345,6 +355,14 @@ Object.assign(CodemanApp.prototype, {
     const fuer = boardEl('main', 'pb-fuer');
     fuer.id = 'pbFuer';
     fuer.hidden = true;
+    // Project view (board-ziel-ui.js): crumbs and zoom, and the map's Stufe 1/2 in place of pbApp.
+    const krumen = boardEl('nav', 'pb-krumen');
+    krumen.id = 'pbKrumen';
+    krumen.setAttribute('aria-label', 'Zielkarte');
+    krumen.hidden = true;
+    const ziel = boardEl('main', 'pb-ziel');
+    ziel.id = 'pbZiel';
+    ziel.hidden = true;
     const list = boardEl('nav', 'pb-list');
     list.id = 'pbList';
     list.setAttribute('aria-label', 'Tasks und Pläne');
@@ -356,19 +374,6 @@ Object.assign(CodemanApp.prototype, {
     const flow = boardEl('div', 'pb-flow');
     flow.id = 'pbFlow';
     scroll.append(flow);
-    const legend = boardEl('div', 'pb-legend');
-    for (const [cls, t] of [
-      ['', 'Eintrag vorhanden'],
-      ['e', 'fehlt noch'],
-      ['w', 'wartet auf dich'],
-      ['y', 'Lücke (z. B. Beleg älter als Fix)'],
-      ['g', 'abgenommen'],
-      ['r', 'nachbessern'],
-    ]) {
-      const s = boardEl('span');
-      s.append(boardEl('b', cls), document.createTextNode(t));
-      legend.append(s);
-    }
     const comments = boardEl('section', 'pb-comments');
     comments.id = 'pbComments';
     comments.setAttribute('aria-label', 'Anmerkungen');
@@ -376,7 +381,7 @@ Object.assign(CodemanApp.prototype, {
     const ents = boardEl('div', 'pb-ents');
     ents.id = 'pbEnts';
     ents.hidden = true;
-    board.append(head, ents, scroll, legend, comments);
+    board.append(head, ents, scroll, comments);
     const detail = boardEl('aside', 'pb-detail');
     detail.id = 'pbDetail';
     detail.setAttribute('aria-label', 'Details');
@@ -384,7 +389,7 @@ Object.assign(CodemanApp.prototype, {
     const toast = boardEl('div', 'pb-toast');
     toast.id = 'pbToast';
     toast.hidden = true;
-    root.append(top, warn, fuer, app, toast);
+    root.append(top, warn, krumen, fuer, ziel, app, toast);
     document.body.append(root);
     return root;
   },
@@ -477,6 +482,9 @@ Object.assign(CodemanApp.prototype, {
       /* storage blocked */
     }
     b.karte = null;
+    b.zielStufe = 1;
+    b.zielBereich = null;
+    b.zielMark = null;
     this._boardLoadKarte?.(b.epoch);
     if (keep) return;
     if (b.view === 'fuer') {
@@ -628,6 +636,8 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const box = document.getElementById('pbList');
     if (!box) return;
+    // Zielkarte Stufe 3 (board-ziel-ui.js): the column says where the card comes from instead.
+    if (this._boardRenderZielSeiten?.()) return;
     box.replaceChildren(boardEl('h2', null, 'Tasks und Pläne'));
     if (!b.list) {
       box.append(boardEl('p', 'pb-note', 'Lädt …'));
@@ -768,84 +778,62 @@ Object.assign(CodemanApp.prototype, {
     this._boardRenderExtras?.(h, d);
   },
 
+  /**
+   * The card's steps as a picture sequence (Zielkarte Stufe 3): every entry in time order with
+   * its picture, the agent's sentence for Joe (or the shortened title, marked), then "Jetzt du".
+   */
   _renderBoardFlow() {
     const flow = document.getElementById('pbFlow');
     if (!flow) return;
     flow.replaceChildren();
     const d = this._boardCurrent();
     if (!d) return;
-    const nodes = this._boardTimelineNodes ? this._boardTimelineNodes(d) : d.flow.nodes;
-    const vertical = window.matchMedia('(max-width: 760px)').matches;
-    const lanes = Math.max(0, ...nodes.map((n) => n.lane)) + 1;
-    // The plan column only for a problem that started as a draft.
-    const cols = d.flow.nodes.some((n) => n.station === 'plan') ? BOARD_ST : BOARD_ST.slice(1);
-    flow.classList.toggle('pb-flow--six', cols.length > 5);
-    if (vertical) {
-      flow.style.gridTemplateColumns = `repeat(${lanes}, 196px)`;
-      flow.style.gridTemplateRows = '';
-    } else {
-      flow.style.gridTemplateColumns = `repeat(${cols.length}, var(--pb-col, 196px))`;
-      flow.style.gridTemplateRows = `auto repeat(${lanes}, auto)`;
-      cols.forEach((s, i) => {
-        const c = boardEl('div', 'pb-colh', BOARD_ST_LABEL[s]);
-        c.style.gridColumn = String(i + 1);
-        c.style.gridRow = '1';
-        if (s === 'abnahme' || s === 'plan') c.append(boardEl('small', null, 'nur Joe'));
-        flow.append(c);
-      });
-    }
-    const svg = document.createElementNS(BOARD_SVG_NS, 'svg');
-    svg.classList.add('pb-edges');
-    flow.append(svg);
-    const els = {};
+    const nodes = d.flow.nodes
+      .map((n, i) => ({ n, i }))
+      .filter((x) => !x.n.empty)
+      .sort((x, y) => (Date.parse(x.n.ts) || 0) - (Date.parse(y.n.ts) || 0) || x.i - y.i)
+      .map((x) => x.n);
     const media = this._boardCardMedia?.(nodes, d.card.task) ?? [];
-    for (const n of nodes) {
-      const col = cols.indexOf(n.station);
-      const btn = boardEl('button', 'pb-node');
+    nodes.forEach((n, k) => {
+      if (k) flow.append(boardEl('span', 'pb-pfeilchen', '→'));
+      const btn = boardEl('button', 'pb-node pb-sch');
       btn.type = 'button';
-      if (n.empty) btn.classList.add('empty');
       if (n.state) btn.classList.add(n.state);
       if (n.warn) btn.classList.add('warn');
       if (n.id === this._board.nid) btn.classList.add('sel');
-      if (vertical) {
-        btn.style.gridColumn = String(n.lane + 1);
-        btn.style.gridRow = String(col + 1);
-      } else {
-        btn.style.gridColumn = String(col + 1);
-        btn.style.gridRow = String(n.lane + 2);
-      }
+      // Pictures and videos as a real preview (board-media-ui.js); the chips list only the rest.
+      const shown = this._boardAppendNodeMedia?.(btn, n, d.card.task, media);
+      if (!shown) btn.append(boardEl('span', 'pb-sch-ohne', 'kein Bild'));
       const stl = boardEl('span', 'pb-st');
       stl.append(boardEl('span', null, n.anfrage ? 'Abnahme-Anfrage' : BOARD_ST_LABEL[n.station]));
       if (n.ts) stl.append(boardEl('span', 'pb-mono', boardTime(n.ts, false)));
-      btn.append(stl, boardEl('span', 'pb-nt', n.title));
-      // The request's question right under "what changes": what Joe is asked to do.
-      if (n.anfrage) btn.append(boardEl('span', 'pb-nq', n.anfrage.frage));
-      // The agent's sentence for Joe (`--joe`), with the override mark like a request.
-      if (n.joe) btn.append(boardEl('span', 'pb-nq', n.joe));
-      if (n.joeUebersteuert?.length) {
-        const f = boardEl('span', 'pb-pill warn', '⚑ Prüfer übersteuert');
-        f.title = `Beanstandet: ${n.joeUebersteuert.join(', ')}`;
-        btn.append(f);
+      btn.append(stl);
+      // The agent's sentence for Joe (`--joe`); without one the shortened title, marked as such.
+      if (n.joe) btn.append(boardEl('span', 'pb-nt', n.joe));
+      else {
+        const t = boardEl('span', 'pb-nt', boardKurzTitelUi(n.title));
+        t.title = n.title;
+        btn.append(t, boardEl('span', 'pb-pill', 'kein Satz für Joe'));
       }
+      if (n.anfrage) btn.append(boardEl('span', 'pb-nq', n.anfrage.frage));
       const nb = boardEl('span', 'pb-nb');
       const who = n.autor?.name ?? (n.via ? (n.station === 'plan' ? 'Joe' : 'Board-Klick') : null);
       if (who) nb.append(boardEl('span', null, n.via ? `${who} · ${n.via}` : who));
       for (const r of n.refs || []) if (r.art === 'commit') nb.append(boardEl('span', 'pb-mono', r.sha.slice(0, 7)));
       if (n.anhaenge?.length) nb.append(boardEl('span', null, `📎 ${n.anhaenge.length}`));
-      const anm = (d.kommentare || []).filter((k) => k.ref === n.id && k.status !== 'erledigt').length;
+      const anm = (d.kommentare || []).filter((x) => x.ref === n.id && x.status !== 'erledigt').length;
       if (anm) nb.append(boardEl('span', 'pb-anm-n', `💬 ${anm}`));
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
       if (n.ersetzt) nb.append(boardEl('span', 'pb-pill', 'ersetzt'));
       if (n.neuSeitAnfrage) nb.append(boardEl('span', 'pb-pill wait', 'neu seit Anfrage'));
       if (n.fixSeitAnfrage) nb.append(boardEl('span', 'pb-pill warn', 'Fix nach der Anfrage'));
-      if (n.anfrage?.uebersteuert?.length) {
+      for (const ub of [n.joeUebersteuert, n.anfrage?.uebersteuert]) {
+        if (!ub?.length) continue;
         const f = boardEl('span', 'pb-pill warn', '⚑ Prüfer übersteuert');
-        f.title = `Beanstandet: ${n.anfrage.uebersteuert.join(', ')}`;
+        f.title = `Beanstandet: ${ub.join(', ')}`;
         nb.append(f);
       }
       if (nb.childNodes.length) btn.append(nb);
-      // Pictures and videos as a real preview (board-media-ui.js); the chips list only the rest.
-      const shown = !n.empty && this._boardAppendNodeMedia?.(btn, n, d.card.task, media);
       const files = (n.refs || []).filter(
         (r) => r.art === 'datei' && !(shown && ['bild', 'video'].includes(boardFileKind(r.pfad)))
       );
@@ -854,105 +842,53 @@ Object.assign(CodemanApp.prototype, {
         files.slice(0, 3).forEach((f) => m.append(boardEl('span', `pb-thumb ${boardFileKind(f.pfad)}`)));
         btn.append(m);
       }
-      btn.setAttribute('aria-label', `${BOARD_ST_LABEL[n.station]}: ${n.title}`);
-      if (n.empty) btn.disabled = true;
-      else
-        btn.onclick = () => {
-          this._board.nid = n.id;
-          this._renderBoardFlow();
-          this._renderBoardDetail();
-          this._boardRenderComments?.();
-        };
+      btn.setAttribute('aria-label', `${BOARD_ST_LABEL[n.station]}: ${n.joe || n.title}`);
+      btn.onclick = () => {
+        this._board.nid = n.id;
+        this._renderBoardFlow();
+        this._renderBoardDetail();
+        this._boardRenderComments?.();
+      };
       flow.append(btn);
-      els[n.id] = btn;
-    }
-    requestAnimationFrame(() => this._boardDrawEdges(nodes, svg, els, vertical, flow));
+    });
+    if (nodes.length) flow.append(boardEl('span', 'pb-pfeilchen', '→'));
+    flow.append(this._boardJetztEl(d));
   },
 
-  _boardDrawEdges(nodes, svg, els, vertical, flow) {
-    const fr = flow.getBoundingClientRect();
-    svg.setAttribute('width', String(flow.scrollWidth));
-    svg.setAttribute('height', String(flow.scrollHeight));
-    svg.replaceChildren();
-    const defs = document.createElementNS(BOARD_SVG_NS, 'defs');
-    const mk = document.createElementNS(BOARD_SVG_NS, 'marker');
-    for (const [k, v] of [
-      ['id', 'pbArr'],
-      ['viewBox', '0 0 10 10'],
-      ['refX', '9'],
-      ['refY', '5'],
-      ['markerWidth', '7'],
-      ['markerHeight', '7'],
-      ['orient', 'auto-start-reverse'],
-    ])
-      mk.setAttribute(k, v);
-    const tip = document.createElementNS(BOARD_SVG_NS, 'path');
-    tip.setAttribute('d', 'M0,0 L10,5 L0,10 z');
-    tip.setAttribute('fill', 'var(--pb-edge)');
-    mk.append(tip);
-    defs.append(mk);
-    svg.append(defs);
-    const box = (id) => {
-      const r = els[id].getBoundingClientRect();
-      return {
-        l: r.left - fr.left,
-        t: r.top - fr.top,
-        r: r.right - fr.left,
-        b: r.bottom - fr.top,
-        w: r.width,
-        h: r.height,
+  /** Last tile of the sequence: what happens now, and whether it is Joe's turn. */
+  _boardJetztEl(d) {
+    const c = d.card;
+    const listed = this._board.list?.cards?.find((x) => x.task === c.task);
+    const wartet = listed?.wartet ?? null;
+    const w = d.flow.nodes.find((n) => n.state === 'wait');
+    const du = !!(wartet || w);
+    const box = boardEl('div', `pb-sch du${du ? ' joe' : ''}`);
+    box.append(boardEl('span', 'pb-st', du ? 'Jetzt du' : 'Jetzt'));
+    let text;
+    if (wartet?.art === 'entscheidung') text = `Entscheidung: ${wartet.text}`;
+    else if (w) text = w.anfrage ? w.anfrage.frage : 'Abnehmen oder nachbessern.';
+    else if (wartet) text = wartet.text;
+    else if (d.flow.nodes.some((n) => n.wartetAufAnfrage))
+      text = 'Der Beleg ist da, der Agent muss noch um Abnahme bitten.';
+    else if (c.category === 'ok') text = 'Abgenommen. Hier ist nichts mehr zu tun.';
+    else if (c.category === 'stuck') text = `Seit ${boardAge(c.lastActivity)} nichts Neues. Beim Agenten nachfragen.`;
+    else if (c.category === 'plan') text = 'Ein Plan, noch kein Task.';
+    else text = 'Der Agent arbeitet daran.';
+    box.append(boardEl('p', 'pb-nt', text));
+    if (du && this._boardSetView) {
+      const go = boardEl('button', 'pb-btn primary', 'In „Für dich“ öffnen');
+      go.type = 'button';
+      go.onclick = () => {
+        const b = this._board;
+        b.view = 'fuer';
+        const q = this._boardFuerQueue?.() ?? [];
+        const at = q.findIndex((x) => x.task === c.task);
+        b.fuerAt = Math.max(0, at);
+        this._renderBoard();
       };
-    };
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    for (const n of nodes) {
-      for (const pid of n.parents || []) {
-        if (!els[pid] || !els[n.id]) continue;
-        const a = box(pid);
-        const c = box(n.id);
-        const parent = byId.get(pid);
-        const back = BOARD_ST.indexOf(n.station) < BOARD_ST.indexOf(parent.station);
-        let d;
-        if (!vertical) {
-          if (!back) {
-            const x1 = a.r,
-              y1 = a.t + a.h / 2,
-              x2 = c.l - 2,
-              y2 = c.t + c.h / 2,
-              mx = (x1 + x2) / 2;
-            d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
-          } else {
-            const x1 = a.l + a.w / 2,
-              y1 = a.b,
-              x2 = c.l + c.w / 2,
-              y2 = c.t - 2,
-              my = (y1 + y2) / 2;
-            d = `M${x1},${y1} C${x1},${my + 10} ${x2},${my - 10} ${x2},${y2}`;
-          }
-        } else if (!back) {
-          const x1 = a.l + a.w / 2,
-            y1 = a.b,
-            x2 = c.l + c.w / 2,
-            y2 = c.t - 2,
-            my = (y1 + y2) / 2;
-          d = `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}`;
-        } else {
-          const x1 = a.r,
-            y1 = a.t + a.h / 2,
-            x2 = c.l + c.w / 2,
-            y2 = c.t - 2;
-          d = `M${x1},${y1} C${x1 + 30},${y1} ${x2},${y2 - 40} ${x2},${y2}`;
-        }
-        const path = document.createElementNS(BOARD_SVG_NS, 'path');
-        path.setAttribute('d', d);
-        path.setAttribute('fill', 'none');
-        path.setAttribute('stroke', back ? 'var(--pb-bad)' : 'var(--pb-edge)');
-        path.setAttribute('stroke-width', '1.6');
-        if (n.empty) path.setAttribute('stroke-dasharray', '4 4');
-        if (back) path.setAttribute('stroke-dasharray', '6 4');
-        path.setAttribute('marker-end', 'url(#pbArr)');
-        svg.append(path);
-      }
+      box.append(go);
     }
+    return box;
   },
 
   _renderBoardDetail() {

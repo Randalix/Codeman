@@ -1,0 +1,618 @@
+/**
+ * @fileoverview Plan Board project view "Zielkarte" (downstream, Randalix fork; see board-ui.js).
+ *
+ * Three zoom levels over the project map (GET /api/board/projekt/:key/karte, board-map.ts):
+ * - Stufe 1 "Bereiche": the game's areas with counters, a dot per card and the "baut auf" arrows
+ *   towards the release. Areas without any arrow (they carry everything) sit in a strip below.
+ *   Under it "Erledigt": what finished in the last days (Taskwarrior, else only board approvals).
+ * - Stufe 2 "Meilensteine": one area opened. Finished milestones folded into one box, then a
+ *   column per open milestone with its cards as tiles, then the cards without a milestone.
+ *   Left the areas it builds on, right the ones it enables.
+ * - Stufe 3 "Schritte": one card. The card's steps as a picture sequence (board-ui.js
+ *   _renderBoardFlow), the left column says where it comes from and what depends on it.
+ *
+ * "im Projekt zeigen" (board-fuerdich-ui.js) sets `_board.zielFokus`; the map then opens at the
+ * card's area with its tile marked. Keys (outside text fields): Escape or "-" zooms out.
+ * Same rules as board-ui.js: server text only through textContent.
+ *
+ * @mixin Extends CodemanApp.prototype via Object.assign
+ * @dependency board-ui.js (boardEl, boardAge, boardKurzTitelUi, BOARD_SVG_NS), board-media-ui.js (boardUrl),
+ *   board-fuerdich-ui.js (_boardRenderView calls _boardRenderZiel, _boardFuerThumb)
+ * @loadorder after board-fuerdich-ui.js
+ */
+
+/** A card's state on the map: label and css class. */
+const BOARD_ZIEL_ST = {
+  joe: 'wartet auf dich',
+  haengt: 'hängt > 48 h',
+  laeuft: 'läuft',
+  plan: 'Plan',
+  ok: 'abgenommen',
+};
+const BOARD_ZIEL_ORDER = { joe: 0, haengt: 1, laeuft: 2, plan: 3, ok: 4 };
+const BOARD_ZIEL_TITEL_MAX = 70;
+
+/** A title cut for tiles and crumbs (board-ui.js boardKurzTitelUi). */
+function boardKurzTitel(t) {
+  return boardKurzTitelUi(t, BOARD_ZIEL_TITEL_MAX);
+}
+
+/** Attribute selector value (task uuids and area keys; CSS.escape where the browser has it). */
+function boardCssEsc(v) {
+  return window.CSS?.escape ? window.CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&');
+}
+
+function boardZielFarbe(f) {
+  return /^#[0-9a-f]{3,8}$/i.test(f || '') ? f : '#9fadba';
+}
+
+Object.assign(CodemanApp.prototype, {
+  _boardZielStufe() {
+    const b = this._board;
+    if (b.zielStufe === 3 && b.task) return 3;
+    return b.zielStufe === 2 ? 2 : 1;
+  },
+
+  _boardZielSt(c) {
+    if (!c) return 'laeuft';
+    if (c.wartet || c.category === 'wait') return 'joe';
+    if (c.category === 'stuck') return 'haengt';
+    if (c.category === 'plan') return 'plan';
+    if (c.category === 'ok') return 'ok';
+    return 'laeuft';
+  },
+
+  _boardZielCards() {
+    return new Map(this._boardProjectCards().map((c) => [c.task, c]));
+  },
+
+  _boardZielAllMs(m) {
+    return [...m.bereiche.flatMap((x) => x.meilensteine), ...m.ohneBereich.meilensteine];
+  },
+
+  /** Go to a zoom level. `bereich` null means "ohne Bereich" on Stufe 2. */
+  _boardZielGo(stufe, bereich, task) {
+    const b = this._board;
+    b.zielStufe = stufe;
+    if (stufe >= 2) b.zielBereich = bereich ?? null;
+    if (stufe === 3 && task && task !== b.task) {
+      b.task = task;
+      b.nid = null;
+      this._loadBoardDetail();
+    }
+    this._renderBoard();
+    if (stufe < 3) document.getElementById('pbZiel')?.scrollTo?.(0, 0);
+  },
+
+  /**
+   * The project view: crumbs and zoom, then Stufe 1/2 here (returns true) or Stufe 3, which
+   * board-ui.js renders in its card layout (returns false).
+   */
+  _boardRenderZiel() {
+    const b = this._board;
+    const box = document.getElementById('pbZiel');
+    const app = document.getElementById('pbApp');
+    const filters = document.getElementById('pbFilters');
+    if (b.zielFokus) {
+      // "im Projekt zeigen": open at the card's area, its tile marked (once).
+      const f = b.zielFokus;
+      b.zielFokus = null;
+      b.zielMark = f.task;
+      b.zielStufe = 2;
+      b.zielBereich = f.bereich ?? null;
+    }
+    if (filters) filters.hidden = true;
+    this._boardRenderKrumen();
+    const stufe = this._boardZielStufe();
+    if (box) box.hidden = stufe === 3;
+    if (app) app.hidden = stufe !== 3;
+    if (stufe === 3 || !box) return false;
+    this._renderBoardTop();
+    box.replaceChildren();
+    const m = b.karte;
+    if (!b.list || !m) {
+      box.append(boardEl('p', 'pb-note', b.error || 'Lädt die Zielkarte …'));
+      return true;
+    }
+    if (stufe === 1) this._boardZielStufe1(box, m);
+    else this._boardZielStufe2(box, m);
+    return true;
+  },
+
+  _boardRenderKrumen() {
+    const nav = document.getElementById('pbKrumen');
+    if (!nav) return;
+    const b = this._board;
+    nav.hidden = b.view !== 'projekt';
+    nav.replaceChildren();
+    if (nav.hidden) return;
+    const m = b.karte;
+    const stufe = this._boardZielStufe();
+    const crumb = (txt, on, fn) => {
+      const x = boardEl('button', `pb-krume${on ? ' akt' : ''}`, txt);
+      x.type = 'button';
+      x.onclick = fn;
+      return x;
+    };
+    nav.append(crumb(m?.name ?? this._boardProject()?.name ?? 'Projekt', stufe === 1, () => this._boardZielGo(1)));
+    const cardArea = b.task ? m?.zuordnung?.[b.task]?.bereich : undefined;
+    const area = stufe === 3 && cardArea !== undefined ? cardArea : b.zielBereich;
+    if (stufe >= 2) {
+      const a = m?.bereiche.find((x) => x.key === area);
+      nav.append(
+        boardEl('span', 'pb-krume-sep', '›'),
+        crumb(a ? a.name : 'ohne Bereich', stufe === 2, () => this._boardZielGo(2, area))
+      );
+    }
+    if (stufe === 3) {
+      const c = this._boardZielCards().get(b.task);
+      nav.append(
+        boardEl('span', 'pb-krume-sep', '›'),
+        boardEl('span', 'pb-krume akt', boardKurzTitel(c?.title ?? b.task))
+      );
+    }
+    if (m?.quelle === 'vorlaeufig') {
+      const v = boardEl('span', 'pb-pill', 'vorläufig');
+      v.title = 'Meilensteine aus board.json und dem Board, bis Taskwarrior sie liefert';
+      nav.append(v);
+    }
+    const zoom = boardEl('span', 'pb-zoom');
+    zoom.setAttribute('role', 'group');
+    zoom.setAttribute('aria-label', 'Zoom');
+    ['Bereiche', 'Meilensteine', 'Schritte'].forEach((t, i) => {
+      const z = boardEl('button', 'pb-chip', `${i + 1} ${t}`);
+      z.type = 'button';
+      z.setAttribute('aria-pressed', String(stufe === i + 1));
+      if (i === 2 && !b.task) {
+        z.disabled = true;
+        z.title = 'Erst eine Karte wählen';
+      }
+      z.onclick = () =>
+        i === 0 ? this._boardZielGo(1) : i === 1 ? this._boardZielGo(2, area) : this._boardZielGo(3, area, b.task);
+      zoom.append(z);
+    });
+    nav.append(zoom);
+  },
+
+  // ── Stufe 1: areas ───────────────────────────────────────────────────────
+
+  _boardZielStufe1(box, m) {
+    const cards = this._boardZielCards();
+    const into = new Map(m.bereiche.map((x) => [x.key, []]));
+    for (const x of m.bereiche) for (const p of x.bautAuf || []) into.get(p.nach)?.push(x.key);
+    // Column = longest "baut auf" path to the area, so the release ends up rightmost.
+    const depth = new Map();
+    const deep = (k, seen) => {
+      if (depth.has(k)) return depth.get(k);
+      if (seen.has(k)) return 0;
+      seen.add(k);
+      const d = Math.max(-1, ...(into.get(k) || []).map((p) => deep(p, seen))) + 1;
+      depth.set(k, d);
+      return d;
+    };
+    const linked = m.bereiche.filter((x) => (x.bautAuf || []).length || (into.get(x.key) || []).length);
+    const loose = m.bereiche.filter((x) => !linked.includes(x));
+    const grid = boardEl('div', 'pb-ziele');
+    const rows = new Map();
+    for (const x of linked) {
+      const col = deep(x.key, new Set());
+      const row = (rows.get(col) ?? 0) + 1;
+      rows.set(col, row);
+      const el = this._boardZielBereich(x, m, cards);
+      el.style.gridColumn = String(col + 1);
+      el.style.gridRow = String(row);
+      grid.append(el);
+    }
+    const stage = boardEl('div', 'pb-buehne');
+    stage.append(grid);
+    box.append(stage);
+    if (loose.length) {
+      const strip = boardEl('div', 'pb-ziel-fund');
+      for (const x of loose) strip.append(this._boardZielBereich(x, m, cards, true));
+      strip.append(boardEl('span', 'pb-note', 'trägt alle Bereiche, darum ohne Pfeile'));
+      box.append(strip);
+    }
+    if (m.ohneBereich.karten.length || m.ohneBereich.meilensteine.length) {
+      const o = boardEl('button', 'pb-ziel-ohne');
+      o.type = 'button';
+      o.append(
+        boardEl('b', null, 'Ohne Bereich'),
+        boardEl(
+          'span',
+          null,
+          `${m.ohneBereich.karten.length} Karten, ${m.ohneBereich.meilensteine.length} Meilensteine`
+        )
+      );
+      o.onclick = () => this._boardZielGo(2, null);
+      box.append(o);
+    }
+    box.append(this._boardZielErledigt(m, undefined));
+    const paare = linked.flatMap((x) => (x.bautAuf || []).map((p) => ({ von: x.key, nach: p.nach })));
+    this._boardZielArrows = () => this._boardZielPfeile(stage, paare);
+    requestAnimationFrame(() => this._boardZielArrows?.());
+  },
+
+  _boardZielBereich(x, m, cards, flat = false) {
+    const z = x.zaehler;
+    const el = boardEl('button', `pb-bereich${z.wartet ? ' joe' : ''}${flat ? ' flach' : ''}`);
+    el.type = 'button';
+    el.dataset.n = x.key;
+    el.style.setProperty('--zf', boardZielFarbe(x.farbe));
+    el.onclick = () => this._boardZielGo(2, x.key);
+    const pic = boardEl('span', 'pb-bereich-bild');
+    const [t, k] = String(x.bild || '').split('/');
+    if (t && k) {
+      const img = boardEl('img');
+      img.alt = '';
+      img.setAttribute('loading', 'lazy');
+      img.src = boardUrl(`/api/board/${encodeURIComponent(t)}/kopie/${encodeURIComponent(k)}`);
+      img.onerror = () => img.remove();
+      pic.append(img);
+    }
+    if (!flat) el.append(pic);
+    const inner = boardEl('span', 'pb-bereich-in');
+    inner.append(boardEl('b', null, x.name));
+    const nums = boardEl('span', 'pb-zahlen');
+    if (z.wartet) nums.append(boardEl('span', 'j', `✋ ${z.wartet} für dich`));
+    if (z.haengt) nums.append(boardEl('span', 'h', `⛔ ${z.haengt} hängt`));
+    nums.append(boardEl('span', null, `● ${z.laeuft} laufen`));
+    nums.append(boardEl('span', 'e', `✓ ${z.meilensteineFertig}/${x.meilensteine.length} Meilensteine`));
+    inner.append(nums);
+    const ms = x.meilensteine.length || 1;
+    const bar = boardEl('span', 'pb-balken');
+    bar.title = 'Meilensteine fertig / offen';
+    const done = boardEl('i');
+    done.style.width = `${(100 * z.meilensteineFertig) / ms}%`;
+    bar.append(done);
+    inner.append(bar);
+    const dots = boardEl('span', 'pb-punkte');
+    const own = Object.entries(m.zuordnung)
+      .filter(([, v]) => v.bereich === x.key)
+      .map(([task]) => cards.get(task))
+      .filter(Boolean)
+      .sort((a, c) => BOARD_ZIEL_ORDER[this._boardZielSt(a)] - BOARD_ZIEL_ORDER[this._boardZielSt(c)]);
+    for (const c of own) {
+      const st = this._boardZielSt(c);
+      const d = boardEl('span', `pb-pk st-${st}`);
+      d.title = `${c.title} · ${BOARD_ZIEL_ST[st]}`;
+      d.onclick = (ev) => {
+        ev.stopPropagation();
+        this._boardZielGo(3, x.key, c.task);
+      };
+      dots.append(d);
+    }
+    if (own.length) inner.append(dots);
+    const nach = (x.bautAuf || []).map((p) => m.bereiche.find((y) => y.key === p.nach)).filter(Boolean);
+    if (nach.length)
+      inner.append(boardEl('span', 'pb-mobilpfeil', `→ baut auf für: ${nach.map((y) => y.kurz || y.name).join(', ')}`));
+    el.append(inner);
+    el.setAttribute('aria-label', `${x.name}: ${z.offen} offen, ${z.wartet} für dich`);
+    return el;
+  },
+
+  /** Finished in the last days; `bereich` undefined = the whole project, null = without an area. */
+  _boardZielErledigt(m, bereich, fertigeMs = []) {
+    const b = this._board;
+    const e = m.erledigt;
+    const list = bereich === undefined ? e.karten : e.karten.filter((k) => m.zuordnung[k.task]?.bereich === bereich);
+    const key = bereich === undefined ? '*' : String(bereich);
+    const auf = b.zielErlAuf === key;
+    const n = list.length + fertigeMs.length;
+    const box = boardEl('div', 'pb-erl');
+    box.dataset.n = 'ms-fertig';
+    const head = boardEl('button', 'pb-erl-h');
+    head.type = 'button';
+    head.setAttribute('aria-expanded', String(auf));
+    const parts = [];
+    if (fertigeMs.length) parts.push(`${fertigeMs.length} Meilensteine fertig`);
+    parts.push(`${list.length} Karten erledigt (${e.tage} Tage)`);
+    head.textContent = `✓ ${parts.join(' · ')} ${auf ? '▾' : '▸'}`;
+    head.onclick = () => {
+      b.zielErlAuf = auf ? null : key;
+      this._renderBoard();
+    };
+    box.append(head);
+    if (auf) {
+      const ul = boardEl('ul');
+      for (const ms of fertigeMs) {
+        const li = boardEl('li', 'pb-erl-ms', `◆ ${ms.name}`);
+        if (ms.quelle) li.append(boardEl('span', 'pb-quelle', ` ${ms.quelle}`));
+        ul.append(li);
+      }
+      for (const k of list) {
+        const li = boardEl('li', null, boardKurzTitel(k.title));
+        li.title = k.title;
+        if (k.end) li.append(boardEl('span', 'pb-mono', ` · vor ${boardAge(k.end)}`));
+        ul.append(li);
+      }
+      if (!n) ul.append(boardEl('li', 'pb-note', 'Nichts in diesem Zeitraum.'));
+      box.append(ul);
+      box.append(
+        boardEl(
+          'p',
+          'pb-quelle',
+          e.state === 'ok'
+            ? 'Aus Taskwarrior (erledigte Tasks).'
+            : 'Nur Board-Abnahmen: Taskwarrior liefert erledigte Tasks noch nicht.'
+        )
+      );
+    }
+    return box;
+  },
+
+  // ── Stufe 2: milestones of one area ──────────────────────────────────────
+
+  _boardZielStufe2(box, m) {
+    const b = this._board;
+    const key = b.zielBereich;
+    const area = m.bereiche.find((x) => x.key === key) ?? null;
+    const cards = this._boardZielCards();
+    const alle = area ? area.meilensteine : m.ohneBereich.meilensteine;
+    const fertig = alle.filter((x) => x.status === 'fertig');
+    const offen = alle.filter((x) => x.status !== 'fertig');
+    const pfad = m.releasePfad || [];
+    if (offen.some((x) => pfad.includes(x.key)))
+      offen.sort((a, c) => (pfad.indexOf(a.key) + 1 || 999) - (pfad.indexOf(c.key) + 1 || 999));
+    const ohne = area ? area.ohneMeilenstein : m.ohneBereich.karten;
+    const tiles = (tasks) =>
+      tasks
+        .map((t) => cards.get(t))
+        .filter(Boolean)
+        .sort((a, c) => BOARD_ZIEL_ORDER[this._boardZielSt(a)] - BOARD_ZIEL_ORDER[this._boardZielSt(c)])
+        .map((c) => this._boardZielTile(c, key));
+    const spalten = boardEl('div', 'pb-spalten');
+    const erl = boardEl('div', 'pb-spalte');
+    erl.append(this._boardZielErledigt(m, key, fertig));
+    spalten.append(erl);
+    for (const ms of offen) {
+      const col = boardEl('div', 'pb-spalte');
+      col.append(this._boardZielMsKopf(ms, cards));
+      const t = tiles(ms.karten);
+      col.append(...t);
+      if (!t.length)
+        col.append(
+          boardEl('p', 'pb-note', ms.wartetAuf ? 'Kein Board-Knopf: Joes Wort in der Konsole.' : 'Noch keine Karte.')
+        );
+      spalten.append(col);
+    }
+    if (ohne.length) {
+      const col = boardEl('div', 'pb-spalte');
+      const h = boardEl('div', 'pb-msk ohne');
+      h.append(boardEl('b', null, 'Ohne Meilenstein'), boardEl('span', 'pb-quelle', 'nach Abteilung einsortiert'));
+      col.append(h, ...tiles(ohne));
+      spalten.append(col);
+    }
+    const ghost = (x, links) => {
+      const g = boardEl('button', 'pb-geist');
+      g.type = 'button';
+      g.append(boardEl('b', null, links ? `← ${x.kurz || x.name}` : `${x.kurz || x.name} →`));
+      g.append(boardEl('span', null, `${x.zaehler.offen} offen`));
+      g.onclick = () => this._boardZielGo(2, x.key);
+      return g;
+    };
+    const vor = m.bereiche.filter((x) => (x.bautAuf || []).some((p) => p.nach === key));
+    const nach = (area?.bautAuf || []).map((p) => m.bereiche.find((x) => x.key === p.nach)).filter(Boolean);
+    const left = boardEl('div', 'pb-z2-seite');
+    left.append(boardEl('p', 'pb-note', 'baut auf'));
+    if (vor.length) left.append(...vor.map((x) => ghost(x, true)));
+    else left.append(boardEl('div', 'pb-geist leer', area ? 'Anfang' : '–'));
+    const right = boardEl('div', 'pb-z2-seite');
+    right.append(boardEl('p', 'pb-note', 'ermöglicht'));
+    if (nach.length) right.append(...nach.map((x) => ghost(x, false)));
+    else right.append(boardEl('div', 'pb-geist leer', area ? 'Ziel des Projekts' : '–'));
+    const stage = boardEl('div', 'pb-buehne');
+    stage.append(spalten);
+    const z2 = boardEl('div', 'pb-z2');
+    z2.append(left, stage, right);
+    box.append(z2);
+    if (!alle.length && !ohne.length) stage.append(boardEl('p', 'pb-note', 'In diesem Bereich ist noch nichts.'));
+    // Arrows: cards of this area that need or follow each other, and the release path.
+    const here = new Set([...spalten.querySelectorAll('[data-n]')].map((e) => e.dataset.n));
+    const paare = (m.pfeile || [])
+      .filter((p) => here.has(p.von) && here.has(p.nach))
+      .map((p) => ({ von: p.von, nach: p.nach, art: p.art }));
+    const shown = pfad.filter((k) => offen.some((x) => x.key === k));
+    for (let i = 1; i < shown.length; i++)
+      paare.push({ von: `ms-${shown[i - 1]}`, nach: `ms-${shown[i]}`, art: 'folgt' });
+    this._boardZielArrows = () => this._boardZielPfeile(stage, paare);
+    requestAnimationFrame(() => {
+      this._boardZielArrows?.();
+      const mark = b.zielMark && stage.querySelector(`.pb-tk[data-n="${boardCssEsc(b.zielMark)}"]`);
+      if (mark) mark.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    });
+  },
+
+  _boardZielMsKopf(ms, cards) {
+    const sts = ms.karten.map((t) => this._boardZielSt(cards.get(t)));
+    const st = ['joe', 'haengt', 'laeuft', 'plan'].find((s) => sts.includes(s)) ?? null;
+    const h = boardEl('div', `pb-msk${st ? ` st-${st}` : ''}`);
+    h.dataset.n = `ms-${ms.key}`;
+    h.append(boardEl('b', null, ms.name));
+    h.append(
+      boardEl(
+        'span',
+        'pb-msk-st',
+        `${st ? BOARD_ZIEL_ST[st] : 'noch nichts begonnen'}${ms.wartetAuf ? ` · ${ms.wartetAuf}` : ''}`
+      )
+    );
+    const q = boardEl('span', 'pb-quelle');
+    q.append(
+      boardEl(
+        'span',
+        `pb-herkunft ${ms.vorlaeufig ? 'v' : ms.abgeleitet ? 'a' : 'l'}`,
+        ms.herkunft === 'tw' ? 'Taskwarrior' : ms.abgeleitet ? 'abgeleitet' : ms.vorlaeufig ? 'vorläufig' : 'abgelesen'
+      )
+    );
+    if (ms.quelle) q.append(document.createTextNode(` ${ms.quelle}`));
+    if (ms.unbekannt) q.append(document.createTextNode(` · +${ms.unbekannt} ohne Karte`));
+    h.append(q);
+    return h;
+  },
+
+  _boardZielTile(c, bereich) {
+    const b = this._board;
+    const st = this._boardZielSt(c);
+    const t = boardEl('button', `pb-tk st-${st}${c.task === b.zielMark ? ' fokus' : ''}`);
+    t.type = 'button';
+    t.dataset.n = c.task;
+    t.title = c.title;
+    t.append(
+      this._boardFuerThumb ? this._boardFuerThumb(c, 'pb-tk-bild') : boardEl('span', 'pb-tk-bild pb-fuer-ohne', '')
+    );
+    const tx = boardEl('span', 'pb-tk-t', boardKurzTitel(c.titelJoe?.text || c.title));
+    const who = c.owner?.name || c.owner?.label || null;
+    tx.append(
+      boardEl('small', null, `${BOARD_ZIEL_ST[st]}${who ? ` · ${who}` : ''} · vor ${boardAge(c.lastActivity)}`)
+    );
+    t.append(tx);
+    t.onclick = () => {
+      b.zielMark = null;
+      this._boardZielGo(3, bereich, c.task);
+    };
+    return t;
+  },
+
+  /** Curved arrows between `[data-n]` boxes on the stage (none in the narrow layout). */
+  _boardZielPfeile(stage, paare) {
+    if (!stage.isConnected) return;
+    stage.querySelector(':scope > svg.pb-pf')?.remove();
+    if (window.matchMedia('(max-width: 760px)').matches || !paare.length) return;
+    const svg = document.createElementNS(BOARD_SVG_NS, 'svg');
+    svg.classList.add('pb-pf');
+    const sb = stage.getBoundingClientRect();
+    svg.setAttribute('width', String(stage.scrollWidth));
+    svg.setAttribute('height', String(stage.scrollHeight));
+    const defs = document.createElementNS(BOARD_SVG_NS, 'defs');
+    const mk = document.createElementNS(BOARD_SVG_NS, 'marker');
+    for (const [k, v] of [
+      ['id', 'pbZielArr'],
+      ['viewBox', '0 0 10 10'],
+      ['refX', '9'],
+      ['refY', '5'],
+      ['markerWidth', '7'],
+      ['markerHeight', '7'],
+      ['orient', 'auto-start-reverse'],
+    ])
+      mk.setAttribute(k, v);
+    const tip = document.createElementNS(BOARD_SVG_NS, 'path');
+    tip.setAttribute('d', 'M0,0 L10,5 L0,10 z');
+    tip.setAttribute('fill', 'var(--pb-edge)');
+    mk.append(tip);
+    defs.append(mk);
+    svg.append(defs);
+    const find = (n) => stage.querySelector(`[data-n="${boardCssEsc(n)}"]`);
+    for (const p of paare) {
+      const a = find(p.von);
+      const z = find(p.nach);
+      if (!a || !z) continue;
+      const ra = a.getBoundingClientRect();
+      const rz = z.getBoundingClientRect();
+      const ox = stage.scrollLeft - sb.left;
+      const oy = stage.scrollTop - sb.top;
+      let d;
+      if (rz.left >= ra.right - 5) {
+        const x1 = ra.right + ox,
+          y1 = ra.top + ra.height / 2 + oy,
+          x2 = rz.left + ox - 2,
+          y2 = rz.top + rz.height / 2 + oy,
+          dx = Math.max(30, (x2 - x1) / 2);
+        d = `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+      } else {
+        const x1 = ra.left + ra.width / 2 + ox,
+          y1 = ra.bottom + oy,
+          x2 = rz.left + rz.width / 2 + ox,
+          y2 = rz.top + oy - 2;
+        d = `M${x1},${y1} C${x1},${y1 + 30} ${x2},${y2 - 30} ${x2},${y2}`;
+      }
+      const path = document.createElementNS(BOARD_SVG_NS, 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('class', p.art || '');
+      path.setAttribute('marker-end', 'url(#pbZielArr)');
+      svg.append(path);
+    }
+    stage.prepend(svg);
+  },
+
+  // ── Stufe 3: where the card comes from, what depends on it ───────────────
+
+  /** Stufe 3 left column (in place of the task list): "kommt von" and "davon hängt ab". */
+  _boardRenderZielSeiten() {
+    const b = this._board;
+    if (b.view !== 'projekt' || this._boardZielStufe() !== 3) return false;
+    const box = document.getElementById('pbList');
+    if (!box) return false;
+    box.replaceChildren();
+    const m = b.karte;
+    const cards = this._boardZielCards();
+    const z = m?.zuordnung?.[b.task];
+    const area = m?.bereiche.find((x) => x.key === z?.bereich) ?? null;
+    const ghost = (title, sub, fn) => {
+      const g = boardEl('button', 'pb-geist');
+      g.type = 'button';
+      g.append(boardEl('b', null, title));
+      if (sub) g.append(boardEl('span', null, sub));
+      g.onclick = fn;
+      return g;
+    };
+    const card = (task, arrow, sub) => {
+      const c = cards.get(task);
+      return ghost(
+        arrow === 'in' ? boardKurzTitel(c?.title ?? task) : `${boardKurzTitel(c?.title ?? task)} →`,
+        sub,
+        () => this._boardZielGo(3, m?.zuordnung?.[task]?.bereich ?? null, task)
+      );
+    };
+    box.append(boardEl('h2', null, 'Kommt von'));
+    if (!m) box.append(boardEl('p', 'pb-note', 'Lädt die Zielkarte …'));
+    else {
+      box.append(
+        ghost(`Bereich: ${area ? area.kurz || area.name : 'ohne Bereich'}`, 'alle Meilensteine', () =>
+          this._boardZielGo(2, z?.bereich ?? null)
+        )
+      );
+      const ms = z?.meilenstein ? this._boardZielAllMs(m).find((x) => x.key === z.meilenstein) : null;
+      if (ms)
+        box.append(
+          ghost(
+            `Meilenstein: ${ms.name}`,
+            ms.vorlaeufig ? 'vorläufig' : ms.abgeleitet ? 'abgeleitet' : 'abgelesen',
+            () => {
+              b.zielMark = b.task;
+              this._boardZielGo(2, z.bereich);
+            }
+          )
+        );
+      for (const p of m.pfeile.filter((x) => x.nach === b.task))
+        box.append(card(p.von, 'in', p.art === 'braucht' ? 'wird gebraucht (Taskwarrior)' : 'daraus folgt diese'));
+    }
+    box.append(boardEl('h2', null, 'Davon hängt ab'));
+    const raus = m ? m.pfeile.filter((x) => x.von === b.task) : [];
+    for (const p of raus)
+      box.append(card(p.nach, 'out', p.art === 'braucht' ? 'braucht diese (Taskwarrior)' : 'folgt aus dieser'));
+    for (const n of (area?.bautAuf || []).map((p) => m.bereiche.find((x) => x.key === p.nach)).filter(Boolean))
+      box.append(ghost(`${n.kurz || n.name} →`, 'Bereich, baut darauf auf', () => this._boardZielGo(2, n.key)));
+    if (m && !raus.length && !(area?.bautAuf || []).length) box.append(boardEl('p', 'pb-note', 'Nichts bekannt.'));
+    return true;
+  },
+
+  /** Window resize: redraw the arrows of Stufe 1/2 (Stufe 3 needs no layout). */
+  _boardZielResize() {
+    const b = this._board;
+    if (b?.view === 'projekt' && this._boardZielStufe() < 3) this._boardZielArrows?.();
+  },
+
+  /** Keys in the project view; true when handled. */
+  _boardZielKeys(ev) {
+    const b = this._board;
+    if (b.view !== 'projekt') return false;
+    const stufe = this._boardZielStufe();
+    if ((ev.key === 'Escape' || ev.key === '-') && stufe > 1) {
+      const z = b.task ? b.karte?.zuordnung?.[b.task] : null;
+      if (stufe === 3) this._boardZielGo(2, z ? z.bereich : b.zielBereich);
+      else this._boardZielGo(1);
+      return true;
+    }
+    // Card keys (j/k, a, n) act on the card view only.
+    return stufe < 3 && ['j', 'k', 'a', 'n'].includes(ev.key);
+  },
+});

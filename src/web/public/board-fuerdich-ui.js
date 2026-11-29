@@ -56,7 +56,7 @@ Object.assign(CodemanApp.prototype, {
     if (epoch !== b.epoch || !b.open) return;
     b.karte = m && m.projekt === key ? m : null;
     if (b.view === 'fuer') this._boardRenderFuerPfad?.();
-    else this._boardRenderZiel?.();
+    else this._renderBoard();
   },
 
   _boardSetView(view) {
@@ -92,7 +92,7 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
-  /** Renders the "Für dich" view; returns false in the project view (board-ui.js renders that). */
+  /** Renders "Für dich", or the Zielkarte's Stufe 1/2; false when board-ui.js renders the card view. */
   _boardRenderView() {
     const b = this._board;
     const fuer = document.getElementById('pbFuer');
@@ -103,7 +103,12 @@ Object.assign(CodemanApp.prototype, {
     if (fuer) fuer.hidden = !on;
     if (app) app.hidden = on;
     if (filters) filters.hidden = on;
-    if (!on) return false;
+    // The project view is the Zielkarte (board-ziel-ui.js); it renders Stufe 1/2 itself.
+    if (!on) return this._boardRenderZiel?.() ?? false;
+    const ziel = document.getElementById('pbZiel');
+    const krumen = document.getElementById('pbKrumen');
+    if (ziel) ziel.hidden = true;
+    if (krumen) krumen.hidden = true;
     this._renderBoardTop();
     this._boardRenderFuer();
     return true;
