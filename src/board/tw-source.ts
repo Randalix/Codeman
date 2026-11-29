@@ -113,7 +113,8 @@ export function loadBoardConfig(path: string = dataPath('board.json')): BoardCon
   }
 }
 
-const OWNER_ANNOTATION_RE = /^owner[\s:=]+(\S+)/i;
+/** Only the exact form the wrapper and `start --owner` write: one token, nothing after it (no free-text notes). */
+const OWNER_ANNOTATION_RE = /^owner[\s:=]+([\w.@-]+)\s*$/i;
 
 /** One task object from the wrapper's answer (Taskwarrior export shape), or null. */
 export function parseTwTask(raw: unknown): TwTask | null {
@@ -132,19 +133,23 @@ export function parseTwTask(raw: unknown): TwTask | null {
   if (typeof t.project === 'string') task.project = t.project;
   if (typeof t.entry === 'string') task.entry = t.entry;
   if (typeof t.modified === 'string') task.modified = t.modified;
-  // The newest owner annotation wins (an agent that took the task over, e.g. `start --owner`), also
-  // over the `owner` field: the field keeps the first owner while takeovers only add annotations.
-  // Newest by its `entry` time; equal or missing times keep the export order (later = newer).
+  // Owner annotations (the wrapper writes one at creation, `start --owner` adds one per takeover);
+  // the newest by its `entry` time, equal or missing times keep the export order (later = newer).
+  const owners: string[] = [];
   let best: { owner: string; entry: string } | null = null;
   for (const a of Array.isArray(t.annotations) ? t.annotations : []) {
     const o = a && typeof a === 'object' ? (a as { description?: unknown; entry?: unknown }) : null;
     const m = typeof o?.description === 'string' ? OWNER_ANNOTATION_RE.exec(o.description.trim()) : null;
     if (!m) continue;
+    owners.push(m[1].toLowerCase());
     const entry = typeof o?.entry === 'string' ? o.entry : '';
     if (!best || entry >= best.entry) best = { owner: m[1], entry };
   }
-  if (best) task.owner = best.owner;
-  else if (typeof t.owner === 'string' && t.owner.trim()) task.owner = t.owner.trim();
+  const field = typeof t.owner === 'string' ? t.owner.trim() : '';
+  // A takeover leaves the field on an earlier owner (one of the annotations): the newest annotation
+  // wins. A field naming someone no annotation mentions was set by hand later: the field wins.
+  if (best && (!field || owners.includes(field.toLowerCase()))) task.owner = best.owner;
+  else if (field) task.owner = field;
   return task;
 }
 

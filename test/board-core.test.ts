@@ -243,6 +243,28 @@ describe('tw-source', () => {
     expect(
       parseTwTask({ uuid: T1, description: 'x', owner: 'welt-w2', annotations: [{ description: 'nur Text' }] })?.owner
     ).toBe('welt-w2');
+    // A field changed by hand later (no annotation names it) wins over the creation annotation.
+    expect(
+      parseTwTask({
+        uuid: T1,
+        description: 'x',
+        owner: 'other-w3',
+        annotations: [{ entry: '20261129T090000Z', description: 'owner ui-w2' }],
+      })?.owner
+    ).toBe('other-w3');
+    // Free-text notes that start with "owner" never take ownership.
+    expect(
+      parseTwTask({
+        uuid: T1,
+        description: 'x',
+        owner: 'welt-w2',
+        annotations: [
+          { entry: '20261129T090000Z', description: 'owner welt-w2' },
+          { entry: '20261129T100000Z', description: 'Owner: unklar, bitte klären' },
+          { entry: '20261129T110000Z', description: 'owner wechselt morgen' },
+        ],
+      })?.owner
+    ).toBe('welt-w2');
     expect(parseTwTask({ uuid: 'nope', description: 'x' })).toBeNull();
   });
 
