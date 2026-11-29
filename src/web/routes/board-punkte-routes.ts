@@ -93,7 +93,8 @@ export function registerBoardPunkteRoutes(
     return null;
   };
 
-  const sessionLimit = (w: NonNullable<ReturnType<typeof wer>>) => 'joe' in w || deps.take(w.session);
+  const sessionLimit = (w: NonNullable<ReturnType<typeof wer>>) =>
+    'joe' in w ? deps.take('browser') : deps.take(w.session);
 
   app.get(`${base}/punkte`, async (req, reply) => {
     const p = projectOf((req.params as { projekt: string }).projekt);

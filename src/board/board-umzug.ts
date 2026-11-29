@@ -36,6 +36,7 @@ import {
   rmdirSync,
   statSync,
   utimesSync,
+  writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -64,8 +65,11 @@ export interface UmzugPlan {
   posten: UmzugPosten[];
   /** Entries of the board folder the move does not touch (listed, never changed). */
   ignoriert: string[];
-  /** Cards that end in `_ohne`, by where that came from; only `keins` counts against `ohneErlaubt`. */
-  nachOhne: { zuordnung: string[]; protokoll: string[]; keins: string[] };
+  /** Cards that end in `_ohne`, by where that came from; only `keins` counts against `ohneErlaubt`.
+   * `nurKopien`: a copies folder (files/<task>) with no protocol anywhere: reported apart, never counted as a card. */
+  nachOhne: { zuordnung: string[]; protokoll: string[]; keins: string[]; nurKopien: string[] };
+  /** Half-written targets (`*.umzug-tmp`) a crashed run left in the new layout; a real run removes them. */
+  tmpReste: string[];
 }
 
 export interface UmzugOptionen {
@@ -157,6 +161,27 @@ function neuerIndex(board: string): Map<string, string> {
   return map;
 }
 
+/** `*.umzug-tmp` files below projekte/ (our own half-written targets), relative to the board folder. */
+function findeTmpReste(board: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const n of names.sort()) {
+      const abs = join(dir, n);
+      const st = lstatSync(abs);
+      if (st.isDirectory()) walk(abs);
+      else if (st.isFile() && n.endsWith('.umzug-tmp')) out.push(relative(board, abs).split(sep).join('/'));
+    }
+  };
+  walk(join(board, 'projekte'));
+  return out;
+}
+
 /** The whole plan, reading only. Throws UmzugStopp on anything that does not fit. */
 export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan {
   const board = resolve(boardIn);
@@ -197,7 +222,7 @@ export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan 
   };
 
   // The project of each card, decided once per task.
-  const nachOhne: UmzugPlan['nachOhne'] = { zuordnung: [], protokoll: [], keins: [] };
+  const nachOhne: UmzugPlan['nachOhne'] = { zuordnung: [], protokoll: [], keins: [], nurKopien: [] };
   const projektVon = new Map<string, string>();
   const decide = (task: string): string => {
     const have = projektVon.get(task);
@@ -209,6 +234,8 @@ export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan 
       // The old protocol and the new one disagree about the folder: do not guess.
       stopp(`card ${task} is in projekte/${neu.get(task)} but its protocol says ${p}`);
     }
+    const neuKarte = neu.has(task) && existsSync(join(kartenDir(board, neu.get(task)!), `${task}.jsonl`));
+    const hatKarte = existsSync(alt) || neuKarte;
     if (p) {
       if (p === OHNE && !neu.has(task)) nachOhne.protokoll.push(task);
     } else if (neu.has(task)) {
@@ -216,6 +243,10 @@ export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan 
     } else if (zuord[task]) {
       p = zuord[task];
       if (p === OHNE) nachOhne.zuordnung.push(task);
+    } else if (!hatKarte) {
+      // copies of a card that was never written: not a card, listed apart
+      p = OHNE;
+      nachOhne.nurKopien.push(task);
     } else {
       p = OHNE;
       nachOhne.keins.push(task);
@@ -268,7 +299,7 @@ export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan 
         `(allowed: ${erlaubt}): ${nachOhne.keins.join(', ')}`
     );
   }
-  return { posten, ignoriert, nachOhne };
+  return { posten, ignoriert, nachOhne, tmpReste: findeTmpReste(board) };
 }
 
 /** What a probe prints: one line per file, `von -> nach  sha256  bytes  [status]`. */
@@ -284,7 +315,9 @@ export function probeText(plan: UmzugPlan): string {
     `nachOhne: ${o.zuordnung.length + o.protokoll.length + o.keins.length}` +
       ` (aus der Zuordnung ausdrücklich ${o.zuordnung.length}, aus dem Protokoll ${o.protokoll.length}, ohne beides ${o.keins.length})`
   );
+  lines.push(`nachOhne nur Kopien ohne Protokoll: ${o.nurKopien.length}`);
   for (const [k, ids] of Object.entries(o)) if (ids.length) lines.push(`nachOhne ${k}: ${ids.join(', ')}`);
+  if (plan.tmpReste.length) lines.push(`umzug-tmp (werden beim echten Lauf entfernt): ${plan.tmpReste.join(', ')}`);
   for (const i of plan.ignoriert) lines.push(`ignoriert: ${i}`);
   return lines.join('\n');
 }
@@ -299,17 +332,28 @@ function tar(args: string[]): string {
   return r.stdout;
 }
 
-/** Backup of the whole board folder as `<tar>`; refuses an existing file or a path inside the folder. */
-export function sichere(boardIn: string, tarPfad: string): number {
+/** The sidecar that holds the backup's sha256 (`sha256sum` format). */
+export function tarSumme(tarPfad: string): string {
+  return `${resolve(tarPfad)}.sha256`;
+}
+
+/**
+ * Backup of the whole board folder as `<tar>` plus `<tar>.sha256`; refuses an existing file or a
+ * path inside the folder.
+ */
+export function sichere(boardIn: string, tarPfad: string): { eintraege: number; sha256: string } {
   const board = resolve(boardIn);
   const ziel = resolve(tarPfad);
   if (ziel === board || ziel.startsWith(board + sep)) stopp('the backup must lie outside the board folder');
   if (existsSync(ziel)) stopp(`backup file exists, not overwritten: ${ziel}`);
+  if (existsSync(tarSumme(ziel))) stopp(`checksum file exists, not overwritten: ${tarSumme(ziel)}`);
   mkdirSync(dirname(ziel), { recursive: true });
   tar(['-cf', ziel, '-C', dirname(board), basename(board)]);
   const liste = tar(['-tf', ziel]).split('\n').filter(Boolean);
   if (liste.length === 0) stopp('backup is empty');
-  return liste.length;
+  const sha256 = sha256Datei(ziel);
+  writeFileSync(tarSumme(ziel), `${sha256}  ${basename(ziel)}\n`, { mode: 0o600 });
+  return { eintraege: liste.length, sha256 };
 }
 
 export interface UmzugErgebnis {
@@ -317,6 +361,7 @@ export interface UmzugErgebnis {
   geloescht: number;
   nichtsZuTun: boolean;
   backupEintraege?: number;
+  backupSha256?: string;
 }
 
 /** The real run. `backup` is the tar path; it is written only when there is something to move. */
@@ -325,7 +370,8 @@ export function fuehreUmzugAus(boardIn: string, backup: string, opt: UmzugOption
   const plan = planeUmzug(board, opt);
   const offen = plan.posten.filter((p) => p.alt);
   if (offen.length === 0) return { kopiert: 0, geloescht: 0, nichtsZuTun: true };
-  const backupEintraege = sichere(board, backup);
+  const gesichert = sichere(board, backup);
+  for (const t of plan.tmpReste) rmSync(join(board, t), { force: true });
 
   let kopiert = 0;
   for (const p of offen) {
@@ -367,7 +413,13 @@ export function fuehreUmzugAus(boardIn: string, backup: string, opt: UmzugOption
       d = dirname(d);
     }
   }
-  return { kopiert, geloescht, nichtsZuTun: false, backupEintraege };
+  return {
+    kopiert,
+    geloescht,
+    nichtsZuTun: false,
+    backupEintraege: gesichert.eintraege,
+    backupSha256: gesichert.sha256,
+  };
 }
 
 /**
@@ -379,6 +431,9 @@ export function stelleWiederHer(boardIn: string, tarPfad: string, jetzt: () => D
   const board = resolve(boardIn);
   const tarFile = resolve(tarPfad);
   if (!existsSync(tarFile)) stopp(`backup not found: ${tarFile}`);
+  if (!existsSync(tarSumme(tarFile))) stopp(`no checksum file beside the backup: ${tarSumme(tarFile)}`);
+  const soll = readFileSync(tarSumme(tarFile), 'utf8').trim().split(/\s+/)[0];
+  if (sha256Datei(tarFile) !== soll) stopp(`sha256 of the backup differs from ${tarSumme(tarFile)}: not restored`);
   const name = basename(board);
   const liste = tar(['-tf', tarFile]).split('\n').filter(Boolean);
   if (liste.length === 0) stopp('backup is empty');

@@ -18,6 +18,9 @@ import { sessionView } from '../src/board/board-wiring.js';
 import { agentInbox } from '../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../src/web/route-error-handler.js';
 import { isDockerBridgePeer, isDomainHost, klickWeg, herkunftText } from '../src/board/board-leitplanke.js';
+import { deriveKarte } from '../src/board/board-karte.js';
+import { BoardRateLimiter } from '../src/board/board-store.js';
+import { klickSchluessel } from '../src/board/board-leitplanke.js';
 import { createMockRouteContext } from './mocks/index.js';
 
 const AGENT = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -64,6 +67,7 @@ describe('click route stores weg', () => {
   let app: FastifyInstance;
   let dir: string;
   let store: BoardStore;
+  let limiter: BoardRateLimiter;
   beforeEach(async () => {
     agentInbox.resetForTests();
     dir = mkdtempSync(join(tmpdir(), 'board-leitplanke-'));
@@ -71,6 +75,7 @@ describe('click route stores weg', () => {
     await app.register(fastifyMultipart);
     const ctx = createMockRouteContext({ sessionId: AGENT });
     store = new BoardStore(dir);
+    limiter = new BoardRateLimiter(3, 60_000);
     const tw = new TwSource({
       loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
       exec: async () => ({
@@ -83,7 +88,7 @@ describe('click route stores weg', () => {
       }),
     });
     const service = new BoardService(store, tw, () => [...ctx.sessions.values()].map((x) => sessionView(x as never)));
-    registerBoardRoutes(app, ctx as never, { store, service, nudger: { schedule: () => undefined } as never });
+    registerBoardRoutes(app, ctx as never, { store, service, limiter, nudger: { schedule: () => undefined } as never });
     installRouteErrorHandler(app);
     await app.ready();
   });
@@ -168,5 +173,60 @@ describe('click route stores weg', () => {
     const d = (await app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
     const nodes = JSON.stringify(d);
     expect(nodes).toContain('"klickWeg":"domain"');
+  });
+
+  /** The card's own head (a board-owned card), so a click can set its state. */
+  const kopf = (status?: 'aktiv' | 'fertig') => {
+    store.append({
+      task: T1,
+      station: 'karte',
+      text: 'Kegel-Ringe',
+      autor: null,
+      karte: { titel: 'Kegel-Ringe', abt: 'welt', art: 'task', tags: ['agent'] },
+      projekt: 'neon',
+    } as never);
+    if (status)
+      store.append({ task: T1, station: 'status', text: status, autor: null, status: { wert: status } } as never);
+  };
+  const zustand = () => deriveKarte(store.read(T1))!;
+
+  it('B7: an approval sets the card to fertig (no chips needed), a rework to aktiv', async () => {
+    kopf('aktiv');
+    const id = await ask();
+    const ui = { host: 'board.example.org', 'x-codeman-board-ui': '1', 'sec-fetch-site': 'same-origin' };
+    expect((await click(ui, '172.18.0.3', id)).statusCode).toBe(200);
+    expect(zustand()).toMatchObject({ status: 'fertig' });
+    // a finished card is sent back: aktiv again
+    const id2 = await ask();
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/klick',
+      headers: ui,
+      remoteAddress: '172.18.0.3',
+      payload: { art: 'nachbessern', text: 'zu bunt', ort: 'Board', anfrage: id2 },
+    });
+    expect(r.statusCode).toBe(200);
+    expect(zustand()).toMatchObject({ status: 'aktiv', fertigTs: null });
+  });
+
+  it('B7: a card without a board head gets no status line', async () => {
+    const id = await ask();
+    await click({ host: 'board.example.org', 'x-codeman-board-ui': '1' }, '172.18.0.3', id);
+    expect(store.read(T1).some((e) => e.station === 'status')).toBe(false);
+  });
+
+  it('W6: callers on the machine cannot use up the budget of Joe clicks through the domain', async () => {
+    const api = klickSchluessel('api', 'lokal');
+    const joe = klickSchluessel('browser-ui', 'domain');
+    expect(api).not.toBe(joe);
+    for (let i = 0; i < 3; i++) expect(limiter.take(api)).toBe(true);
+    expect(limiter.take(api)).toBe(false); // the local caller is throttled
+    const id = await ask();
+    const r = await click(
+      { host: 'board.example.org', 'x-codeman-board-ui': '1', 'sec-fetch-site': 'same-origin' },
+      '172.18.0.3',
+      id
+    );
+    expect(r.statusCode).toBe(200); // Joe is not
   });
 });

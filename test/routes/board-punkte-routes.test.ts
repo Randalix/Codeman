@@ -284,4 +284,12 @@ describe('points and relations (routes)', () => {
     await post('/beziehung', as(LEIT), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
     expect(gilt(punkte.beziehungen('neon')[0])).toBe(true);
   });
+
+  it('W6: points set as Joe are rate limited too (30 per 10 minutes), not unlimited', async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < 32; i++)
+      codes.push((await post('/punkt', asUi, { key: `pt-${i}`, name: `Punkt ${i}` })).statusCode);
+    expect(codes.slice(0, 30).every((c) => c === 200)).toBe(true);
+    expect(codes.slice(30)).toContain(429);
+  });
 });

@@ -598,11 +598,11 @@ describe('board routes', () => {
     expect(h.store.read(T1).some((e) => e.station === 'anfrage')).toBe(false);
   });
 
-  it('click: rate limited in the browser pot, separate from agent entries', async () => {
+  it('click: rate limited in its own bucket (way and origin), separate from agent entries', async () => {
     await h.app.close();
     rmSync(h.dir, { recursive: true, force: true });
     const keys: string[] = [];
-    const limiter = { take: (k: string) => (keys.push(k), k !== 'browser') } as unknown as BoardRateLimiter;
+    const limiter = { take: (k: string) => (keys.push(k), !k.startsWith('klick:')) } as unknown as BoardRateLimiter;
     h = await createHarness(limiter);
     await fill();
     const r = await h.app.inject({
@@ -612,7 +612,7 @@ describe('board routes', () => {
       payload: { art: 'abnahme' },
     });
     expect(r.statusCode).toBe(429);
-    expect(new Set(keys)).toEqual(new Set([AGENT, `${AGENT}:kopie`, 'browser']));
+    expect(new Set(keys)).toEqual(new Set([AGENT, `${AGENT}:kopie`, 'klick:browser-ui:lokal']));
     expect(h.store.read(T1).some((e) => e.station === 'abnahme')).toBe(false);
   });
 });

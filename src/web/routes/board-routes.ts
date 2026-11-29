@@ -70,7 +70,8 @@ import type {
 } from '../../board/board-service.js';
 import { deriveFlow } from '../../board/board-flow.js';
 import { cardProjekt } from '../../board/board-projects.js';
-import { klickWeg } from '../../board/board-leitplanke.js';
+import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
+import { deriveKarte } from '../../board/board-karte.js';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
@@ -588,7 +589,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'already answered');
     }
-    if (!limiter.take('browser')) {
+    if (!limiter.take(klickSchluessel(clickOrigin(req), klickWeg(req.raw.socket.remoteAddress, req.headers.host)))) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
     }
@@ -1079,7 +1080,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           : 'nothing to decide: no open approval request from the agent, or already decided'
       );
     }
-    if (!limiter.take('browser')) {
+    if (!limiter.take(klickSchluessel(clickOrigin(req), klickWeg(req.raw.socket.remoteAddress, req.headers.host)))) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
     }
@@ -1116,6 +1117,24 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         },
         anfrageId: openId,
       });
+      // A card the board owns takes the click as its state: approved = fertig, sent back = aktiv.
+      // The click is no agent, so the chips check of `fertig` does not apply.
+      const z = deriveKarte(deps.store.read(card.task));
+      const wert = body.art === 'abnahme' ? 'fertig' : 'aktiv';
+      if (z && z.status !== wert) {
+        try {
+          deps.store.append({
+            task: card.task,
+            station: 'status',
+            text: wert,
+            autor: null,
+            ort,
+            status: { wert },
+          });
+        } catch {
+          /* the click itself is stored; a refused status line must not undo it */
+        }
+      }
       let posted: PostResult | null = null;
       let cc: PostResult | null = null;
       if (body.art === 'nachbessern') {

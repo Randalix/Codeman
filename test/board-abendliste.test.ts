@@ -276,4 +276,17 @@ describe('abendliste', () => {
     };
     expect(formatListe([k], () => 'T')).toBe('Heute nachgebessert: T');
   });
+
+  it('K3: a list caught up over several days says "Seit <Datum>", not "Heute"', () => {
+    click(A, 'abnahme', at('2026-11-27', '10:00'), { quelle: 'browser-ui', weg: 'domain' });
+    clock = at('2026-11-27', '21:00');
+    list.tick(); // list of the 27th sent
+    click(B, 'abnahme', at('2026-11-28', '10:00'), { quelle: 'browser-ui', weg: 'domain' });
+    click(C, 'nachbessern', at('2026-11-29', '10:00'), { quelle: 'browser-ui', weg: 'domain' });
+    clock = at('2026-11-30', '21:30'); // server was down for three days
+    pushes.length = 0;
+    list.tick();
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0].data.text).toBe('Seit 27.11. abgenommen: L7 Kurve · nachgebessert: Ampel');
+  });
 });
