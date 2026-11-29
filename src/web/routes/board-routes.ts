@@ -42,6 +42,7 @@ import type {
   ResolveResult,
 } from '../../board/board-service.js';
 import { deriveFlow } from '../../board/board-flow.js';
+import { cardProjekt } from '../../board/board-projects.js';
 import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
 import type { InboxNudger } from '../inbox-nudger.js';
@@ -57,9 +58,9 @@ export interface BoardRouteDeps {
   limiter?: BoardRateLimiter;
   nudger?: Pick<InboxNudger, 'schedule'>;
   /** Copy target for a rework whose owner sleeps, is gone or has no session (board.json `koordinator`). */
-  koordinator?: (projekt?: string) => BoardSessionView | null;
+  koordinator?: (projekt?: string | null) => BoardSessionView | null;
   /** cc target for an assignment (board.json `gf`); falls back to the coordinator. */
-  gf?: (projekt?: string) => BoardSessionView | null;
+  gf?: (projekt?: string | null) => BoardSessionView | null;
 }
 
 export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
@@ -253,7 +254,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         if (owner) posted = postTo(owner.id, head + `(${tail})`, deps);
         // A sleeping, gone or session-less owner would leave Joe's reason unnoticed: copy the coordinator.
         if (!owner || owner.status === 'sleep' || owner.status === 'gone') {
-          const k = deps.koordinator?.(card.projekt);
+          const k = deps.koordinator?.(cardProjekt(card));
           if (k && k.id !== owner?.id) {
             const why = !owner
               ? `Owner ${card.owner?.name ?? '?'} hat keine Codeman-Session`

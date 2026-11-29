@@ -93,6 +93,14 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
   return { list, standard };
 }
 
+/**
+ * The project whose coordinator a card may reach: none while the project is unclear (a card no
+ * configured project claims never goes to the standard project's coordinator).
+ */
+export function cardProjekt(card: { projekt: string; projektUnklar: boolean }): string | null {
+  return card.projektUnklar ? null : card.projekt;
+}
+
 export function projectByKey(ps: BoardProjects, key: string | null | undefined): BoardProject {
   return ps.list.find((p) => p.key === key) ?? ps.list.find((p) => p.key === ps.standard)!;
 }

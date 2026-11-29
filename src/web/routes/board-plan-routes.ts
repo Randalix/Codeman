@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
-import { projectByKey } from '../../board/board-projects.js';
+import { cardProjekt, projectByKey } from '../../board/board-projects.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
 import {
   ALLOWED_MIME,
@@ -400,12 +400,14 @@ export function registerBoardPlanRoutes(
         return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such live session');
       }
     } else {
-      to = deps.koordinator?.(d.card.projekt) ?? null;
+      to = deps.koordinator?.(cardProjekt(d.card)) ?? null;
       if (!to) {
         reply.code(409);
         return createErrorResponse(
           ApiErrorCode.CONFLICT,
-          `project ${d.card.projekt} has no coordinator (board.json) and no recipient given`
+          d.card.projektUnklar
+            ? 'project unclear: no coordinator, pick a recipient'
+            : `project ${d.card.projekt} has no coordinator (board.json) and no recipient given`
         );
       }
     }
@@ -433,7 +435,7 @@ export function registerBoardPlanRoutes(
       const posted = postTo(to.id, text, deps);
       let cc: PostResult | null = null;
       // The copy stays inside the card's project: its gf or coordinator, never another project's.
-      const gf = deps.gf?.(d.card.projekt) ?? deps.koordinator?.(d.card.projekt) ?? null;
+      const gf = deps.gf?.(cardProjekt(d.card)) ?? deps.koordinator?.(cardProjekt(d.card)) ?? null;
       if (gf && gf.id !== to.id) cc = postTo(gf.id, `${text}\n(cc GF: zugewiesen an ${to.name})`, deps);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: d.card.task });
       return { success: true, data: { task: d.card.task, an: entry.an, posted, cc } };
@@ -471,7 +473,7 @@ export function registerBoardPlanRoutes(
     }
     // The assignee accepts; so may the coordinator (it hands drafts on). Nobody else, and an
     // unassigned draft only the coordinator.
-    const k = deps.koordinator?.(d.card.projekt);
+    const k = deps.koordinator?.(cardProjekt(d.card));
     if (k?.id !== from) {
       if (!plan?.an) {
         reply.code(409);
@@ -555,8 +557,9 @@ export function remindOverdue(deps: BoardRouteDeps, ctx: EventPort, now: number 
     if (!entries.some((e) => e.station === 'plan')) continue;
     const plan = deriveFlow(entries, { now }).plan;
     if (!plan?.ueberfaellig || plan.erinnert || !plan.an) continue;
-    // The plan's own project's coordinator; none there → no reminder (never another project's).
-    const k = deps.koordinator?.(plan.projekt);
+    // The plan's own project's coordinator; none there (or the project was removed) → no reminder,
+    // never another project's. A plan from before projects has none recorded: the standard project.
+    const k = deps.koordinator?.(plan.projekt ?? deps.service.projects().standard);
     if (!k) continue;
     const title = lastPlan(entries)?.titel ?? task.slice(0, 8);
     // Marked as reminded only once the post went out: a failed post is retried next round.

@@ -17,7 +17,7 @@ import { COMMENT_STATION_SET, UUID_RE } from './board-store.js';
 import { deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
-import { loadProjects, projectByKey, projectOfTw, type BoardProjects } from './board-projects.js';
+import { loadProjects, projectOfTw, type BoardProjects } from './board-projects.js';
 
 /** What the board needs from a Codeman session. */
 export interface BoardSessionView {
@@ -129,13 +129,15 @@ export class BoardService {
 
   /** A project's coordinator (live session), or null. Never another project's. */
   koordinatorOf(projekt: string | null | undefined): BoardSessionView | null {
-    const p = projectByKey(this.projects(), projekt);
-    return p.koordinator ? matchOwner(p.koordinator, this.sessions()) : null;
+    // Only a configured project has one: no fallback to the standard project.
+    const p = this.projects().list.find((x) => x.key === projekt);
+    return p?.koordinator ? matchOwner(p.koordinator, this.sessions()) : null;
   }
 
   /** cc for an assignment: the project's gf, else its coordinator, else nobody. */
   gfOf(projekt: string | null | undefined): BoardSessionView | null {
-    const p = projectByKey(this.projects(), projekt);
+    const p = this.projects().list.find((x) => x.key === projekt);
+    if (!p) return null;
     return (p.gf ? matchOwner(p.gf, this.sessions()) : null) ?? this.koordinatorOf(p.key);
   }
 
@@ -287,11 +289,18 @@ export class BoardService {
         (flow.plan ? flow.nodes.find((n) => n.id === flow.plan!.nodeId)?.title : undefined) ??
         titel ??
         `Task ${task.slice(0, 8)}`,
-      abt: (fromTw && !fromTw.unklar ? fromTw.abt : null) ?? flow.plan?.abt ?? (fromTw?.abt || null),
+      // One project (also the old single format): the department exactly as before projects.
+      abt:
+        ps.list.length < 2
+          ? (tw?.project?.replace(/^neon\./, '') ?? flow.plan?.abt ?? null)
+          : ((fromTw && !fromTw.unklar ? fromTw.abt : null) ?? flow.plan?.abt ?? (fromTw?.abt || null)),
       projekt,
       // Unclear: Taskwarrior names no configured project and the plan none either, or the plan's
       // project was removed from board.json (it then shows in the standard project, marked).
-      projektUnklar: fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt),
+      // With a single project nothing is unclear (the old format looks exactly as before).
+      projektUnklar:
+        ps.list.length > 1 &&
+        (fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt)),
       twStatus: tw?.status ?? null,
       tags: tw?.tags ?? [],
       twMissing: !tw,

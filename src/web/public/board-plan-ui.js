@@ -361,7 +361,8 @@ Object.assign(CodemanApp.prototype, {
     box.append(acts);
 
     box.append(boardEl('div', 'pb-panel-h', p.an ? 'Neu zuweisen' : 'Zuweisen'));
-    const proj = (b.list?.projekte ?? []).find((x) => x.key === c.projekt) ?? null;
+    // An unclear card has no coordinator (never the standard project's) and no folder pre-filter.
+    const proj = c.projektUnklar ? null : ((b.list?.projekte ?? []).find((x) => x.key === c.projekt) ?? null);
     const lab = boardEl('label', 'pb-label', 'An');
     const sel = boardEl('select', 'pb-input');
     sel.id = 'pbAssign';
@@ -371,9 +372,13 @@ Object.assign(CodemanApp.prototype, {
       null,
       proj?.koordinator
         ? `${proj.koordinator} · Koordinator (Standard)`
-        : proj?.koordinatorEingetragen
-          ? `Koordinator ohne Session`
-          : `kein Koordinator in ${proj?.name ?? 'diesem Projekt'}`
+        : `${
+            c.projektUnklar
+              ? 'Projekt unklar, kein Koordinator'
+              : proj?.koordinatorEingetragen
+                ? 'Koordinator ohne Session'
+                : `kein Koordinator in ${proj?.name ?? 'diesem Projekt'}`
+          } – Agent wählen –`
     );
     def.value = '';
     def.disabled = !proj?.koordinator;
@@ -394,7 +399,8 @@ Object.assign(CodemanApp.prototype, {
       o.value = s.id;
       sel.append(o);
     }
-    if (def.disabled) sel.value = live[0]?.id ?? '';
+    // Without a coordinator nothing is preselected: the placeholder stays until Joe picks an agent.
+    if (def.disabled) sel.value = '';
     lab.append(sel);
     if (ordner.length) {
       const all = boardEl('label', 'pb-check');
@@ -411,6 +417,7 @@ Object.assign(CodemanApp.prototype, {
     const go = boardEl('button', 'pb-btn primary', 'Zuweisen');
     go.type = 'button';
     go.onclick = async () => {
+      if (!sel.value && def.disabled) return this._boardToast('Bitte zuerst einen Agenten wählen.');
       go.disabled = true;
       const r = await boardPost(
         `/api/board/${encodeURIComponent(c.entwurf || c.task)}/zuweisen`,

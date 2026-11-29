@@ -25,6 +25,8 @@ const LPK = 'eeeeeeee-5555-4555-8555-555555555555';
 const T1 = '3f2a91c0-1111-4111-8111-000000000001';
 const T4 = '4e4e4e4e-1111-4111-8111-000000000004';
 const T5 = '5d5d5d5d-1111-4111-8111-000000000005';
+const T6 = '6c6c6c6c-1111-4111-8111-000000000006';
+const T7 = '7b7b7b7b-1111-4111-8111-000000000007';
 
 describe('loadProjects', () => {
   it('reads the old single format as project neon', () => {
@@ -71,6 +73,7 @@ describe('board projects (routes)', () => {
   let dir: string;
   let cfg: BoardConfig;
   let nudges: string[];
+  let service: BoardService;
   const asUi = { 'x-codeman-board-ui': '1', 'sec-fetch-site': 'same-origin' };
 
   beforeEach(async () => {
@@ -98,13 +101,15 @@ describe('board projects (routes)', () => {
       { uuid: T1, description: 'Kegel', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' },
       { uuid: T4, description: 'Kalender', project: 'landing.web', tags: ['problem'], owner: 'weg-w9' },
       { uuid: T5, description: 'Privat', project: 'privat', tags: ['problem'], owner: 'welt-w2' },
+      { uuid: T6, description: 'Herrenlos', project: 'privat', tags: ['problem'], owner: 'weg-w9' },
+      { uuid: T7, description: 'Nur neon', project: 'neon', tags: ['problem'] },
     ];
     const tw = new TwSource({
       loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
       exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, ergebnis: tasks }), stderr: '' }),
       ttlMs: 0,
     } as never);
-    const service = new BoardService(
+    service = new BoardService(
       store,
       tw,
       () => [...ctx.sessions.values()].map((x) => sessionView(x as never)),
@@ -116,8 +121,8 @@ describe('board projects (routes)', () => {
       store,
       service,
       nudger: { schedule: (to: string) => void nudges.push(to) } as never,
-      koordinator: (p?: string) => service.koordinatorOf(p),
-      gf: (p?: string) => service.gfOf(p),
+      koordinator: (p?: string | null) => service.koordinatorOf(p),
+      gf: (p?: string | null) => service.gfOf(p),
     });
     app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
       const p = payload as { success?: unknown; errorCode?: unknown } | null;
@@ -175,6 +180,8 @@ describe('board projects (routes)', () => {
       payload: { titel: 'Kalender' },
     });
     expect((await list()).cards.find((c: { task: string }) => c.task === lp).projekt).toBe('landingpage'); // Its project removed from board.json: shown in the standard project, marked unclear.
+    // (With a single project left nothing is unclear: a third one keeps it a multi-project board.)
+    cfg.projekte!.shop = { name: 'Shop' };
     delete cfg.projekte!.landingpage;
     expect((await list()).cards.find((c: { task: string }) => c.task === lp)).toMatchObject({
       projekt: 'neon',
@@ -244,5 +251,48 @@ describe('board projects (routes)', () => {
       payload: { pruefen: true },
     });
     expect(dry.json().data).toMatchObject({ projekt: 'landingpage', twProjekt: 'landing' });
+  });
+
+  it("an unclear card never reaches the standard project's coordinator", async () => {
+    // T6: no configured project claims `privat`, its owner has no session → nobody, not Neon's.
+    const c = await app.inject({
+      method: 'POST',
+      url: `/api/board/${T6}/kommentar`,
+      headers: asUi,
+      payload: { text: 'Wer?' },
+    });
+    expect(c.json().data).toMatchObject({ an: null });
+    expect(agentInbox.unseen(NEONK)).toHaveLength(0);
+    // A plan whose project was removed: no default recipient, Neon's coordinator not used.
+    (cfg.projekte!.landingpage as Record<string, unknown>).koordinator = LPK;
+    const lp = (await draft({ titel: 'Kalender-Widget', projekt: 'landingpage' })).json().data.task as string;
+    cfg.projekte!.shop = { name: 'Shop' };
+    delete cfg.projekte!.landingpage;
+    const none = await app.inject({ method: 'POST', url: `/api/board/${lp}/zuweisen`, headers: asUi, payload: {} });
+    expect(none.statusCode).toBe(409);
+    expect(none.json().error).toMatch(/project unclear/);
+    expect(agentInbox.unseen(NEONK)).toHaveLength(0);
+    // Unknown or missing keys have no coordinator (no fallback to the standard project).
+    expect(service.koordinatorOf('landingpage')).toBeNull();
+    expect(service.koordinatorOf(null)).toBeNull();
+    expect(service.gfOf('gibtsnicht')).toBeNull();
+    expect(service.koordinatorOf('neon')).toMatchObject({ id: NEONK });
+  });
+
+  it('the old single format looks exactly as before: nothing unclear, departments as before', async () => {
+    cfg = { koordinator: NEONK } as BoardConfig;
+    const d = await list();
+    const by = (t: string) => d.cards.find((c: { task: string }) => c.task === t);
+    expect(by(T1)).toMatchObject({ projekt: 'neon', abt: 'welt', projektUnklar: false });
+    expect(by(T5)).toMatchObject({ projekt: 'neon', abt: 'privat', projektUnklar: false });
+    expect(by(T7)).toMatchObject({ projekt: 'neon', abt: 'neon', projektUnklar: false });
+    // Routing as before: the one coordinator gets the comment on a session-less owner's card.
+    const c = await app.inject({
+      method: 'POST',
+      url: `/api/board/${T6}/kommentar`,
+      headers: asUi,
+      payload: { text: 'Wer?' },
+    });
+    expect(c.json().data).toMatchObject({ an: 'neon-koord' });
   });
 });

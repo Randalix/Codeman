@@ -22,8 +22,8 @@ export function sessionView(s: Session): BoardSessionView {
 export function createBoard(sessions: () => Iterable<Session>): {
   store: BoardStore;
   service: BoardService;
-  koordinator: (projekt?: string) => BoardSessionView | null;
-  gf: (projekt?: string) => BoardSessionView | null;
+  koordinator: (projekt?: string | null) => BoardSessionView | null;
+  gf: (projekt?: string | null) => BoardSessionView | null;
 } {
   const store = new BoardStore();
   const views = () => [...sessions()].map(sessionView);
@@ -32,7 +32,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
   return {
     store,
     service,
-    koordinator: (projekt?: string) => service.koordinatorOf(projekt),
-    gf: (projekt?: string) => service.gfOf(projekt),
+    koordinator: (projekt?: string | null) => service.koordinatorOf(projekt),
+    gf: (projekt?: string | null) => service.gfOf(projekt),
   };
 }

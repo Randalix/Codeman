@@ -20,6 +20,7 @@
  */
 
 import { deriveFlow } from './board-flow.js';
+import { cardProjekt } from './board-projects.js';
 import type { BoardCard, BoardService } from './board-service.js';
 import type { BoardSessionView } from './board-service.js';
 import { MAX_KIDS, type BoardStore } from './board-store.js';
@@ -32,7 +33,7 @@ export interface MailerDeps {
   store: BoardStore;
   service: BoardService;
   /** The coordinator of a project (never another project's). */
-  koordinator?: (projekt?: string) => BoardSessionView | null;
+  koordinator?: (projekt?: string | null) => BoardSessionView | null;
   /** Pending (unacked) messages of a mailbox: id and whether the receiver has read them. */
   peek: (session: string) => { id: string; seen: boolean }[];
   /** Post one line; returns the message id, or null when the mailbox refused it. */
@@ -140,7 +141,7 @@ export class CommentMailer {
     const result: TickResult = { sent: [], held: [], seen: [] };
     // Owners come from Taskwarrior: until it was read once (fresh start), nothing is routed.
     if (!this.deps.service.twKnown()) return result;
-    const kOf = (card: BoardCard) => this.deps.koordinator?.(card.projekt) ?? null;
+    const kOf = (card: BoardCard) => this.deps.koordinator?.(cardProjekt(card)) ?? null;
     const due = new Map<string, { r: Recipient; items: Item[] }>();
     // Every delivery, grouped by its post (message id): one post may cover several cards.
     const posts = new Map<string, { to: string; ts: number; erneut: boolean; open: Item[]; unseen: Item[] }>();

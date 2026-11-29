@@ -20,6 +20,7 @@ import { COMMENT_STATION_SET, MAX_TEXT_CHARS, textProblem, type BoardAuthor } fr
 import { deriveComments, oneLine, wer, type BoardKommentar } from '../../board/board-comments.js';
 import { CommentMailer, nodeLabel, recipientOf, TICK_MS } from '../../board/board-comment-mailer.js';
 import type { BoardCard } from '../../board/board-service.js';
+import { cardProjekt } from '../../board/board-projects.js';
 import { agentInbox, MESSAGE_TTL_MS } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
 import {
@@ -182,7 +183,7 @@ export function registerBoardCommentRoutes(
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
       const now = deps.service.cardNow(r.task);
       const route = now
-        ? recipientOf(now.card, entry, deps.koordinator?.(now.card.projekt) ?? null)
+        ? recipientOf(now.card, entry, deps.koordinator?.(cardProjekt(now.card)) ?? null)
         : { none: 'keine Karte' };
       runMailer();
       return {
@@ -221,7 +222,7 @@ export function registerBoardCommentRoutes(
         ...klick(req, who.autor),
       });
       // The recipient answering counts as seen (a third party's answer does not).
-      const route = recipientOf(f.card, f.k, deps.koordinator?.(f.card.projekt) ?? null);
+      const route = recipientOf(f.card, f.k, deps.koordinator?.(cardProjekt(f.card)) ?? null);
       const fromRecipient = who.autor && !('none' in route) && route.id === who.autor.session;
       if (fromRecipient && f.k.status === 'offen') {
         try {
@@ -252,7 +253,7 @@ export function registerBoardCommentRoutes(
     if ('error' in who) return who.error;
     if (who.autor) {
       // An agent closes only what was addressed to it, or its own comment. Joe's click closes any.
-      const route = recipientOf(f.card, f.k, deps.koordinator?.(f.card.projekt) ?? null);
+      const route = recipientOf(f.card, f.k, deps.koordinator?.(cardProjekt(f.card)) ?? null);
       const mine = f.k.autor?.session === who.autor.session;
       const addressed = !('none' in route) && route.id === who.autor.session;
       if (!mine && !addressed) {
@@ -291,7 +292,7 @@ export function registerBoardCommentRoutes(
     for (const { card, entries } of deps.service.cardsNow()) {
       for (const c of deriveComments(entries)) {
         if (c.status === 'erledigt') continue;
-        const route = recipientOf(card, c, deps.koordinator?.(card.projekt) ?? null);
+        const route = recipientOf(card, c, deps.koordinator?.(cardProjekt(card)) ?? null);
         const an = 'none' in route ? null : route;
         if (!alle && an?.id !== me) continue;
         out.push({
