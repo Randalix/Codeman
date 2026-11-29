@@ -612,10 +612,54 @@ export function applyPlan(plan: ImportPlan, store: BoardStore): ApplyResult {
   return res;
 }
 
+/** Wrapper v8.5 limits (Plattform): at most this many annotations per task, each text shortened. */
+export const WRAPPER_ANN_MAX = 20;
+/** How the wrapper marks a shortened text, as far as known; a match is counted as "probably cut". */
+const GEKUERZT_RE = /(…|\.\.\.|\[gekürzt\]|\[truncated\])\s*$/i;
+
+/** What the source could not deliver: shown in the probe report so Joe decides before `--tw-aus`. */
+export interface QuellGrenzen {
+  /** Tasks with exactly the wrapper's maximum of annotations: older ones are probably missing. */
+  annotationenAmLimit: number;
+  /** Tasks with at least one annotation that ends like a shortened text. */
+  textVermutlichGekuerzt: number;
+  /** Up to 10 uuids per kind, for a look in Taskwarrior. */
+  beispiele: { annotationenAmLimit: string[]; textVermutlichGekuerzt: string[] };
+  /** Tasks that came with dependencies; 0 means the source sent none (no `braucht` lines). */
+  aufgabenMitDepends: number;
+  hinweise: string[];
+}
+
+export function quellGrenzen(tasks: readonly ImportTask[]): QuellGrenzen {
+  const amLimit = tasks.filter((t) => t.annotations.length >= WRAPPER_ANN_MAX);
+  const gekuerzt = tasks.filter((t) => t.annotations.some((a) => GEKUERZT_RE.test(a.description)));
+  const mitDepends = tasks.filter((t) => t.depends.length > 0).length;
+  const hinweise: string[] = [];
+  if (tasks.length && mitDepends === 0)
+    hinweise.push('Die Quelle liefert keine Abhängigkeiten (depends): aus Taskwarrior entstehen keine braucht-Zeilen.');
+  if (amLimit.length)
+    hinweise.push(
+      `${amLimit.length} Aufgabe(n) mit ${WRAPPER_ANN_MAX} Annotationen (Wrapper-Grenze): ältere Annotationen fehlen vermutlich.`
+    );
+  if (gekuerzt.length) hinweise.push(`${gekuerzt.length} Aufgabe(n) mit vermutlich gekürztem Annotationstext.`);
+  return {
+    annotationenAmLimit: amLimit.length,
+    textVermutlichGekuerzt: gekuerzt.length,
+    beispiele: {
+      annotationenAmLimit: amLimit.slice(0, 10).map((t) => t.uuid),
+      textVermutlichGekuerzt: gekuerzt.slice(0, 10).map((t) => t.uuid),
+    },
+    aufgabenMitDepends: mitDepends,
+    hinweise,
+  };
+}
+
 export interface ImportBericht {
   modus: 'probe' | 'echt';
   zeit: string;
   quelle: { antworten: number; aufgaben: number; fehler: string[] };
+  /** Limits of the source (wrapper v8.5): cut annotations, missing depends. */
+  quelleGrenzen?: QuellGrenzen;
   jeAbteilung: ImportPlan['jeAbteilung'];
   summe: { offen: number; erledigt: number };
   zuSchreiben: { neu: number; ergaenzt: number; vervollstaendigt: number; schon: number };
@@ -638,7 +682,8 @@ export function bericht(
   plan: ImportPlan,
   quelle: ImportBericht['quelle'],
   kandidatenDatei: string | null,
-  zeit: string
+  zeit: string,
+  grenzen?: QuellGrenzen
 ): ImportBericht {
   const summe = { offen: 0, erledigt: 0 };
   for (const v of Object.values(plan.jeAbteilung)) {
@@ -649,6 +694,7 @@ export function bericht(
     modus,
     zeit,
     quelle,
+    ...(grenzen ? { quelleGrenzen: grenzen } : {}),
     jeAbteilung: plan.jeAbteilung,
     summe,
     zuSchreiben: {

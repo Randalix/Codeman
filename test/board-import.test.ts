@@ -26,7 +26,9 @@ import {
   parseImportAnswer,
   parseImportFile,
   planImport,
+  quellGrenzen,
   twToIso,
+  WRAPPER_ANN_MAX,
   type ImportTask,
 } from '../src/board/board-import.js';
 import { parseArgs, runImport, serverProblem } from '../src/board-import.js';
@@ -380,6 +382,43 @@ describe('departments (W4), double ns (K8), index stop (B2)', () => {
       writeFileSync(join(dir, 'board', 'projekte', p, 'karten', `${A}.jsonl`), `${line}\n`);
     }
     expect(() => new BoardStore(join(dir, 'board')).tasks()).toThrow(/two project folders/);
+  });
+});
+
+describe('limits of the source (wrapper v8.5)', () => {
+  it('counts tasks at the annotation limit, probably cut texts, and says when no depends came', () => {
+    const viele = Array.from({ length: WRAPPER_ANN_MAX }, (_, i) => ({
+      description: `n${i}`,
+      entry: '20261101T000000Z',
+    }));
+    const tasks = parse(
+      task({ uuid: A, annotations: viele }),
+      task({ uuid: B, annotations: [{ description: 'lang und abgeschnitten …' }] }),
+      task({ uuid: C, annotations: [{ description: 'kurz' }] })
+    );
+    const g = quellGrenzen(tasks);
+    expect(g.annotationenAmLimit).toBe(1);
+    expect(g.beispiele.annotationenAmLimit).toEqual([A]);
+    expect(g.textVermutlichGekuerzt).toBe(1);
+    expect(g.beispiele.textVermutlichGekuerzt).toEqual([B]);
+    expect(g.aufgabenMitDepends).toBe(0);
+    expect(g.hinweise.join(' ')).toMatch(/keine Abhängigkeiten.*braucht/);
+    expect(g.hinweise).toHaveLength(3);
+  });
+
+  it('says nothing about depends when tasks bring them', () => {
+    const g = quellGrenzen(parse(task({ uuid: A, depends: [B] }), task({ uuid: B })));
+    expect(g.aufgabenMitDepends).toBe(1);
+    expect(g.hinweise).toEqual([]);
+  });
+
+  it('the probe report carries the block', () => {
+    const rep = runImport(
+      { modus: 'probe', daten: join(dir, 'daten'), tw: FIXTURE, out: join(dir, 'o') },
+      () => new Date(NOW)
+    );
+    expect(rep.quelleGrenzen).toBeDefined();
+    expect(rep.quelleGrenzen?.annotationenAmLimit).toBe(0);
   });
 });
 

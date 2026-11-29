@@ -19,6 +19,7 @@ import {
   bericht,
   kandidatenJsonl,
   parseImportFile,
+  quellGrenzen,
   planImport,
   type ImportBericht,
 } from './board/board-import.js';
@@ -128,7 +129,7 @@ export function runImport(args: CliArgs, now: () => Date = () => new Date()): Im
   mkdirSync(args.out, { recursive: true });
   const kFile = join(args.out, 'kandidaten-tw.jsonl');
   writeFileSync(kFile, kandidatenJsonl(plan.kandidaten));
-  const rep = bericht(args.modus, plan, quelle, plan.kandidaten.length ? kFile : null, jetzt);
+  const rep = bericht(args.modus, plan, quelle, plan.kandidaten.length ? kFile : null, jetzt, quellGrenzen(src.tasks));
   if (args.modus === 'echt') {
     rep.geschrieben = applyPlan(plan, store);
     const after = planImport(src.tasks, new BoardStore(join(args.daten, 'board')), opts);
@@ -158,6 +159,7 @@ async function main(): Promise<number> {
           ? `; geschrieben ${r.geschrieben.karten} Karten / ${r.geschrieben.zeilen} Zeilen, ${r.geschrieben.fehler.length} Fehler`
           : '')
     );
+    for (const h of r.quelleGrenzen?.hinweise ?? []) console.log(`Grenze der Quelle: ${h}`);
     console.log(`Bericht: ${join(a.out, `import-bericht-${r.modus}.json`)}`);
     return r.geschrieben?.fehler.length ? 1 : 0;
   } catch (err) {

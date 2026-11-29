@@ -124,6 +124,9 @@ with YOUR wrapper (`$CODEMAN_TW_WRAPPER` as a JSON argv array, or `~/.codeman/bo
 `--task <uuid>` links a task you created elsewhere (always so for a project whose Taskwarrior
 project the wrapper does not write; only Neon's `neon.*` today). Each card belongs to one project;
 its coordinator never handles another project's cards.
+Cards without Taskwarrior (`board.json` `taskwarrior: aus`): `board neu <titel>` instead of `ntask add`,
+`start|stop|warten|fertig|parken <task>`, `braucht`, `tag`, `liste`, `zeige` (ntask's task shape);
+`fertig` needs the chips or `--ohne-chips <grund>`. `--help` on each verb has the options.
 An annotation on your card arrives as one line `[Board] <id8> <node>: <text> | antworten: …`
 (several: `[Board] N Anmerkungen an M Karten offen`); no new line comes while the last one is
 unacked. `codeman agent board anmerkungen` lists yours, `antwort <kid> "<text>"` answers,
