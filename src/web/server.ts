@@ -154,7 +154,9 @@ import { composerIsEmpty, plainFrame } from '../session-submit-verifier.js';
 import { detectUsageLimitPause } from '../usage-limit-patterns.js';
 import { EditHistorySync, remoteTranscriptIds } from './edit-history-sync.js';
 import { EditHistoryStore } from '../edit-history-store.js';
-import { createBoard } from '../board/board-wiring.js';
+import { ABENDLISTE_TICK_MS, createAbendliste, createBoard } from '../board/board-wiring.js';
+import { ABENDLISTE_EVENT } from '../board/board-abendliste.js';
+import { postTo } from './routes/board-routes.js';
 import { probeLocalPaths, readClaudeEditSources, resolveClaudeTranscript } from '../edit-history-local-source.js';
 import {
   remoteLocateClaudeTranscript,
@@ -1496,7 +1498,19 @@ export class WebServer extends EventEmitter {
     registerGitStatusRoutes(this.app, ctx);
     registerEditHistoryRoutes(this.app, ctx, this.editHistorySync);
     // Downstream (Randalix fork): problem board. Reads Taskwarrior only on request (src/board/).
-    registerBoardRoutes(this.app, ctx, { ...createBoard(() => this.sessions.values()), nudger: this.inboxNudger });
+    const board = createBoard(() => this.sessions.values());
+    const boardDeps = { ...board, nudger: this.inboxNudger };
+    registerBoardRoutes(this.app, ctx, boardDeps);
+    // The evening list of approval clicks: the server only wakes it every minute, it decides what is due.
+    if (!this.testMode) {
+      const abendliste = createAbendliste(board, {
+        push: (event, data) => this.sendPushNotifications(event, data),
+        post: (to, text) => void postTo(to, text, boardDeps),
+      });
+      this.cleanup.setInterval(() => void abendliste.tick(), ABENDLISTE_TICK_MS, {
+        description: 'board evening list',
+      });
+    }
     // Git fetch on an interval: this is only the wake-up, the scheduler itself decides what is due. Off in
     // tests for the same reason as the polls below: a test drives `tick()` directly instead of waiting on
     // a timer the harness would have to keep alive. The setting is read FRESH inside `tick()`, so turning
@@ -3424,6 +3438,8 @@ export class WebServer extends EventEmitter {
     [SseEvent.RespawnBlocked]: { title: 'Respawn Blocked', urgency: 'critical' },
     [SseEvent.SessionRespawnBreakerTripped]: { title: 'Session crash loop stopped', urgency: 'critical' },
     [SseEvent.SessionRalphCompletionDetected]: { title: 'Task Complete', urgency: 'warning' },
+    // Downstream (Randalix fork): the board's evening list; no session behind it.
+    [ABENDLISTE_EVENT]: { title: 'Board: Abendliste', urgency: 'info' },
   };
 
   /**
@@ -3588,6 +3604,7 @@ export class WebServer extends EventEmitter {
 
   /** The notification body for an event (shared by Web Push and the webhook channel). */
   private static pushBodyText(event: string, data: Record<string, unknown>, sessionName: string): string {
+    if (event === ABENDLISTE_EVENT) return typeof data.text === 'string' ? data.text.slice(0, 600) : '';
     let body = sessionName ? `[${sessionName}]` : '';
     if (event === SseEvent.SessionError && data.error) {
       body += body ? ' ' : '';

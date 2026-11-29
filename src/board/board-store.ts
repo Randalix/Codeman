@@ -362,6 +362,8 @@ function normalizeWahl(raw: unknown): { option?: string; text: string } | { erro
 
 export interface BoardClickOrigin {
   quelle: 'browser-ui' | 'api';
+  /** Which way the request came in (board-leitplanke.ts): a weak hint, never proof. */
+  weg?: 'domain' | 'lokal';
   ua?: string;
   ip?: string;
 }
@@ -531,6 +533,7 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   }
   if (e.klick && typeof e.klick === 'object' && (e.klick.quelle === 'browser-ui' || e.klick.quelle === 'api')) {
     entry.klick = { quelle: e.klick.quelle };
+    if (e.klick.weg === 'domain' || e.klick.weg === 'lokal') entry.klick.weg = e.klick.weg;
     if (typeof e.klick.ua === 'string') entry.klick.ua = e.klick.ua;
     if (typeof e.klick.ip === 'string') entry.klick.ip = e.klick.ip;
   }
@@ -999,6 +1002,7 @@ export class BoardStore {
       entry.joeUebersteuert = input.joeUebersteuert.slice(0, 8).map((x) => x.slice(0, 80));
     if (input.klick) {
       entry.klick = { quelle: input.klick.quelle };
+      if (input.klick.weg === 'domain' || input.klick.weg === 'lokal') entry.klick.weg = input.klick.weg;
       // Header values are untrusted: strip control characters and cap them.
       if (input.klick.ua) entry.klick.ua = input.klick.ua.replace(CONTROL_RE_G, '').slice(0, 300);
       if (input.klick.ip) entry.klick.ip = input.klick.ip.replace(CONTROL_RE_G, '').slice(0, 64);
