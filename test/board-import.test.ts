@@ -318,6 +318,8 @@ describe('decision candidates', () => {
     expect(tags.every((k) => k.zitat === 'joe_ok (Tag in Taskwarrior)' && k.zitat_typ === 'tag')).toBe(true);
     expect(tags.every((k) => !k.belegt && k.unklar && k.unklar_grund === 'nur Tag joe_ok, kein Wortlaut')).toBe(true);
     expect(tags.every((k) => k.datum !== null)).toBe(true);
+    expect(tags.every((k) => k.hinweis === 'Tag joe_ok (laut Plattform verlässlicher)')).toBe(true);
+    expect(p.kandidaten.filter((k) => k.marker === 'joe').every((k) => k.hinweis === undefined)).toBe(true);
     const exakt = p.kandidaten.find((k) => k.id === 'tw-11111111-1')!;
     expect(exakt.belegt).toBe(true);
     // "Joe 09.11. passt" is not the wrapper's `joe:` prefix: a suggestion, not Joe's word
