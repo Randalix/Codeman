@@ -31,7 +31,8 @@ export const TICK_MS = 30_000;
 export interface MailerDeps {
   store: BoardStore;
   service: BoardService;
-  koordinator?: () => BoardSessionView | null;
+  /** The coordinator of a project (never another project's). */
+  koordinator?: (projekt?: string) => BoardSessionView | null;
   /** Pending (unacked) messages of a mailbox: id and whether the receiver has read them. */
   peek: (session: string) => { id: string; seen: boolean }[];
   /** Post one line; returns the message id, or null when the mailbox refused it. */
@@ -139,7 +140,7 @@ export class CommentMailer {
     const result: TickResult = { sent: [], held: [], seen: [] };
     // Owners come from Taskwarrior: until it was read once (fresh start), nothing is routed.
     if (!this.deps.service.twKnown()) return result;
-    const k = this.deps.koordinator?.() ?? null;
+    const kOf = (card: BoardCard) => this.deps.koordinator?.(card.projekt) ?? null;
     const due = new Map<string, { r: Recipient; items: Item[] }>();
     // Every delivery, grouped by its post (message id): one post may cover several cards.
     const posts = new Map<string, { to: string; ts: number; erneut: boolean; open: Item[]; unseen: Item[] }>();
@@ -178,7 +179,7 @@ export class CommentMailer {
         }
         // Only open comments are due: one the recipient already answered (seen) needs no post.
         if (c.status !== 'offen') continue;
-        const r = recipientOf(card, c, k);
+        const r = recipientOf(card, c, kOf(card));
         if ('none' in r) continue;
         const slot = due.get(r.id) ?? { r, items: [] };
         slot.items.push(item);
@@ -225,7 +226,7 @@ export class CommentMailer {
       // B0: routed again (the owner may have changed), once; a second loss leaves them on the cards.
       for (const item of p.unseen) {
         if (item.erneut) continue;
-        const r = recipientOf(item.card, item.k, k);
+        const r = recipientOf(item.card, item.k, kOf(item.card));
         if ('none' in r) continue;
         const slot = due.get(r.id) ?? { r, items: [] };
         slot.items.push({ ...item, erneut: true });

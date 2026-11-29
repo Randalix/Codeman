@@ -956,3 +956,11 @@
 .pb-anm-n {
   color: var(--pb-accent);
 }
+
+/* Projects (board-projects.ts): one select in the header, shown only with two or more. */
+.pb-projekt {
+  width: auto;
+  min-width: 9rem;
+  max-width: 14rem;
+  flex: 0 0 auto;
+}

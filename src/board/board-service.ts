@@ -16,7 +16,8 @@ import type { BoardEntry, BoardStore } from './board-store.js';
 import { COMMENT_STATION_SET, UUID_RE } from './board-store.js';
 import { deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
-import type { TwSnapshot, TwSource, TwTask } from './tw-source.js';
+import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
+import { loadProjects, projectByKey, projectOfTw, type BoardProjects } from './board-projects.js';
 
 /** What the board needs from a Codeman session. */
 export interface BoardSessionView {
@@ -38,6 +39,10 @@ export interface BoardCard {
   task: string;
   title: string;
   abt: string | null;
+  /** The project (board.json `projekte` key); every card has exactly one. */
+  projekt: string;
+  /** No project claims the task's Taskwarrior project: shown under the standard project. */
+  projektUnklar: boolean;
   twStatus: string | null;
   tags: string[];
   /** The task is not in Taskwarrior's problem list (unknown, finished, or Taskwarrior unread). */
@@ -60,9 +65,23 @@ export interface BoardCard {
   offeneAnmerkungen: number;
 }
 
+export interface BoardProjectView {
+  key: string;
+  name: string;
+  /** The coordinator's name when board.json names one and it matches a live session. */
+  koordinator: string | null;
+  /** Its session id (the assign list always offers it). */
+  koordinatorId: string | null;
+  twProjekt: string | null;
+  ordner: string[];
+  abteilungen: string[];
+}
+
 export interface BoardList {
   tw: { state: TwSnapshot['state']; fetchedAt: number | null; error?: string };
   cards: BoardCard[];
+  projekte: BoardProjectView[];
+  standard: string;
 }
 
 export interface BoardDetail {
@@ -101,8 +120,37 @@ export class BoardService {
     private readonly store: BoardStore,
     private readonly tw: TwSource,
     private readonly sessions: () => BoardSessionView[],
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    /** Read per use, so a changed board.json applies without a restart. */
+    readonly projects: () => BoardProjects = () => loadProjects(loadBoardConfig())
   ) {}
+
+  /** A project's coordinator (live session), or null. Never another project's. */
+  koordinatorOf(projekt: string | null | undefined): BoardSessionView | null {
+    const p = projectByKey(this.projects(), projekt);
+    return p.koordinator ? matchOwner(p.koordinator, this.sessions()) : null;
+  }
+
+  /** cc for an assignment: the project's gf, else its coordinator, else nobody. */
+  gfOf(projekt: string | null | undefined): BoardSessionView | null {
+    const p = projectByKey(this.projects(), projekt);
+    return (p.gf ? matchOwner(p.gf, this.sessions()) : null) ?? this.koordinatorOf(p.key);
+  }
+
+  projectViews(): BoardProjectView[] {
+    return this.projects().list.map((p) => {
+      const k = this.koordinatorOf(p.key);
+      return {
+        key: p.key,
+        name: p.name,
+        koordinator: k?.name ?? null,
+        koordinatorId: k?.id ?? null,
+        twProjekt: p.twProjekt,
+        ordner: p.ordner,
+        abteilungen: p.abteilungen,
+      };
+    });
+  }
 
   /** Taskwarrior snapshot: a (cached, shared) read. */
   async snapshot(): Promise<TwSnapshot> {
@@ -223,6 +271,11 @@ export class BoardService {
       };
     }
     const lastActivity = maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null);
+    const ps = this.projects();
+    // Taskwarrior decides when it knows the task; a plan carries its own project.
+    const fromTw = tw ? projectOfTw(ps, tw.project) : null;
+    const planKey = flow.plan?.projekt && ps.list.some((p) => p.key === flow.plan!.projekt) ? flow.plan.projekt : null;
+    const projekt = fromTw && !fromTw.unklar ? fromTw.key : (planKey ?? fromTw?.key ?? ps.standard);
     return {
       task,
       // A plan's title is Joe's; an agent's --titel never replaces it.
@@ -231,7 +284,11 @@ export class BoardService {
         (flow.plan ? flow.nodes.find((n) => n.id === flow.plan!.nodeId)?.title : undefined) ??
         titel ??
         `Task ${task.slice(0, 8)}`,
-      abt: tw?.project?.replace(/^neon\./, '') ?? flow.plan?.abt ?? null,
+      abt: (fromTw && !fromTw.unklar ? fromTw.abt : null) ?? flow.plan?.abt ?? (fromTw?.abt || null),
+      projekt,
+      // Unclear: Taskwarrior names no configured project and the plan none either, or the plan's
+      // project was removed from board.json (it then shows in the standard project, marked).
+      projektUnklar: fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt),
       twStatus: tw?.status ?? null,
       tags: tw?.tags ?? [],
       twMissing: !tw,
@@ -266,7 +323,7 @@ export class BoardService {
         CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category] ||
         (b.lastActivity ?? '').localeCompare(a.lastActivity ?? '')
     );
-    return { tw: twSummary(snap), cards };
+    return { tw: twSummary(snap), cards, projekte: this.projectViews(), standard: this.projects().standard };
   }
 
   async detail(typed: string): Promise<BoardDetail | ResolveResult> {

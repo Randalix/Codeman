@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
+import { projectByKey } from '../../board/board-projects.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
 import {
   ALLOWED_MIME,
@@ -140,10 +141,26 @@ export function registerBoardPlanRoutes(
     return out.length === raw.length || raw.every((v) => v === self || known.has(v as string)) ? out : null;
   };
 
+  /** A configured project key, null when none was given, false when it names no project. */
+  const projectKey = (raw: unknown): string | null | false => {
+    if (raw === undefined || raw === null || raw === '') return null;
+    return typeof raw === 'string' && deps.service.projects().list.some((p) => p.key === raw) ? raw : false;
+  };
+  const badProject = (reply: FastifyReply) => {
+    reply.code(400);
+    return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'projekt must be a configured project (board.json)');
+  };
+
   app.post('/api/board/entwurf', async (req, reply) => {
     const refused = refuseSession(req, reply);
     if (refused) return refused;
-    const body = (req.body ?? {}) as { titel?: unknown; text?: unknown; abt?: unknown; verbunden?: unknown };
+    const body = (req.body ?? {}) as {
+      titel?: unknown;
+      text?: unknown;
+      abt?: unknown;
+      verbunden?: unknown;
+      projekt?: unknown;
+    };
     const t = draftText(body);
     if (!t) {
       reply.code(400);
@@ -155,9 +172,16 @@ export function registerBoardPlanRoutes(
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'verbunden must list known board ids');
     }
+    const projekt = projectKey(body.projekt);
+    if (projekt === false) return badProject(reply);
     if (!deps.take(PLAN_BUCKET)) return rateLimited(reply);
     try {
-      const plan: BoardPlan = { verbunden, ...(typeof body.abt === 'string' && body.abt ? { abt: body.abt } : {}) };
+      const plan: BoardPlan = {
+        verbunden,
+        // Stored explicitly: a later change of the standard project does not move this plan.
+        projekt: projekt ?? deps.service.projects().standard,
+        ...(typeof body.abt === 'string' && body.abt ? { abt: body.abt } : {}),
+      };
       const { entry } = deps.store.append({
         task,
         station: 'plan',
@@ -179,7 +203,13 @@ export function registerBoardPlanRoutes(
     const refused = refuseSession(req, reply);
     if (refused) return refused;
     const { task: typed } = req.params as { task: string };
-    const body = (req.body ?? {}) as { titel?: unknown; text?: unknown; abt?: unknown; verbunden?: unknown };
+    const body = (req.body ?? {}) as {
+      titel?: unknown;
+      text?: unknown;
+      abt?: unknown;
+      verbunden?: unknown;
+      projekt?: unknown;
+    };
     const d = await draftOf(typed, reply);
     if ('error' in d) return d.error;
     if (d.flow.plan?.angenommen) {
@@ -192,10 +222,13 @@ export function registerBoardPlanRoutes(
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'titel (one line) and known verbunden ids are required');
     }
+    const projekt = projectKey(body.projekt);
+    if (projekt === false) return badProject(reply);
     if (!deps.take(PLAN_BUCKET)) return rateLimited(reply);
     try {
       const plan: BoardPlan = {
         verbunden,
+        ...(projekt ? { projekt } : d.flow.plan?.projekt ? { projekt: d.flow.plan.projekt } : {}),
         ...(typeof body.abt === 'string' && body.abt ? { abt: body.abt } : {}),
         ...(d.plan.plan?.anhaenge ? { anhaenge: d.plan.plan.anhaenge } : {}),
       };
@@ -367,12 +400,12 @@ export function registerBoardPlanRoutes(
         return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such live session');
       }
     } else {
-      to = deps.koordinator?.() ?? null;
+      to = deps.koordinator?.(d.card.projekt) ?? null;
       if (!to) {
         reply.code(409);
         return createErrorResponse(
           ApiErrorCode.CONFLICT,
-          'no coordinator set (board.json "koordinator") and no recipient given'
+          `project ${d.card.projekt} has no coordinator (board.json) and no recipient given`
         );
       }
     }
@@ -399,7 +432,8 @@ export function registerBoardPlanRoutes(
         `(Zuweisung per Board, Herkunft ${entry.klick?.quelle} (Angabe, kein Beweis). Ein normaler Auftrag, kein Joe-Wort für Merge/Deploy/Löschen.)`;
       const posted = postTo(to.id, text, deps);
       let cc: PostResult | null = null;
-      const gf = deps.gf?.() ?? deps.koordinator?.() ?? null;
+      // The copy stays inside the card's project: its gf or coordinator, never another project's.
+      const gf = deps.gf?.(d.card.projekt) ?? deps.koordinator?.(d.card.projekt) ?? null;
       if (gf && gf.id !== to.id) cc = postTo(gf.id, `${text}\n(cc GF: zugewiesen an ${to.name})`, deps);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: d.card.task });
       return { success: true, data: { task: d.card.task, an: entry.an, posted, cc } };
@@ -437,7 +471,7 @@ export function registerBoardPlanRoutes(
     }
     // The assignee accepts; so may the coordinator (it hands drafts on). Nobody else, and an
     // unassigned draft only the coordinator.
-    const k = deps.koordinator?.();
+    const k = deps.koordinator?.(d.card.projekt);
     if (k?.id !== from) {
       if (!plan?.an) {
         reply.code(409);
@@ -461,6 +495,8 @@ export function registerBoardPlanRoutes(
           titel: d.plan.titel ?? d.plan.text.split('\n')[0],
           abt: d.plan.plan?.abt ?? null,
           name: session?.name ?? from.slice(0, 8),
+          projekt: d.card.projekt,
+          twProjekt: projectByKey(deps.service.projects(), d.card.projekt).twProjekt,
         },
       };
     }
@@ -513,14 +549,15 @@ export function registerBoardPlanRoutes(
  * Returns the drafts reminded about. Reads only protocol files (no Taskwarrior call).
  */
 export function remindOverdue(deps: BoardRouteDeps, ctx: EventPort, now: number = Date.now()): string[] {
-  const k = deps.koordinator?.();
-  if (!k) return [];
   const done: string[] = [];
   for (const task of deps.store.tasks()) {
     const entries = deps.store.read(task);
     if (!entries.some((e) => e.station === 'plan')) continue;
     const plan = deriveFlow(entries, { now }).plan;
     if (!plan?.ueberfaellig || plan.erinnert || !plan.an) continue;
+    // The plan's own project's coordinator; none there → no reminder (never another project's).
+    const k = deps.koordinator?.(plan.projekt);
+    if (!k) continue;
     const title = lastPlan(entries)?.titel ?? task.slice(0, 8);
     // Marked as reminded only once the post went out: a failed post is retried next round.
     const sent = postTo(

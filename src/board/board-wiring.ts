@@ -5,8 +5,8 @@
 
 import type { Session } from '../session.js';
 import { BoardStore } from './board-store.js';
-import { BoardService, matchOwner, type BoardSessionView } from './board-service.js';
-import { loadBoardConfig, TwSource } from './tw-source.js';
+import { BoardService, type BoardSessionView } from './board-service.js';
+import { TwSource } from './tw-source.js';
 
 export function sessionView(s: Session): BoardSessionView {
   const view: BoardSessionView = {
@@ -22,16 +22,17 @@ export function sessionView(s: Session): BoardSessionView {
 export function createBoard(sessions: () => Iterable<Session>): {
   store: BoardStore;
   service: BoardService;
-  koordinator: () => BoardSessionView | null;
-  gf: () => BoardSessionView | null;
+  koordinator: (projekt?: string) => BoardSessionView | null;
+  gf: (projekt?: string) => BoardSessionView | null;
 } {
   const store = new BoardStore();
   const views = () => [...sessions()].map(sessionView);
   const service = new BoardService(store, new TwSource(), views);
-  // Read per use (a rework click is rare): a changed board.json applies without a restart.
-  const byName = (key: 'koordinator' | 'gf') => () => {
-    const name = loadBoardConfig()?.[key];
-    return typeof name === 'string' && name.trim() ? matchOwner(name.trim(), views()) : null;
+  // Per project and read per use (board.json changes apply without a restart); never across projects.
+  return {
+    store,
+    service,
+    koordinator: (projekt?: string) => service.koordinatorOf(projekt),
+    gf: (projekt?: string) => service.gfOf(projekt),
   };
-  return { store, service, koordinator: byName('koordinator'), gf: byName('gf') };
 }

@@ -57,6 +57,8 @@ export interface BoardAnhang {
 /** A draft's fields (station `plan`); the newest plan entry wins. */
 export interface BoardPlan {
   abt?: string;
+  /** The project key (board.json `projekte`); absent = the standard project. */
+  projekt?: string;
   anhaenge?: BoardAnhang[];
   /** Other board ids this draft belongs with (undirected). */
   verbunden?: string[];
@@ -185,6 +187,11 @@ export function normalizePlan(raw: unknown): BoardPlan | { error: string } {
   if (r.abt !== undefined && r.abt !== '') {
     if (typeof r.abt !== 'string' || !ABT_RE.test(r.abt)) return { error: 'abt must be a short lowercase word' };
     plan.abt = r.abt;
+  }
+  if (r.projekt !== undefined && r.projekt !== '') {
+    if (typeof r.projekt !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(r.projekt))
+      return { error: 'projekt must be a project key' };
+    plan.projekt = r.projekt;
   }
   if (r.anhaenge !== undefined) {
     if (!Array.isArray(r.anhaenge) || r.anhaenge.length > MAX_ANHAENGE)

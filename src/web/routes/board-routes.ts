@@ -57,9 +57,9 @@ export interface BoardRouteDeps {
   limiter?: BoardRateLimiter;
   nudger?: Pick<InboxNudger, 'schedule'>;
   /** Copy target for a rework whose owner sleeps, is gone or has no session (board.json `koordinator`). */
-  koordinator?: () => BoardSessionView | null;
+  koordinator?: (projekt?: string) => BoardSessionView | null;
   /** cc target for an assignment (board.json `gf`); falls back to the coordinator. */
-  gf?: () => BoardSessionView | null;
+  gf?: (projekt?: string) => BoardSessionView | null;
 }
 
 export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
@@ -253,7 +253,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         if (owner) posted = postTo(owner.id, head + `(${tail})`, deps);
         // A sleeping, gone or session-less owner would leave Joe's reason unnoticed: copy the coordinator.
         if (!owner || owner.status === 'sleep' || owner.status === 'gone') {
-          const k = deps.koordinator?.();
+          const k = deps.koordinator?.(card.projekt);
           if (k && k.id !== owner?.id) {
             const why = !owner
               ? `Owner ${card.owner?.name ?? '?'} hat keine Codeman-Session`

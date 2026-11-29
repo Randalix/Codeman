@@ -45,6 +45,7 @@ export interface FlowNode {
 export interface PlanState {
   nodeId: string;
   abt?: string;
+  projekt?: string;
   verbunden: string[];
   an: { session: string; name: string } | null;
   assignedAt: string | null;
@@ -147,6 +148,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         nodeId: node.id,
         verbunden: e.plan?.verbunden ?? [],
         ...(e.plan?.abt ? { abt: e.plan.abt } : {}),
+        ...(e.plan?.projekt ? { projekt: e.plan.projekt } : {}),
       };
       continue;
     }

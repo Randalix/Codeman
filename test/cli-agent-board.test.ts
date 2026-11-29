@@ -276,6 +276,26 @@ describe('agent board annehmen', () => {
     expect(y.err.join('\n')).toContain('--task <uuid>');
   });
 
+  it("another project's plan: the wrapper (neon only) is never called; --task still links", async () => {
+    const lp = {
+      json: {
+        success: true,
+        data: { task: D, titel: 'Kalender', abt: null, name: 'ui-w1', projekt: 'landingpage', twProjekt: null },
+      },
+    };
+    let called = false;
+    const call = async () => {
+      called = true;
+      return { code: 0, json: null, raw: '' };
+    };
+    const x = seq([lp]);
+    expect(await agentBoardAnnehmen(x.d, { entwurf: D, wrapper: ['w'], call })).toBe(BOARD_EXIT.refused);
+    expect(called).toBe(false);
+    expect(x.err.join('\n')).toMatch(/landingpage has no Taskwarrior project yet.*--task <uuid>/);
+    const y = seq([lp, linked]);
+    expect(await agentBoardAnnehmen(y.d, { entwurf: D, task: TW, wrapper: null, call })).toBe(BOARD_EXIT.ok);
+  });
+
   it('refused by the board: no wrapper call; no wrapper and no --task: refused; --task links directly', async () => {
     const x = seq([{ status: 403, json: { success: false, error: 'assigned to koord, not to this session' } }]);
     let called = false;

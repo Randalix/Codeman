@@ -25,6 +25,8 @@
  */
 
 const BOARD_ENABLED_KEY = 'codeman-board-enabled';
+/** The selected project, per device (board.json `projekte`; default: the server's standard). */
+const BOARD_PROJEKT_KEY = 'codeman-board-projekt';
 const BOARD_SSE_DEBOUNCE_MS = 400;
 const BOARD_ST = ['plan', 'ursache', 'befund', 'fix', 'beleg', 'abnahme'];
 const BOARD_ST_LABEL = {
@@ -185,6 +187,11 @@ Object.assign(CodemanApp.prototype, {
     h1.append(boardEl('span', null, ' · Taskwarrior'));
     const tw = boardEl('span', 'pb-badge');
     tw.id = 'pbTwState';
+    const projekt = boardEl('select', 'pb-input pb-projekt');
+    projekt.id = 'pbProjekt';
+    projekt.setAttribute('aria-label', 'Projekt');
+    projekt.hidden = true;
+    projekt.onchange = () => this._boardSetProjekt(projekt.value);
     const filters = boardEl('div', 'pb-filters');
     filters.id = 'pbFilters';
     filters.setAttribute('role', 'group');
@@ -204,7 +211,7 @@ Object.assign(CodemanApp.prototype, {
     close.type = 'button';
     close.setAttribute('aria-label', 'Plan Board schließen');
     close.onclick = () => this.closeBoard();
-    top.append(h1, tw, filters, neu, find, reload, close);
+    top.append(h1, tw, projekt, filters, neu, find, reload, close);
     const warn = boardEl('p', 'pb-banner');
     warn.id = 'pbBanner';
     warn.hidden = true;
@@ -265,8 +272,9 @@ Object.assign(CodemanApp.prototype, {
     b.error = null;
     b.list = list;
     const cards = this._boardVisibleCards();
-    if (!b.task || !list.cards.some((c) => c.task === b.task)) {
-      b.task = (cards[0] || list.cards[0])?.task ?? null;
+    // The selected card must belong to the selected project.
+    if (!b.task || !this._boardProjectCards().some((c) => c.task === b.task)) {
+      b.task = (cards[0] || this._boardProjectCards()[0])?.task ?? null;
       b.nid = null;
     }
     await this._loadBoardDetail(epoch);
@@ -279,8 +287,10 @@ Object.assign(CodemanApp.prototype, {
       this._renderBoard();
       return;
     }
-    const d = await this._apiJson(`/api/board/${encodeURIComponent(b.task)}`);
-    if (epoch !== b.epoch || !b.open) return;
+    const want = b.task;
+    const d = await this._apiJson(`/api/board/${encodeURIComponent(want)}`);
+    // A later selection wins over a slower answer for an earlier one.
+    if (epoch !== b.epoch || !b.open || b.task !== want) return;
     b.detail = d;
     if (d && (!b.nid || !d.flow.nodes.some((n) => n.id === b.nid))) {
       const w = d.flow.nodes.find((n) => n.state === 'wait');
@@ -297,9 +307,60 @@ Object.assign(CodemanApp.prototype, {
     this._boardDebounce = setTimeout(() => this.loadBoard(), BOARD_SSE_DEBOUNCE_MS);
   },
 
+  /** The project shown: chosen on this device if it still exists, else the server's standard. */
+  _boardProjekt() {
+    const b = this._board;
+    const keys = (b.list?.projekte ?? []).map((p) => p.key);
+    if (b.projekt && keys.includes(b.projekt)) return b.projekt;
+    let saved = null;
+    try {
+      saved = localStorage.getItem(BOARD_PROJEKT_KEY);
+    } catch {
+      /* storage blocked */
+    }
+    b.projekt = saved && keys.includes(saved) ? saved : (b.list?.standard ?? keys[0] ?? null);
+    return b.projekt;
+  },
+
+  _boardProject() {
+    const key = this._boardProjekt();
+    return (this._board.list?.projekte ?? []).find((p) => p.key === key) ?? null;
+  },
+
+  /**
+   * Show project `key`. `keep`: the caller has just selected a card of that project (a saved
+   * plan, a search hit, a link) — only switch, no reselect, no detail load.
+   */
+  _boardSetProjekt(key, keep = false) {
+    const b = this._board;
+    if (!key || key === b.projekt) return;
+    b.projekt = key;
+    b.assignAll = false;
+    try {
+      localStorage.setItem(BOARD_PROJEKT_KEY, key);
+    } catch {
+      /* storage blocked */
+    }
+    if (keep) return;
+    const vis = this._boardVisibleCards();
+    if (!vis.some((c) => c.task === b.task)) {
+      b.task = (vis[0] || this._boardProjectCards()[0])?.task ?? null;
+      b.nid = null;
+      this._loadBoardDetail();
+    }
+    this._renderBoard();
+  },
+
+  /** Every card of the selected project (each card has exactly one). */
+  _boardProjectCards() {
+    const key = this._boardProjekt();
+    const cards = this._board.list?.cards ?? [];
+    return key ? cards.filter((c) => (c.projekt ?? key) === key) : cards;
+  },
+
   _boardVisibleCards() {
     const b = this._board;
-    const cards = b.list?.cards ?? [];
+    const cards = this._boardProjectCards();
     if (b.filter === 'anm') return cards.filter((c) => c.offeneAnmerkungen > 0);
     return b.filter === 'alle' ? cards : cards.filter((c) => c.category === b.filter);
   },
@@ -342,10 +403,23 @@ Object.assign(CodemanApp.prototype, {
       banner.textContent = text;
       banner.hidden = !text;
     }
+    const sel = document.getElementById('pbProjekt');
+    const projekte = b.list?.projekte ?? [];
+    if (sel) {
+      sel.replaceChildren();
+      for (const p of projekte) {
+        const o = boardEl('option', null, p.name);
+        o.value = p.key;
+        sel.append(o);
+      }
+      sel.value = this._boardProjekt() ?? '';
+      // One project: nothing to choose.
+      sel.hidden = projekte.length < 2;
+    }
     const box = document.getElementById('pbFilters');
     if (!box) return;
     box.replaceChildren();
-    const cards = b.list?.cards ?? [];
+    const cards = this._boardProjectCards();
     for (const f of BOARD_FILTERS) {
       const n =
         f.k === 'alle'
@@ -427,6 +501,12 @@ Object.assign(CodemanApp.prototype, {
       meta.append(this._boardCatPill(c), this._boardAgentEl(c.owner), boardEl('span', 'pb-mono', c.task.slice(0, 8)));
       if (c.joeOk) meta.append(boardEl('span', 'pb-pill tw', 'joe_ok'));
       if (c.neuSeitAbnahme) meta.append(boardEl('span', 'pb-pill wait', 'neu seit Abnahme'));
+      if (c.projektUnklar) {
+        const u = boardEl('span', 'pb-pill warn', 'Projekt unklar');
+        u.title =
+          'Kein Projekt in board.json passt (Taskwarrior-Projekt unbekannt oder Projekt des Plans entfernt); gezeigt im Standardprojekt.';
+        meta.append(u);
+      }
       if (c.offeneAnmerkungen > 0) {
         meta.append(
           boardEl(
@@ -453,7 +533,9 @@ Object.assign(CodemanApp.prototype, {
           'p',
           'pb-note',
           b.list.cards.length
-            ? 'Nichts in diesem Filter.'
+            ? this._boardProjectCards().length
+              ? 'Nichts in diesem Filter.'
+              : `Noch nichts in ${this._boardProject()?.name ?? 'diesem Projekt'}.`
             : 'Noch keine Tasks und Pläne. Agenten tragen Tasks mit `codeman agent board …` ein, du legst Pläne mit „＋ Plan“ an.'
         )
       );
@@ -509,6 +591,8 @@ Object.assign(CodemanApp.prototype, {
     );
     if (c.entwurf && c.entwurf !== c.task) sub.append(boardEl('span', 'pb-mono', `aus Plan ${c.entwurf.slice(0, 8)}`));
     if (c.abt) sub.append(boardEl('span', null, `Abteilung ${c.abt}`));
+    const pjs = this._board.list?.projekte ?? [];
+    if (pjs.length > 1) sub.append(boardEl('span', null, pjs.find((x) => x.key === c.projekt)?.name ?? c.projekt));
     if (c.twMissing && !draftOnly) sub.append(boardEl('span', 'pb-pill warn', 'nicht in der Taskwarrior-Liste'));
     if (c.joeOk) sub.append(boardEl('span', 'pb-pill tw', 'joe_ok per Login · nur Anzeige, Absicherung ungeprüft'));
     const waits = boardReworkWaits(c);

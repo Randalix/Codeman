@@ -48,6 +48,9 @@ export interface BoardConfig {
   koordinator?: string;
   /** cc for board assignments (a session name); falls back to the coordinator. */
   gf?: string;
+  /** Projects (board-projects.ts); without it the top-level koordinator/gf are project `neon`. */
+  projekte?: Record<string, unknown>;
+  standard?: string;
 }
 
 export interface ExecResult {

@@ -125,29 +125,48 @@ Object.assign(CodemanApp.prototype, {
     titel.required = true;
     const text = field('Was ist los? (optional)', boardEl('textarea', 'pb-textarea'));
     text.maxLength = 4000;
-    const abt = field('Abteilung', boardEl('select', 'pb-input'));
-    abt.append(boardEl('option', null, '– offen –'));
-    abt.options[0].value = '';
-    for (const a of BOARD_ABTEILUNGEN) {
-      const o = boardEl('option', null, a);
-      o.value = a;
-      abt.append(o);
+    // Project first: its departments fill the next field (each project has its own).
+    const projekte = b.list?.projekte ?? [];
+    const projekt = field('Projekt', boardEl('select', 'pb-input'));
+    for (const p of projekte) {
+      const o = boardEl('option', null, p.name);
+      o.value = p.key;
+      projekt.append(o);
     }
+    projekt.value = (editing ? card.projekt : null) || this._boardProjekt?.() || '';
+    if (projekte.length < 2) projekt.closest('label').hidden = true;
+    const abt = field('Abteilung', boardEl('select', 'pb-input'));
+    const fillAbt = (keep) => {
+      const p = projekte.find((x) => x.key === projekt.value);
+      const list = p ? p.abteilungen : BOARD_ABTEILUNGEN;
+      abt.replaceChildren(boardEl('option', null, '– offen –'));
+      abt.options[0].value = '';
+      for (const a of keep && !list.includes(keep) ? [...list, keep] : list) {
+        const o = boardEl('option', null, a);
+        o.value = a;
+        abt.append(o);
+      }
+      abt.value = keep && [...abt.options].some((o) => o.value === keep) ? keep : '';
+    };
+    fillAbt(null);
+    projekt.onchange = () => fillAbt(abt.value || null);
     const plan = editing ? card.plan : null;
     if (editing) {
       // Joe's own plan title, not a title an agent entry may have set on the card.
       const node = b.detail?.flow.nodes.find((n) => n.station === 'plan');
       titel.value = node?.title || card.title;
       if (node?.text && node.text !== titel.value) text.value = node.text;
-      abt.value = card.abt || '';
+      fillAbt(card.abt || null);
     }
     // Links: other cards, undirected ("gehört zusammen mit").
     const links = boardEl('fieldset', 'pb-links');
     links.append(boardEl('legend', null, 'Verbinden mit (gehört zusammen)'));
     const chosen = new Set(plan?.verbunden ?? []);
-    const others = (b.list?.cards ?? []).filter(
-      (c) => !editing || (c.task !== card.task && c.entwurf !== card.entwurf)
-    );
+    // The plan's own project first (links across projects stay possible).
+    const own = projekt.value;
+    const others = (b.list?.cards ?? [])
+      .filter((c) => !editing || (c.task !== card.task && c.entwurf !== card.entwurf))
+      .sort((x, y) => (x.projekt === own ? 0 : 1) - (y.projekt === own ? 0 : 1));
     // Already linked cards always show (an edit must not drop a link past the cap); then the rest.
     const isChosen = (c) => chosen.has(c.entwurf || c.task);
     const shown = [...others.filter(isChosen), ...others.filter((c) => !isChosen(c)).slice(0, 60)];
@@ -193,6 +212,7 @@ Object.assign(CodemanApp.prototype, {
         titel: titel.value,
         text: text.value,
         abt: abt.value || undefined,
+        ...(projekt.value ? { projekt: projekt.value } : {}),
         verbunden: [...links.querySelectorAll('input:checked')].map((x) => x.value),
       };
       const r = await boardPost(
@@ -210,6 +230,7 @@ Object.assign(CodemanApp.prototype, {
         if (!u.ok) failed.push(`${f.name}: ${u.error}`);
       }
       this._boardCloseModal();
+      if (projekt.value) this._boardSetProjekt?.(projekt.value, true);
       b.task = task;
       b.nid = null;
       b.filter = 'alle';
@@ -225,6 +246,7 @@ Object.assign(CodemanApp.prototype, {
   // ── Draft detail (right panel) ───────────────────────────────────────────
 
   _boardRenderPlanDetail(box, d, n) {
+    const b = this._board;
     const c = d.card;
     const p = c.plan || {};
     const accepted = !!p.angenommen;
@@ -236,6 +258,8 @@ Object.assign(CodemanApp.prototype, {
     row('Von', `Joe · ${n.via || 'Board'}`);
     if (n.klick) row('Herkunft', BOARD_ORIGIN_TEXT[n.klick] || n.klick);
     if (n.ts) row('Zeit', boardTime(n.ts, true));
+    const pj = (b.list?.projekte ?? []).find((x) => x.key === c.projekt);
+    if (pj && (b.list?.projekte ?? []).length > 1) row('Projekt', pj.name);
     if (p.abt) row('Abteilung', p.abt);
     row('Plan-ID', c.entwurf || c.task);
     if (p.an) row('Zugewiesen', `${p.an.name}${p.assignedAt ? ` · seit ${boardTime(p.assignedAt, true)}` : ''}`);
@@ -293,6 +317,11 @@ Object.assign(CodemanApp.prototype, {
         chip.type = 'button';
         chip.disabled = !target;
         chip.onclick = () => {
+          if (target.projekt && target.projekt !== this._boardProjekt?.()) {
+            this._boardSetProjekt?.(target.projekt, true);
+            if (this._board.filter !== 'alle' && target.category !== this._board.filter) this._board.filter = 'alle';
+            this._renderBoardTop?.();
+          }
           this._board.task = target.task;
           this._board.nid = null;
           this._renderBoardList();
@@ -332,21 +361,51 @@ Object.assign(CodemanApp.prototype, {
     box.append(acts);
 
     box.append(boardEl('div', 'pb-panel-h', p.an ? 'Neu zuweisen' : 'Zuweisen'));
+    const proj = (b.list?.projekte ?? []).find((x) => x.key === c.projekt) ?? null;
     const lab = boardEl('label', 'pb-label', 'An');
     const sel = boardEl('select', 'pb-input');
     sel.id = 'pbAssign';
-    const def = boardEl('option', null, 'Koordinator (Standard)');
+    // The card's own project's coordinator; none there → pick an agent (never another project's).
+    const def = boardEl(
+      'option',
+      null,
+      proj?.koordinator
+        ? `${proj.koordinator} · Koordinator (Standard)`
+        : `kein Koordinator in ${proj?.name ?? 'diesem Projekt'}`
+    );
     def.value = '';
+    def.disabled = !proj?.koordinator;
     sel.append(def);
+    // Pre-filter: agents working in the project's folders (board.json `ordner`); "alle" lifts it.
+    const ordner = proj?.ordner ?? [];
+    // Unknown directory is no proof of another project; the project's coordinator always shows.
+    const inProject = (s) =>
+      !s.workingDir ||
+      ordner.some((f) => String(s.workingDir).includes(f)) ||
+      (proj?.koordinatorId && s.id === proj.koordinatorId);
     const live = [...(this.sessions?.values?.() ?? [])]
       .filter((s) => s && s.id && s.status !== 'stopped')
+      .filter((s) => b.assignAll || !ordner.length || inProject(s))
       .sort((a, z) => String(a.name || '').localeCompare(String(z.name || '')));
     for (const s of live) {
       const o = boardEl('option', null, `${s.name || s.id.slice(0, 8)} · ${s.id.slice(0, 8)}`);
       o.value = s.id;
       sel.append(o);
     }
+    if (def.disabled) sel.value = live[0]?.id ?? '';
     lab.append(sel);
+    if (ordner.length) {
+      const all = boardEl('label', 'pb-check');
+      const cb = boardEl('input');
+      cb.type = 'checkbox';
+      cb.checked = !!b.assignAll;
+      cb.onchange = () => {
+        b.assignAll = cb.checked;
+        this._renderBoardDetail();
+      };
+      all.append(cb, boardEl('span', null, `alle Agenten (sonst nur ${proj.name})`));
+      lab.append(all);
+    }
     const go = boardEl('button', 'pb-btn primary', 'Zuweisen');
     go.type = 'button';
     go.onclick = async () => {
@@ -360,7 +419,7 @@ Object.assign(CodemanApp.prototype, {
         return this._boardToast(`Nicht zugewiesen: ${r.error}`);
       }
       const to = r.data.an?.name ?? 'Empfänger';
-      const cc = r.data.cc?.ok ? ', cc GF' : '';
+      const cc = r.data.cc?.ok ? ', Kopie an den Koordinator' : '';
       this._boardToast(
         r.data.posted?.ok
           ? `Zugewiesen an ${to}: Auftrag in der Mailbox${cc}.`
@@ -373,7 +432,7 @@ Object.assign(CodemanApp.prototype, {
       boardEl(
         'p',
         'pb-note',
-        'Eine Zuweisung ist ein normaler Auftrag (Mailbox-Post, cc GF), nie Joes Wort für Merge, Deploy oder Löschen. Ohne Annahme nach 2 h: Karte gelb, eine Erinnerung an den Koordinator.'
+        'Eine Zuweisung ist ein normaler Auftrag (Mailbox-Post, Kopie an den Koordinator des Projekts), nie Joes Wort für Merge, Deploy oder Löschen. Ohne Annahme nach 2 h: Karte gelb, eine Erinnerung an den Koordinator.'
       )
     );
   },
@@ -509,6 +568,7 @@ Object.assign(CodemanApp.prototype, {
     let at = 0;
     const pick = (c) => {
       this._boardCloseModal();
+      if (c.projekt && c.projekt !== this._boardProjekt?.()) this._boardSetProjekt?.(c.projekt, true);
       b.task = c.task;
       b.nid = null;
       if (b.filter !== 'alle' && c.category !== b.filter) b.filter = 'alle';

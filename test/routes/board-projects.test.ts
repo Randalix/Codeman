@@ -1,0 +1,237 @@
+/**
+ * @fileoverview Projects on the Plan Board: config (new and old format), one project per card,
+ * coordinators never crossing projects (assignment, copy, annotations).
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
+import { BoardStore } from '../../src/board/board-store.js';
+import { BoardService } from '../../src/board/board-service.js';
+import { TwSource, type BoardConfig } from '../../src/board/tw-source.js';
+import { sessionView } from '../../src/board/board-wiring.js';
+import { loadProjects, projectOfTw } from '../../src/board/board-projects.js';
+import { agentInbox } from '../../src/web/agent-inbox.js';
+import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
+import { httpStatusForErrorCode, type ApiErrorCode } from '../../src/types.js';
+import { createMockRouteContext, createMockSession, type MockRouteContext } from '../mocks/index.js';
+
+const OWNER = 'aaaaaaaa-1111-4111-8111-111111111111';
+const NEONK = 'dddddddd-4444-4444-8444-444444444444';
+const LPK = 'eeeeeeee-5555-4555-8555-555555555555';
+const T1 = '3f2a91c0-1111-4111-8111-000000000001';
+const T4 = '4e4e4e4e-1111-4111-8111-000000000004';
+const T5 = '5d5d5d5d-1111-4111-8111-000000000005';
+
+describe('loadProjects', () => {
+  it('reads the old single format as project neon', () => {
+    const ps = loadProjects({ koordinator: 'koord', gf: 'gf-x' });
+    expect(ps.standard).toBe('neon');
+    expect(ps.list).toHaveLength(1);
+    expect(ps.list[0]).toMatchObject({
+      key: 'neon',
+      name: 'Neon Getaway',
+      koordinator: 'koord',
+      gf: 'gf-x',
+      twProjekt: 'neon',
+    });
+    expect(loadProjects(null).list[0]).toMatchObject({ key: 'neon', koordinator: null });
+  });
+
+  it('reads projects; standard falls back to the first; the longest Taskwarrior prefix wins', () => {
+    const cfg: BoardConfig = {
+      projekte: {
+        neon: { name: 'Neon Getaway', koordinator: NEONK },
+        landingpage: { name: 'Landing Page', koordinator: LPK, tw_projekt: null },
+        art: { tw_projekt: 'neon.art' },
+        'Böse Taste': { name: 'nie' },
+      },
+      standard: 'gibtsnicht',
+    };
+    const ps = loadProjects(cfg);
+    expect(ps.list.map((p) => p.key)).toEqual(['neon', 'landingpage', 'art']);
+    expect(ps.standard).toBe('neon');
+    expect(ps.list[0]).toMatchObject({ twProjekt: 'neon', abteilungen: expect.arrayContaining(['welt']) });
+    expect(ps.list[1]).toMatchObject({ twProjekt: null, ordner: [], abteilungen: [] });
+    expect(projectOfTw(ps, 'neon.welt')).toEqual({ key: 'neon', unklar: false, abt: 'welt' });
+    expect(projectOfTw(ps, 'neon.art.tunnel')).toEqual({ key: 'art', unklar: false, abt: 'tunnel' });
+    expect(projectOfTw(ps, 'neonx.welt')).toEqual({ key: 'neon', unklar: true, abt: 'neonx.welt' });
+    expect(projectOfTw(ps, undefined)).toEqual({ key: 'neon', unklar: true, abt: null });
+    expect(loadProjects({ ...cfg, standard: 'landingpage' }).standard).toBe('landingpage');
+  });
+});
+
+describe('board projects (routes)', () => {
+  let app: FastifyInstance;
+  let ctx: MockRouteContext;
+  let store: BoardStore;
+  let dir: string;
+  let cfg: BoardConfig;
+  let nudges: string[];
+  const asUi = { 'x-codeman-board-ui': '1', 'sec-fetch-site': 'same-origin' };
+
+  beforeEach(async () => {
+    agentInbox.resetForTests();
+    dir = mkdtempSync(join(tmpdir(), 'board-proj-'));
+    app = Fastify({ logger: false });
+    ctx = createMockRouteContext({ sessionId: OWNER });
+    (ctx.sessions.get(OWNER) as unknown as { name: string }).name = 'welt-w2';
+    for (const [id, name] of [
+      [NEONK, 'neon-koord'],
+      [LPK, 'lp-koord'],
+    ]) {
+      const s = createMockSession(id) as unknown as { name: string };
+      s.name = name;
+      ctx.sessions.set(id, s as never);
+    }
+    store = new BoardStore(dir);
+    cfg = {
+      projekte: {
+        neon: { name: 'Neon Getaway', koordinator: NEONK },
+        landingpage: { name: 'Landing Page', tw_projekt: 'landing' },
+      },
+    };
+    const tasks = [
+      { uuid: T1, description: 'Kegel', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' },
+      { uuid: T4, description: 'Kalender', project: 'landing.web', tags: ['problem'], owner: 'weg-w9' },
+      { uuid: T5, description: 'Privat', project: 'privat', tags: ['problem'], owner: 'welt-w2' },
+    ];
+    const tw = new TwSource({
+      loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
+      exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, ergebnis: tasks }), stderr: '' }),
+      ttlMs: 0,
+    } as never);
+    const service = new BoardService(
+      store,
+      tw,
+      () => [...ctx.sessions.values()].map((x) => sessionView(x as never)),
+      Date.now,
+      () => loadProjects(cfg)
+    );
+    nudges = [];
+    registerBoardRoutes(app, ctx as never, {
+      store,
+      service,
+      nudger: { schedule: (to: string) => void nudges.push(to) } as never,
+      koordinator: (p?: string) => service.koordinatorOf(p),
+      gf: (p?: string) => service.gfOf(p),
+    });
+    app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
+      const p = payload as { success?: unknown; errorCode?: unknown } | null;
+      if (p && p.success === false && reply.statusCode === 200 && typeof p.errorCode === 'string') {
+        reply.code(httpStatusForErrorCode(p.errorCode as ApiErrorCode));
+      }
+      done(null, payload);
+    });
+    installRouteErrorHandler(app);
+    await app.ready();
+    await service.snapshot();
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const draft = (payload: Record<string, unknown>) =>
+    app.inject({ method: 'POST', url: '/api/board/entwurf', headers: asUi, payload });
+  const list = async () => (await app.inject({ method: 'GET', url: '/api/board' })).json().data;
+
+  it('every card has one project; plans carry theirs; unknown projects are refused', async () => {
+    const lp = (await draft({ titel: 'Kalender-Widget', projekt: 'landingpage' })).json().data.task as string;
+    const std = (await draft({ titel: 'Ohne Wahl' })).json().data.task as string;
+    expect((await draft({ titel: 'x', projekt: 'gibtsnicht' })).statusCode).toBe(400);
+    const d = await list();
+    const by = (t: string) => d.cards.find((c: { task: string }) => c.task === t);
+    expect(by(T1)).toMatchObject({ projekt: 'neon', abt: 'welt', projektUnklar: false });
+    expect(by(T4)).toMatchObject({ projekt: 'landingpage', abt: 'web', projektUnklar: false });
+    expect(by(T5)).toMatchObject({ projekt: 'neon', projektUnklar: true });
+    expect(by(lp)).toMatchObject({ projekt: 'landingpage' });
+    // Stored explicitly: a later change of the standard does not move it.
+    expect(store.read(std)[0].plan?.projekt).toBe('neon');
+    expect(d.standard).toBe('neon');
+    expect(d.projekte).toEqual([
+      expect.objectContaining({ key: 'neon', name: 'Neon Getaway', koordinator: 'neon-koord', koordinatorId: NEONK }),
+      expect.objectContaining({ key: 'landingpage', name: 'Landing Page', koordinator: null }),
+    ]);
+    // An edit without a project keeps it.
+    await app.inject({
+      method: 'POST',
+      url: `/api/board/${lp}/entwurf`,
+      headers: asUi,
+      payload: { titel: 'Kalender' },
+    });
+    expect((await list()).cards.find((c: { task: string }) => c.task === lp).projekt).toBe('landingpage'); // Its project removed from board.json: shown in the standard project, marked unclear.
+    delete cfg.projekte!.landingpage;
+    expect((await list()).cards.find((c: { task: string }) => c.task === lp)).toMatchObject({
+      projekt: 'neon',
+      projektUnklar: true,
+    });
+  });
+
+  it("assignment: the project's own coordinator, never another project's; the copy stays inside", async () => {
+    const lp = (await draft({ titel: 'Kalender-Widget', projekt: 'landingpage' })).json().data.task as string;
+    // Landing Page has no coordinator yet: no default recipient, and Neon's is never used.
+    const none = await app.inject({ method: 'POST', url: `/api/board/${lp}/zuweisen`, headers: asUi, payload: {} });
+    expect(none.statusCode).toBe(409);
+    expect(none.json().error).toMatch(/landingpage has no coordinator/);
+    // Assigned by hand: no copy (no coordinator in that project) — Neon's coordinator gets nothing.
+    const byHand = await app.inject({
+      method: 'POST',
+      url: `/api/board/${lp}/zuweisen`,
+      headers: asUi,
+      payload: { an: OWNER },
+    });
+    expect(byHand.json().data).toMatchObject({ an: { session: OWNER }, cc: null });
+    expect(agentInbox.unseen(NEONK)).toHaveLength(0);
+    // With a coordinator: it is the default, and a Neon plan copies only Neon's.
+    (cfg.projekte!.landingpage as Record<string, unknown>).koordinator = LPK;
+    const lp2 = (await draft({ titel: 'Footer', projekt: 'landingpage' })).json().data.task as string;
+    const def = await app.inject({ method: 'POST', url: `/api/board/${lp2}/zuweisen`, headers: asUi, payload: {} });
+    expect(def.json().data).toMatchObject({ an: { session: LPK }, cc: null });
+    const neon = (await draft({ titel: 'Tunnel', projekt: 'neon' })).json().data.task as string;
+    const n = await app.inject({
+      method: 'POST',
+      url: `/api/board/${neon}/zuweisen`,
+      headers: asUi,
+      payload: { an: OWNER },
+    });
+    expect(n.json().data.cc).toMatchObject({ ok: true });
+    expect(agentInbox.unseen(NEONK)).toHaveLength(1);
+    expect(agentInbox.unseen(LPK)).toHaveLength(1); // only its own assignment
+  });
+
+  it("annotations fall back to the card's project coordinator only; the accept check names the TW project", async () => {
+    // T4 (Landing Page) has an owner without a session and no coordinator: nobody, not Neon's.
+    const c1 = await app.inject({
+      method: 'POST',
+      url: `/api/board/${T4}/kommentar`,
+      headers: asUi,
+      payload: { text: 'Wer?' },
+    });
+    expect(c1.json().data).toMatchObject({
+      an: null,
+      hinweis: 'weg-w9 hat keine Session, kein Koordinator eingetragen',
+    });
+    (cfg.projekte!.landingpage as Record<string, unknown>).koordinator = LPK;
+    const c2 = await app.inject({
+      method: 'POST',
+      url: `/api/board/${T4}/kommentar`,
+      headers: asUi,
+      payload: { text: 'Jetzt?' },
+    });
+    expect(c2.json().data).toMatchObject({ an: 'lp-koord' });
+    // The dry accept tells the CLI which Taskwarrior project the card's project writes.
+    const lp = (await draft({ titel: 'Kalender-Widget', projekt: 'landingpage' })).json().data.task as string;
+    await app.inject({ method: 'POST', url: `/api/board/${lp}/zuweisen`, headers: asUi, payload: { an: OWNER } });
+    const dry = await app.inject({
+      method: 'POST',
+      url: `/api/board/${lp}/annahme`,
+      headers: { 'x-codeman-parent-session': OWNER },
+      payload: { pruefen: true },
+    });
+    expect(dry.json().data).toMatchObject({ projekt: 'landingpage', twProjekt: 'landing' });
+  });
+});

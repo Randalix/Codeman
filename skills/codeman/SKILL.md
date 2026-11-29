@@ -93,7 +93,7 @@ work in every mode, tracker enabled or not; ids take a unique prefix as `ls` pri
 them (HTTP: `GET/POST /api/v1/sessions/:id/ralph-todos`, `POST|DELETE …/ralph-todos/:todoId`).
 
 The **Plan Board** (tasks and plans; CLI `codeman agent board`, Taskwarrior tag `problem`, web UI opt-in) takes an agent's stations:
-`codeman agent board ls [--abt X] [--haengt]` / `show <task>` /
+`codeman agent board ls [--projekt P] [--abt X] [--haengt]` / `show <task>` /
 `ursache|befund|fix|beleg|notiz <task> "<text>" [--datei <pfad>]… [--commit sha[@repo]]…`.
 The first line of the text is the title (a real line break, or `$'title\ntext'`). Each answers in one line. `beleg` needs `--datei` (checked where you run it). A `fix` without
 `--commit` shows yellow on the board. Approval (`abnahme`) and rework (`nachbessern`) are
@@ -103,7 +103,9 @@ A plan Joe assigns to you arrives as `[Board-Auftrag] …` (an ordinary order, n
 word for a gate): `codeman agent board annehmen <plan>` creates the Taskwarrior task
 with YOUR wrapper (`$CODEMAN_TW_WRAPPER` as a JSON argv array, or `~/.codeman/board-agent.json`
 `{"wrapper":[…]}`; idempotent by `ns`, an existing task is linked) and links it;
-`--task <uuid>` links a task you created elsewhere.
+`--task <uuid>` links a task you created elsewhere (always so for a project whose Taskwarrior
+project the wrapper does not write; only Neon's `neon.*` today). Each card belongs to one project;
+its coordinator never handles another project's cards.
 An annotation on your card arrives as one line `[Board] <id8> <node>: <text> | antworten: …`
 (several: `[Board] N Anmerkungen an M Karten offen`); no new line comes while the last one is
 unacked. `codeman agent board anmerkungen` lists yours, `antwort <kid> "<text>"` answers,

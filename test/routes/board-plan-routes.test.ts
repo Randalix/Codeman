@@ -243,7 +243,14 @@ describe('board plan phase', () => {
       headers: asAgent(OTHER),
       payload: { pruefen: true },
     });
-    expect(dry.json().data).toEqual({ task: id, titel: 'Ampel blinkt falsch', abt: 'welt', name: 'ui-w1' });
+    expect(dry.json().data).toEqual({
+      task: id,
+      titel: 'Ampel blinkt falsch',
+      abt: 'welt',
+      name: 'ui-w1',
+      projekt: 'neon',
+      twProjekt: 'neon',
+    });
     expect(h.store.read(id).some((e) => e.station === 'annahme')).toBe(false);
     const bad = await h.app.inject({
       method: 'POST',

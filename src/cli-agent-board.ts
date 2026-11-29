@@ -43,6 +43,7 @@ interface CardRow {
   task: string;
   title: string;
   abt: string | null;
+  projekt?: string;
   category: 'plan' | 'wait' | 'run' | 'stuck' | 'ok';
   dots: string[];
   owner: { name: string; session: { id: string; status: string } | null } | null;
@@ -97,11 +98,15 @@ function ageOf(iso: string | null, now: number): string {
   return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
 }
 
-export async function agentBoardLs(deps: AgentDeps, options: { abt?: string; haengt?: boolean } = {}): Promise<number> {
+export async function agentBoardLs(
+  deps: AgentDeps,
+  options: { abt?: string; haengt?: boolean; projekt?: string } = {}
+): Promise<number> {
   const res = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
   const data = res.json.data as { tw: { state: string; error?: string }; cards: CardRow[] };
   let cards = data.cards;
+  if (options.projekt) cards = cards.filter((c) => c.projekt === options.projekt);
   if (options.abt) cards = cards.filter((c) => c.abt === options.abt);
   if (options.haengt) cards = cards.filter((c) => c.category === 'stuck');
   if (deps.json) {
@@ -383,7 +388,14 @@ export async function agentBoardAnnehmen(deps: AgentDeps, o: AnnehmenOptions): P
   // 1. Ask the board first: assigned to me, not yet accepted? (No task is created on a refusal.)
   const check = await deps.request(deps.ctx, { method: 'POST', path, body: { pruefen: true } });
   if (!check.json?.success) return failWith(deps, describeFailure(check), codeFor(check.status));
-  const info = check.json.data as { task: string; titel: string; abt: string | null; name: string };
+  const info = check.json.data as {
+    task: string;
+    titel: string;
+    abt: string | null;
+    name: string;
+    projekt?: string;
+    twProjekt?: string | null;
+  };
   let tw = o.task ?? null;
   let linked = false;
   if (!tw) {
@@ -392,6 +404,14 @@ export async function agentBoardAnnehmen(deps: AgentDeps, o: AnnehmenOptions): P
       return failWith(
         deps,
         'no Taskwarrior wrapper set up here ($CODEMAN_TW_WRAPPER or ~/.codeman/board-agent.json {"wrapper":[…]}); create the task elsewhere and pass --task <uuid>',
+        BOARD_EXIT.refused
+      );
+    }
+    // The wrapper writes neon.<abt> only: another project's task is created elsewhere (--task).
+    if (info.twProjekt !== undefined && info.twProjekt !== 'neon') {
+      return failWith(
+        deps,
+        `project ${info.projekt ?? '?'} has ${info.twProjekt ? `Taskwarrior project ${info.twProjekt}, which the wrapper does not write` : 'no Taskwarrior project yet'}: create the task elsewhere and pass --task <uuid>`,
         BOARD_EXIT.refused
       );
     }
@@ -478,11 +498,12 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .command('ls', { isDefault: true })
     .description('Tasks and plans, one line each: id, stations (P U B F E A), state, age, owner, title')
     .option('--abt <abt>', 'Only this department (welt, fahrzeuge, …)')
+    .option('--projekt <key>', 'Only this project (neon, landingpage, …)')
     .option('--haengt', 'Only tasks without a new entry for 48 h')
     .option('--json', 'Machine-readable output')
     // `ls` is the default, so an unknown verb (`board abnahme …`) would land here: refuse it.
     .argument('[unknown...]')
-    .action((unknown: string[], opts: { abt?: string; haengt?: boolean; json?: boolean }) => {
+    .action((unknown: string[], opts: { abt?: string; haengt?: boolean; projekt?: string; json?: boolean }) => {
       if (unknown.length) {
         const approval = unknown[0] === 'abnahme' || unknown[0] === 'nachbessern';
         console.error(
@@ -493,7 +514,9 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         process.exitCode = BOARD_EXIT.refused;
         return;
       }
-      return run(Boolean(opts.json), (deps) => agentBoardLs(deps, { abt: opts.abt, haengt: opts.haengt }));
+      return run(Boolean(opts.json), (deps) =>
+        agentBoardLs(deps, { abt: opts.abt, haengt: opts.haengt, projekt: opts.projekt })
+      );
     });
 
   board

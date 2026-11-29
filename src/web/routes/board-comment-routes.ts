@@ -181,7 +181,9 @@ export function registerBoardCommentRoutes(
       });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
       const now = deps.service.cardNow(r.task);
-      const route = now ? recipientOf(now.card, entry, deps.koordinator?.() ?? null) : { none: 'keine Karte' };
+      const route = now
+        ? recipientOf(now.card, entry, deps.koordinator?.(now.card.projekt) ?? null)
+        : { none: 'keine Karte' };
       runMailer();
       return {
         success: true,
@@ -219,7 +221,7 @@ export function registerBoardCommentRoutes(
         ...klick(req, who.autor),
       });
       // The recipient answering counts as seen (a third party's answer does not).
-      const route = recipientOf(f.card, f.k, deps.koordinator?.() ?? null);
+      const route = recipientOf(f.card, f.k, deps.koordinator?.(f.card.projekt) ?? null);
       const fromRecipient = who.autor && !('none' in route) && route.id === who.autor.session;
       if (fromRecipient && f.k.status === 'offen') {
         try {
@@ -250,7 +252,7 @@ export function registerBoardCommentRoutes(
     if ('error' in who) return who.error;
     if (who.autor) {
       // An agent closes only what was addressed to it, or its own comment. Joe's click closes any.
-      const route = recipientOf(f.card, f.k, deps.koordinator?.() ?? null);
+      const route = recipientOf(f.card, f.k, deps.koordinator?.(f.card.projekt) ?? null);
       const mine = f.k.autor?.session === who.autor.session;
       const addressed = !('none' in route) && route.id === who.autor.session;
       if (!mine && !addressed) {
@@ -285,12 +287,11 @@ export function registerBoardCommentRoutes(
       return createErrorResponse(ApiErrorCode.FORBIDDEN, 'session header does not resolve to a session');
     }
     const alle = q.alle === '1' || !me;
-    const k = deps.koordinator?.() ?? null;
     const out: AnmerkungView[] = [];
     for (const { card, entries } of deps.service.cardsNow()) {
       for (const c of deriveComments(entries)) {
         if (c.status === 'erledigt') continue;
-        const route = recipientOf(card, c, k);
+        const route = recipientOf(card, c, deps.koordinator?.(card.projekt) ?? null);
         const an = 'none' in route ? null : route;
         if (!alle && an?.id !== me) continue;
         out.push({
