@@ -271,6 +271,8 @@ export interface PlanOptions {
   nowMs?: number;
   /** The departments board.json names for project `neon`; a card of any other goes to `_ohne`. Absent: no check. */
   abteilungen?: readonly string[];
+  /** Trust the wrapper's `joe: ` prefix as Joe's word (belegt). Off by default: nothing guards the prefix. */
+  joePraefixBelegt?: boolean;
 }
 
 const oneLine = (s: string) => s.replace(/[\r\n\t]+/g, ' ').trim();
@@ -351,7 +353,7 @@ export function planImport(tasks: readonly ImportTask[], store: BoardStore, opts
     for (const f of Object.keys(t.extra)) plan.ungenutzteFelder[f] = (plan.ungenutzteFelder[f] ?? 0) + 1;
 
     // Candidates come from every kept card, imported or not.
-    collectKandidaten(t, plan.kandidaten);
+    collectKandidaten(t, plan.kandidaten, opts.joePraefixBelegt === true);
 
     // Idempotency over the uuid.
     const existing = store.read(t.uuid);
@@ -531,7 +533,7 @@ function card(
   return { task: t.uuid, ns, projekt, abt, offen, art: 'neu', lines };
 }
 
-function collectKandidaten(t: ImportTask, out: Kandidat[]): void {
+function collectKandidaten(t: ImportTask, out: Kandidat[], praefixBelegt: boolean): void {
   const base = `tw-${t.uuid.slice(0, 8)}`;
   let n = 0;
   const mk = (zitat: string, iso: string | null, marker: 'joe' | 'joe_ok', typ: 'annotation' | 'tag'): Kandidat => {
@@ -543,9 +545,11 @@ function collectKandidaten(t: ImportTask, out: Kandidat[]): void {
         ? 'nur Tag joe_ok, kein Wortlaut'
         : !exakt
           ? 'Präfix nicht exakt "joe:", kann Agententext sein'
-          : iso === null
-            ? 'kein Datum an der Annotation'
-            : null;
+          : !praefixBelegt
+            ? 'Wrapper sichert Präfix nicht ab'
+            : iso === null
+              ? 'kein Datum an der Annotation'
+              : null;
     return {
       id: `${base}-${++n}`,
       quelle: `tw:${t.uuid}`,
@@ -555,7 +559,7 @@ function collectKandidaten(t: ImportTask, out: Kandidat[]): void {
       zeit: iso,
       art_vorschlag: 'entscheidung',
       marker,
-      belegt: exakt,
+      belegt: exakt && praefixBelegt && iso !== null,
       unklar: grund !== null,
       unklar_grund: grund,
       vorschlag_bezug: [`karte:${t.uuid}`],
