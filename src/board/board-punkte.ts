@@ -18,7 +18,8 @@
  * Who writes (Joe's word 29.11.): Joe (the board UI), the project's coordinator and an area's lead
  * (`leitung` in board.json) write directly. Any other session's relation is a proposal
  * (herkunft vorschlag) until a lead confirms it — except one from a card (`von karte:…`): a card's
- * own references are its agents' business (herkunft agent). Points are set by Joe, the
+ * own references are its agents' business (herkunft agent). A computed relation (`berechnet`,
+ * script or export) is always a proposal, from any card and any writer. Points are set by Joe, the
  * coordinator and the lead of the point's area only.
  */
 
@@ -385,7 +386,8 @@ export class PunktStore {
     if (x.von === x.nach) throw new BoardInputError('von und nach sind gleich');
     const same = this.beziehungen(projekt).find((b) => b.von === x.von && b.nach === x.nach && b.art === x.art);
     if (same) {
-      const direkt = x.herkunft !== 'vorschlag' && x.herkunft !== 'berechnet';
+      // Only Joe, the coordinator or a lead confirm (never an agent's own card, never a computed one).
+      const direkt = x.herkunft === 'joe' || x.herkunft === 'board';
       if (!gilt(same) && direkt) {
         this.bestaetigen(projekt, same.id, autor);
         return { beziehung: this.beziehungen(projekt).find((b) => b.id === same.id)!, neu: false, bestaetigt: true };
@@ -415,8 +417,13 @@ export class PunktStore {
 /** Who writes: Joe (UI), the coordinator, an area's lead, or another session. */
 export type Rolle = 'joe' | 'koordinator' | 'leitung' | 'agent';
 
-/** The herkunft of a relation this role writes (see the file header). */
-export function herkunftFuer(rolle: Rolle, von: string): BeziehungHerkunft {
+/**
+ * The herkunft of a relation this role writes (see the file header). A computed one (script,
+ * export) is always `berechnet`, whoever sends it and from whatever card: it counts only once a
+ * lead confirms it (Joe's word: "als Vorschlag").
+ */
+export function herkunftFuer(rolle: Rolle, von: string, berechnet = false): BeziehungHerkunft {
+  if (berechnet) return 'berechnet';
   if (rolle === 'joe') return 'joe';
   if (rolle === 'koordinator' || rolle === 'leitung') return 'board';
   return von.startsWith('karte:') ? 'agent' : 'vorschlag';

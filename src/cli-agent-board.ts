@@ -970,7 +970,16 @@ export async function agentBoardPunkt(
 /** `board beziehung <von> <art> <nach>`: set a relation, or take it back (`--weg`). */
 export async function agentBoardBeziehung(
   deps: AgentDeps,
-  o: { von: string; art: string; nach: string; projekt?: string; warum?: string; quelle?: string; weg?: boolean }
+  o: {
+    von: string;
+    art: string;
+    nach: string;
+    projekt?: string;
+    warum?: string;
+    quelle?: string;
+    weg?: boolean;
+    berechnet?: boolean;
+  }
 ): Promise<number> {
   const von = normRef(o.von, false);
   if ('error' in von) return failWith(deps, `von: ${von.error}`, BOARD_EXIT.refused);
@@ -1003,13 +1012,15 @@ export async function agentBoardBeziehung(
   const body: Record<string, unknown> = { von: von.ref, art: o.art, nach: nach.ref };
   if (o.warum?.trim()) body.warum = o.warum.trim();
   if (o.quelle?.trim()) body.quelle = o.quelle.trim();
+  if (o.berechnet) body.berechnet = true;
   const r = await deps.request(deps.ctx, { method: 'POST', path: `${base}/beziehung`, body });
   if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
   const d = r.json.data as { beziehung: Beziehung; neu: boolean; bestaetigt?: boolean };
   if (deps.json) deps.io.out(JSON.stringify(d));
   else {
     const wie = d.bestaetigt ? 'bestätigt' : d.neu ? 'gesetzt' : 'gab es schon';
-    const vorschlag = d.beziehung.herkunft === 'vorschlag' && !d.beziehung.bestaetigt;
+    const vorschlag =
+      (d.beziehung.herkunft === 'vorschlag' || d.beziehung.herkunft === 'berechnet') && !d.beziehung.bestaetigt;
     deps.io.out(
       `${GLYPH.ok} ${wie}: ${d.beziehung.von} ${d.beziehung.art} ${d.beziehung.nach}${vorschlag ? ' (Vorschlag: gilt, sobald die Leitung des Bereichs bestätigt)' : ''}`
     );
@@ -1975,13 +1986,14 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--warum <text>', 'Why, one sentence (at most 300 characters)')
     .option('--quelle <text>', 'Where it comes from')
     .option('--weg', 'Take this relation back')
+    .option('--berechnet', 'Computed by a script or export: always a proposal until the lead confirms')
     .option('--json', 'Machine-readable output')
     .action(
       (
         von: string,
         art: string,
         nach: string,
-        opts: { projekt?: string; warum?: string; quelle?: string; weg?: boolean; json?: boolean }
+        opts: { projekt?: string; warum?: string; quelle?: string; weg?: boolean; berechnet?: boolean; json?: boolean }
       ) => run(Boolean(opts.json), (deps) => agentBoardBeziehung(deps, { von, art, nach, ...opts }))
     );
 

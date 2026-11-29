@@ -251,4 +251,37 @@ describe('points and relations (routes)', () => {
     // Append-only: 2 relations, 1 confirmation, 2 take-backs.
     expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(5);
   });
+
+  it('computed relations stay proposals from any card and any writer; only a lead confirms them', async () => {
+    const card = await app.inject({
+      method: 'POST',
+      url: '/api/board/karte',
+      headers: as(AGENT),
+      payload: { titel: 'Export', abt: 'gameplay' },
+    });
+    const task = data<{ task: string }>(card).task;
+    const von = `karte:${task}`;
+    const r = await post('/beziehung', as(AGENT), {
+      von,
+      art: 'kommt_vorbei_an',
+      nach: 'punkt:lv-06',
+      berechnet: true,
+    });
+    expect(data<{ beziehung: { herkunft: string } }>(r).beziehung.herkunft).toBe('berechnet');
+    // The same from the card's agent without the flag does not confirm it.
+    const again = await post('/beziehung', as(AGENT), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
+    expect(data<{ neu: boolean; bestaetigt?: boolean }>(again)).toEqual(expect.objectContaining({ neu: false }));
+    expect(gilt(punkte.beziehungen('neon')[0])).toBe(false);
+    // Even the coordinator's computed relation is a proposal.
+    const k = await post('/beziehung', as(KOORD), {
+      von: 'punkt:lv-06',
+      art: 'liegt_in',
+      nach: 'bereich:level',
+      berechnet: true,
+    });
+    expect(gilt(data<{ beziehung: never }>(k).beziehung)).toBe(false);
+    // The lead of level confirms by writing it.
+    await post('/beziehung', as(LEIT), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
+    expect(gilt(punkte.beziehungen('neon')[0])).toBe(true);
+  });
 });

@@ -172,7 +172,14 @@ export function registerBoardPunkteRoutes(
     try {
       const r = deps.punkte.addBeziehung(
         p.key,
-        { von: von.ref, nach: nach.ref, art, herkunft: herkunftFuer(rolle, von.ref), quelle, warum },
+        {
+          von: von.ref,
+          nach: nach.ref,
+          art,
+          herkunft: herkunftFuer(rolle, von.ref, b.berechnet === true),
+          quelle,
+          warum,
+        },
         'joe' in w ? null : w.autor
       );
       if (r.neu || r.bestaetigt) ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, beziehung: r.beziehung.id });
