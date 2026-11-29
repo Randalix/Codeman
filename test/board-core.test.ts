@@ -226,6 +226,23 @@ describe('tw-source', () => {
       ],
     });
     expect(viaAnno?.owner).toBe('neu-w2');
+    // A takeover (`start --owner <session id>`) adds an annotation; the old `owner` field stays.
+    // The newest annotation wins over the field, ordered by its entry time, not by array position.
+    const takenOver = parseTwTask({
+      uuid: T1,
+      description: 'x',
+      owner: 'ui-w2',
+      annotations: [
+        { entry: '20261129T150500Z', description: 'owner a3e1dfe6' },
+        { entry: '20261129T090000Z', description: 'owner ui-w2' },
+        { entry: '20261129T150000Z', description: 'Befund: rot' },
+      ],
+    });
+    expect(takenOver?.owner).toBe('a3e1dfe6');
+    // Without any owner annotation the field still counts.
+    expect(
+      parseTwTask({ uuid: T1, description: 'x', owner: 'welt-w2', annotations: [{ description: 'nur Text' }] })?.owner
+    ).toBe('welt-w2');
     expect(parseTwTask({ uuid: 'nope', description: 'x' })).toBeNull();
   });
 

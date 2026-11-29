@@ -132,16 +132,19 @@ export function parseTwTask(raw: unknown): TwTask | null {
   if (typeof t.project === 'string') task.project = t.project;
   if (typeof t.entry === 'string') task.entry = t.entry;
   if (typeof t.modified === 'string') task.modified = t.modified;
-  if (typeof t.owner === 'string' && t.owner.trim()) {
-    task.owner = t.owner.trim();
-  } else if (Array.isArray(t.annotations)) {
-    // Newest owner annotation wins (an agent that took the task over).
-    for (const a of t.annotations) {
-      const d = a && typeof a === 'object' ? (a as { description?: unknown }).description : undefined;
-      const m = typeof d === 'string' ? OWNER_ANNOTATION_RE.exec(d.trim()) : null;
-      if (m) task.owner = m[1];
-    }
+  // The newest owner annotation wins (an agent that took the task over, e.g. `start --owner`), also
+  // over the `owner` field: the field keeps the first owner while takeovers only add annotations.
+  // Newest by its `entry` time; equal or missing times keep the export order (later = newer).
+  let best: { owner: string; entry: string } | null = null;
+  for (const a of Array.isArray(t.annotations) ? t.annotations : []) {
+    const o = a && typeof a === 'object' ? (a as { description?: unknown; entry?: unknown }) : null;
+    const m = typeof o?.description === 'string' ? OWNER_ANNOTATION_RE.exec(o.description.trim()) : null;
+    if (!m) continue;
+    const entry = typeof o?.entry === 'string' ? o.entry : '';
+    if (!best || entry >= best.entry) best = { owner: m[1], entry };
   }
+  if (best) task.owner = best.owner;
+  else if (typeof t.owner === 'string' && t.owner.trim()) task.owner = t.owner.trim();
   return task;
 }
 
