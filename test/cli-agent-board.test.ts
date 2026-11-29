@@ -1143,6 +1143,18 @@ describe('agent board cards (Stufe 1, ntask shape)', () => {
     expect(w.calls[0].body).toEqual({ wert: 'wartet', grund: WARTEN_STANDARDGRUND });
   });
 
+  it('tag -x is a change, not an option (commander)', async () => {
+    const program = new Command().exitOverride();
+    const seen: string[][] = [];
+    registerBoardCommands(program.command('agent'), async (_json, fn) => {
+      const x = seq({ json: { success: true, data: { task: T1 } } }, { json: { success: true, data: SHOWN } });
+      await fn(x.d);
+      seen.push((x.calls[0].body as { add?: string[]; del?: string[] }).del ?? []);
+    });
+    await program.parseAsync(['node', 'c', 'agent', 'board', 'tag', '3f2a', '+impl', '-prio_h', '--json']);
+    expect(seen).toEqual([['prio_h']]);
+  });
+
   it('neu passes --plan/--next', async () => {
     const x = seq({ json: { success: true, data: { task: T1, neu: true } } }, { json: { success: true, data: SHOWN } });
     expect(await agentBoardNeu(x.d, { titel: 'X', abt: 'welt', plan: ' Plans/A ', next: 'erst  B' })).toBe(0);

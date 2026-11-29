@@ -1709,6 +1709,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
 
   board
     .command('tag <task> <changes...>')
+    // `-impl` is a tag off, not an option.
+    .allowUnknownOption()
     .description('Tags on (+name) and off (-name), as ntask tag; agent/joe/geparkt stay, joe_ok only by a board click')
     .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
     .action((task: string, changes: string[], opts: { json?: boolean }) =>
