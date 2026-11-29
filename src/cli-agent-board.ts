@@ -87,9 +87,10 @@ function codeFor(status: number): number {
   return BOARD_EXIT.error;
 }
 
-function stationMarks(dots: string[]): string {
+/** One mark per station: its letter when done, `?` waiting for Joe, `!` rework, `·` empty. */
+export function stationMarks(dots: string[]): string {
   const letters = ['P', 'U', 'B', 'F', 'E', 'A'];
-  return dots.map((d, i) => (d ? letters[i] : '·')).join('');
+  return dots.map((d, i) => (d === 'wait' ? '?' : d === 'bad' ? '!' : d ? letters[i] : '·')).join('');
 }
 
 function ageOf(iso: string | null, now: number): string {
@@ -505,7 +506,9 @@ export function registerBoardCommands(agent: Command, run: Run): void {
 
   board
     .command('ls', { isDefault: true })
-    .description('Tasks and plans, one line each: id, stations (P U B F E A), state, age, owner, title')
+    .description(
+      'Tasks and plans, one line each: id, stations (P U B F E A; ? waits for Joe, ! rework), state, age, owner, title'
+    )
     .option('--abt <abt>', 'Only this department (welt, fahrzeuge, …)')
     .option('--projekt <key>', 'Only this project (neon, landingpage, …)')
     .option('--haengt', 'Only tasks without a new entry for 48 h')
@@ -593,7 +596,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     befund: 'Finding (measurement, log)',
     fix: 'Fix (give --commit)',
     beleg: 'Evidence after the fix (needs --datei)',
-    notiz: 'Note (not a station)',
+    notiz: 'Note (not a station; start a planning note with "Plan:")',
   };
   for (const verb of WRITE_VERBS) {
     board

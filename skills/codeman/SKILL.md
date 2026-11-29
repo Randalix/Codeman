@@ -95,7 +95,9 @@ them (HTTP: `GET/POST /api/v1/sessions/:id/ralph-todos`, `POST|DELETE …/ralph-
 The **Plan Board** (tasks and plans; CLI `codeman agent board`, Taskwarrior tag `problem`, web UI opt-in) takes an agent's stations:
 `codeman agent board ls [--projekt P] [--abt X] [--haengt]` / `show <task>` /
 `ursache|befund|fix|beleg|notiz <task> "<text>" [--datei <pfad>]… [--commit sha[@repo]]…`.
-The first line of the text is the title (a real line break, or `$'title\ntext'`). Each answers in one line. `beleg` needs `--datei` (checked where you run it). A `fix` without
+The first line of the text is the title (a real line break, or `$'title\ntext'`). Each answers in one line.
+`ls` marks a done station with its letter, `?` = waits for Joe, `!` = rework, `·` = empty.
+Station P (plan) is Joe's, set in the board; your own planning note is `notiz` starting with `Plan:`. `beleg` needs `--datei` (checked where you run it). A `fix` without
 `--commit` shows yellow on the board. Approval (`abnahme`) and rework (`nachbessern`) are
 Joe's clicks in the browser and never a CLI verb. A rework reason arrives in your mailbox
 as `[Board-Klick] …`. A board approval is no release for merge, deploy or delete.

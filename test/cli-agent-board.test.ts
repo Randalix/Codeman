@@ -12,6 +12,7 @@ import {
   wrapperArgv,
   registerBoardCommands,
   BOARD_EXIT,
+  stationMarks,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -127,7 +128,14 @@ describe('agent board ls/show', () => {
     });
     expect(await agentBoardLs(x.d, { abt: 'welt' })).toBe(0);
     expect(x.out).toHaveLength(1);
-    expect(x.out[0]).toMatch(/^3f2a91c0 {2}·UBFEA {2}wartet-auf-joe\s+1h {2}welt-w2\s+Kegel-Ringe$/);
+    expect(x.out[0]).toMatch(/^3f2a91c0 {2}·UBFE\? {2}wartet-auf-joe\s+1h {2}welt-w2\s+Kegel-Ringe$/);
+  });
+
+  it('ls marks waiting for Joe as ? and rework as !, never as the done letter', () => {
+    expect(stationMarks(['', 'on', 'on', 'on', 'on', 'wait'])).toBe('·UBFE?');
+    expect(stationMarks(['', 'on', 'on', 'on', 'on', 'bad'])).toBe('·UBFE!');
+    expect(stationMarks(['on', 'on', '', '', '', ''])).toBe('PU····');
+    expect(stationMarks(['', 'on', 'on', 'on', 'on', 'on'])).toBe('·UBFEA');
   });
 
   it('show is a handful of lines, never the whole protocol', async () => {
