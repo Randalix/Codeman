@@ -101,6 +101,10 @@ export interface BoardProjectView {
   koordinatorId: string | null;
   /** board.json names a coordinator (it may have no live session right now). */
   koordinatorEingetragen: boolean;
+  /** Role names (coordinator, gf, leads) more than one session carries: nobody holds those roles now (Review W5). */
+  rollenMehrdeutig: string[];
+  /** The coordinator's own name is one of them. */
+  koordinatorMehrdeutig: boolean;
   twProjekt: string | null;
   ordner: string[];
   abteilungen: string[];
@@ -167,6 +171,21 @@ export function matchOwner(owner: string, sessions: readonly BoardSessionView[])
   return null;
 }
 
+/**
+ * Match a role holder (coordinator, lead) by name: like matchOwner, but a name two sessions carry
+ * gives nobody the role (Review W5, interim: a second session could otherwise take it by renaming
+ * itself). Known gap: a unique name still counts, also when the real holder is gone.
+ */
+export function matchRolle(owner: string, sessions: readonly BoardSessionView[]): BoardSessionView | null {
+  return rolleMehrdeutig(owner, sessions) ? null : matchOwner(owner, sessions);
+}
+
+/** Whether more than one session carries this name (case-insensitive). */
+export function rolleMehrdeutig(owner: string, sessions: readonly BoardSessionView[]): boolean {
+  const key = owner.trim().toLowerCase();
+  return !!key && sessions.filter((s) => s.name.toLowerCase() === key).length > 1;
+}
+
 export class BoardService {
   constructor(
     private readonly store: BoardStore,
@@ -184,7 +203,7 @@ export class BoardService {
   koordinatorOf(projekt: string | null | undefined): BoardSessionView | null {
     // Only a configured project has one: no fallback to the standard project.
     const p = this.projects().list.find((x) => x.key === projekt);
-    return p?.koordinator ? matchOwner(p.koordinator, this.sessions()) : null;
+    return p?.koordinator ? matchRolle(p.koordinator, this.sessions()) : null;
   }
 
   /** Whether a session is the lead (`leitung`) of an area of a project. */
@@ -193,7 +212,7 @@ export class BoardService {
     const b = this.projects()
       .list.find((x) => x.key === projekt)
       ?.bereiche.find((x) => x.key === bereich);
-    return !!b?.leitung && matchOwner(b.leitung, this.sessions())?.id === sessionId;
+    return !!b?.leitung && matchRolle(b.leitung, this.sessions())?.id === sessionId;
   }
 
   /** A card's project and milestone (the newest `board meilenstein`), or null for an unknown card. */
@@ -207,13 +226,17 @@ export class BoardService {
   gfOf(projekt: string | null | undefined): BoardSessionView | null {
     const p = this.projects().list.find((x) => x.key === projekt);
     if (!p) return null;
-    return (p.gf ? matchOwner(p.gf, this.sessions()) : null) ?? this.koordinatorOf(p.key);
+    return (p.gf ? matchRolle(p.gf, this.sessions()) : null) ?? this.koordinatorOf(p.key);
   }
 
   projectViews(): BoardProjectView[] {
     return this.projects().list.map((p) => {
       const k = this.koordinatorOf(p.key);
+      const sessions = this.sessions();
+      const namen = [p.koordinator, p.gf, ...p.bereiche.map((b) => b.leitung)].filter((n): n is string => !!n);
       return {
+        rollenMehrdeutig: [...new Set(namen.filter((n) => rolleMehrdeutig(n, sessions)))],
+        koordinatorMehrdeutig: !!p.koordinator && rolleMehrdeutig(p.koordinator, sessions),
         key: p.key,
         name: p.name,
         koordinator: k?.name ?? null,

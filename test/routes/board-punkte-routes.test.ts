@@ -178,9 +178,12 @@ describe('points and relations (routes)', () => {
     const vor = data<{ beziehung: { id: string; herkunft: string; bestaetigt: unknown } }>(r2).beziehung;
     expect(vor.herkunft).toBe('vorschlag');
     expect(gilt(vor as never)).toBe(false);
-    // The lead of level (von lies in level) writes the same: confirmed, no second relation line.
+    // W2: the lead of level does not confirm it, auto-1 lies in autos; the coordinator does.
     const r3 = await post('/beziehung', as(LEIT), { von: 'punkt:lv-06', art: 'haengt_ab_von', nach: 'punkt:auto-1' });
-    expect(data<{ neu: boolean; bestaetigt: boolean }>(r3)).toMatchObject({ neu: false, bestaetigt: true });
+    expect(data<{ neu: boolean; bestaetigt?: boolean }>(r3).bestaetigt).toBeFalsy();
+    expect(gilt(punkte.beziehungen('neon')[1])).toBe(false);
+    const r4 = await post('/beziehung', as(KOORD), { von: 'punkt:lv-06', art: 'haengt_ab_von', nach: 'punkt:auto-1' });
+    expect(data<{ neu: boolean; bestaetigt: boolean }>(r4)).toMatchObject({ neu: false, bestaetigt: true });
     expect(punkte.beziehungen('neon')).toHaveLength(2);
     expect(gilt(punkte.beziehungen('neon')[1])).toBe(true);
 
@@ -280,9 +283,47 @@ describe('points and relations (routes)', () => {
       berechnet: true,
     });
     expect(gilt(data<{ beziehung: never }>(k).beziehung)).toBe(false);
-    // The lead of level confirms by writing it.
+    // W2: a card's area is not known (its milestone is set by its own writers): the lead of level
+    // does not confirm a relation from a card, the coordinator does.
     await post('/beziehung', as(LEIT), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
+    expect(gilt(punkte.beziehungen('neon')[0])).toBe(false);
+    await post('/beziehung', as(KOORD), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
     expect(gilt(punkte.beziehungen('neon')[0])).toBe(true);
+  });
+
+  it('W1: from a card of another department, or an unknown one, an agent only proposes', async () => {
+    const card = await app.inject({
+      method: 'POST',
+      url: '/api/board/karte',
+      headers: as(KOORD),
+      payload: { titel: 'Fremde Karte', abt: 'welt' },
+    });
+    const task = data<{ task: string }>(card).task;
+    const fremd = await post('/beziehung', as(AGENT), {
+      von: `karte:${task}`,
+      art: 'kommt_vorbei_an',
+      nach: 'punkt:lv-06',
+    });
+    expect(data<{ beziehung: { herkunft: string } }>(fremd).beziehung.herkunft).toBe('vorschlag');
+    const unbekannt = await post('/beziehung', as(AGENT), {
+      von: 'karte:dddddddd-4444-4444-8444-444444444444',
+      art: 'kommt_vorbei_an',
+      nach: 'punkt:lv-06',
+    });
+    expect(data<{ beziehung: { herkunft: string } }>(unbekannt).beziehung.herkunft).toBe('vorschlag');
+  });
+
+  it('W3: a lead cannot take over a point of another area by naming its own', async () => {
+    expect((await post('/punkt', as(KOORD), { key: 'auto-2', name: 'Auto 2', bereich: 'autos' })).statusCode).toBe(200);
+    const r = await post('/punkt', as(LEIT), { key: 'auto-2', name: 'Jetzt meins', bereich: 'level' });
+    expect(r.statusCode).toBe(403);
+    const alle = data<{ punkte: { key: string; bereich: string | null }[] }>(
+      await app.inject({ method: 'GET', url: '/api/board/projekt/neon/punkte' })
+    ).punkte;
+    expect(alle.find((p) => p.key === 'auto-2')?.bereich).toBe('autos');
+    // In its own area it may.
+    expect((await post('/punkt', as(LEIT), { key: 'lv-07', name: 'Level 7', bereich: 'level' })).statusCode).toBe(200);
+    expect((await post('/punkt', as(LEIT), { key: 'lv-07a', name: 'Teil', eltern: 'auto-1' })).statusCode).toBe(403);
   });
 
   it('W6: points set as Joe are rate limited too (30 per 10 minutes), not unlimited', async () => {

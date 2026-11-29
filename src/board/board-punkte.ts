@@ -16,11 +16,14 @@
  *     relation: that is `eltern`, the tree.
  *
  * Who writes (Joe's word 29.11.): Joe (the board UI), the project's coordinator and an area's lead
- * (`leitung` in board.json) write directly. Any other session's relation is a proposal
- * (herkunft vorschlag) until a lead confirms it — except one from a card (`von karte:…`): a card's
- * own references are its agents' business (herkunft agent). A computed relation (`berechnet`,
- * script or export) is always a proposal, from any card and any writer. Points are set by Joe, the
- * coordinator and the lead of the point's area only.
+ * (`leitung` in board.json) write directly. A lead only where every end lies in an area it leads;
+ * a card's area counts as unknown, since its milestone is set by the card's own writers (Review
+ * W2). Any other session's relation is a proposal (herkunft vorschlag) until a lead confirms it —
+ * except one from a card of its own (`von karte:…`, the session owns the card or is of its
+ * department, Review W1): a card's own references are its agents' business (herkunft agent). A
+ * computed relation (`berechnet`, script or export) is always a proposal, from any card and any
+ * writer. Points are set by Joe, the coordinator and the lead of the point's area only — the area
+ * it has, the one it gets and its parent's (Review W3).
  */
 
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -422,11 +425,11 @@ export type Rolle = 'joe' | 'koordinator' | 'leitung' | 'agent';
  * export) is always `berechnet`, whoever sends it and from whatever card: it counts only once a
  * lead confirms it (Joe's word: "als Vorschlag").
  */
-export function herkunftFuer(rolle: Rolle, von: string, berechnet = false): BeziehungHerkunft {
+export function herkunftFuer(rolle: Rolle, vonEigenerKarte: boolean, berechnet = false): BeziehungHerkunft {
   if (berechnet) return 'berechnet';
   if (rolle === 'joe') return 'joe';
   if (rolle === 'koordinator' || rolle === 'leitung') return 'board';
-  return von.startsWith('karte:') ? 'agent' : 'vorschlag';
+  return vonEigenerKarte ? 'agent' : 'vorschlag';
 }
 
 /** The area of a point (its own, else up its parents). */

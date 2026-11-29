@@ -16,7 +16,7 @@ import {
 } from '../src/board/board-store.js';
 import { deriveFlow, STUCK_MS } from '../src/board/board-flow.js';
 import { parseTwTask, parseWrapperAnswer, TwSource, type ExecFn } from '../src/board/tw-source.js';
-import { BoardService, matchOwner, type BoardSessionView } from '../src/board/board-service.js';
+import { BoardService, matchOwner, matchRolle, type BoardSessionView } from '../src/board/board-service.js';
 
 const T1 = '3f2a91c0-1111-4111-8111-000000000001';
 const T2 = '8c41d2e7-2222-4222-8222-000000000002';
@@ -415,6 +415,13 @@ describe('BoardService', () => {
     expect(matchOwner('WELT-w2', sessions)?.id).toBe(sessions[0].id);
     expect(matchOwner('aaaaaaaa', sessions)?.id).toBe(sessions[0].id);
     expect(matchOwner('aaaa', sessions)).toBeNull();
+  });
+
+  it('W5: a role name two sessions carry gives nobody the role (owner routing still picks one)', () => {
+    const zwei = [...sessions, { ...sessions[0], id: 'ffffffff-9999-4999-8999-999999999999' }];
+    expect(matchOwner('welt-w2', zwei)).not.toBeNull();
+    expect(matchRolle('welt-w2', zwei)).toBeNull();
+    expect(matchRolle('welt-w2', sessions)?.id).toBe(sessions[0].id);
   });
 
   it('resolves prefixes, refuses ambiguity, allows a new full uuid only on request', async () => {

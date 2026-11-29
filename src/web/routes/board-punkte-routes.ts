@@ -17,6 +17,8 @@ import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
 import { KEY_RE, type BoardProject } from '../../board/board-projects.js';
 import { UUID_RE } from '../../board/board-store.js';
+import { deriveKarte } from '../../board/board-karte.js';
+import { abteilungOf } from '../../board/board-projects.js';
 import type { EntscheidStore } from '../../board/board-entscheide.js';
 import {
   bereichVonPunkt,
@@ -61,24 +63,44 @@ export function registerBoardPunkteRoutes(
     return clickOrigin(req) === 'browser-ui' ? { joe: true } : null;
   };
 
-  /** The role of a writer for things in these areas (coordinator anywhere, lead in its own area). */
-  const rolleIn = (p: BoardProject, w: NonNullable<ReturnType<typeof wer>>, bereiche: (string | null)[]): Rolle => {
+  /**
+   * The role of a writer for things with these ends (coordinator anywhere). A lead only when every
+   * end lies in an area it leads (Review W2/W3): an end of unknown area (`undefined`, a card) or of
+   * no area (`null`) leaves it a plain agent.
+   */
+  const rolleIn = (
+    p: BoardProject,
+    w: NonNullable<ReturnType<typeof wer>>,
+    bereiche: (string | null | undefined)[]
+  ): Rolle => {
     if ('joe' in w) return 'joe';
     if (deps.service.koordinatorOf(p.key)?.id === w.session) return 'koordinator';
-    if (bereiche.some((b) => deps.service.istLeitung(p.key, b, w.session))) return 'leitung';
+    if (bereiche.length && bereiche.every((b) => !!b && deps.service.istLeitung(p.key, b, w.session))) return 'leitung';
     return 'agent';
   };
 
-  /** The area a reference lies in (a card: its milestone's), or null. */
-  const bereichVon = async (p: BoardProject, ref: string, punkte: Punkt[]): Promise<string | null> => {
+  /**
+   * The area a reference lies in; null: none (an entscheid, a wiki page). A card is `undefined`: its
+   * milestone is set by its own writers, so it says nothing about who may speak for it (Review W2).
+   */
+  const bereichVon = (ref: string, punkte: Punkt[]): string | null | undefined => {
     const [art, key] = [ref.slice(0, ref.indexOf(':')), ref.slice(ref.indexOf(':') + 1)];
     if (art === 'bereich') return key;
     if (art === 'punkt') return bereichVonPunkt(key, punkte);
-    if (art === 'karte') {
-      const o = await deps.service.karteOrt(key);
-      return o?.projekt === p.key && o.meilenstein ? bereichVonPunkt(o.meilenstein, punkte) : null;
-    }
+    if (art === 'karte') return undefined;
     return null;
+  };
+
+  /** Whether a session writes from a card of its own: the card is in this project and the session owns it or is of its department (Review W1). */
+  const eigeneKarte = (p: BoardProject, w: NonNullable<ReturnType<typeof wer>>, ref: string): boolean => {
+    if ('joe' in w || !ref.startsWith('karte:')) return false;
+    const task = ref.slice('karte:'.length);
+    if (!UUID_RE.test(task) || deps.store.projektOf(task) !== p.key) return false;
+    const z = deriveKarte(deps.store.read(task));
+    if (!z) return false;
+    if (z.zustaendig?.session === w.session) return true;
+    const abt = abteilungOf(p, { id: w.session, name: ctx.sessions.get(w.session)?.name ?? '' });
+    return !!z.kopf.abt && abt === z.kopf.abt;
   };
 
   /** Whether a reference names something of this project (wiki: only by form). */
@@ -113,7 +135,10 @@ export function registerBoardPunkteRoutes(
       punkte,
     });
     if ('error' in n) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, n.error);
-    const rolle = rolleIn(p, w, [n.bereich]);
+    // Review W3: the area of the point as it stands (and of its parent) counts too, not only the new one.
+    const alt = punkte.some((x) => x.key === n.key) ? bereichVonPunkt(n.key, punkte) : n.bereich;
+    const vonEltern = n.eltern ? bereichVonPunkt(n.eltern, punkte) : n.bereich;
+    const rolle = rolleIn(p, w, [n.bereich ?? vonEltern, alt, vonEltern]);
     if (rolle === 'agent')
       return fail(
         reply,
@@ -167,8 +192,7 @@ export function registerBoardPunkteRoutes(
     if (warum && warum.length > 300)
       return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'warum: höchstens 300 Zeichen');
     const quelle = typeof b.quelle === 'string' && b.quelle.trim() ? b.quelle.trim().slice(0, 300) : null;
-    const bereiche = [await bereichVon(p, von.ref, punkte), await bereichVon(p, nach.ref, punkte)];
-    const rolle = rolleIn(p, w, bereiche);
+    const rolle = rolleIn(p, w, [bereichVon(von.ref, punkte), bereichVon(nach.ref, punkte)]);
     if (!sessionLimit(w)) return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
     try {
       const r = deps.punkte.addBeziehung(
@@ -177,7 +201,7 @@ export function registerBoardPunkteRoutes(
           von: von.ref,
           nach: nach.ref,
           art,
-          herkunft: herkunftFuer(rolle, von.ref, b.berechnet === true),
+          herkunft: herkunftFuer(rolle, eigeneKarte(p, w, von.ref), b.berechnet === true),
           quelle,
           warum,
         },
@@ -200,7 +224,7 @@ export function registerBoardPunkteRoutes(
     const b = deps.punkte.beziehungen(p.key).find((x) => x.id === id);
     if (!b) return { out: fail(reply, 404, ApiErrorCode.NOT_FOUND, `Beziehung ${id} gibt es nicht (mehr)`) };
     const punkte = punkteOf(p);
-    const rolle = rolleIn(p, w, [await bereichVon(p, b.von, punkte), await bereichVon(p, b.nach, punkte)]);
+    const rolle = rolleIn(p, w, [bereichVon(b.von, punkte), bereichVon(b.nach, punkte)]);
     return { w, p, b, rolle };
   };
 

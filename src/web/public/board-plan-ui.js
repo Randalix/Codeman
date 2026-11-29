@@ -421,7 +421,9 @@ Object.assign(CodemanApp.prototype, {
             c.projektUnklar
               ? 'Projekt unklar, kein Koordinator'
               : proj?.koordinatorEingetragen
-                ? 'Koordinator ohne Session'
+                ? proj.koordinatorMehrdeutig
+                  ? 'Koordinator-Name mehrdeutig: mehrere Sessions heißen so, keine hat die Rolle'
+                  : 'Koordinator ohne Session'
                 : `kein Koordinator in ${proj?.name ?? 'diesem Projekt'}`
           } – Agent wählen –`
     );
