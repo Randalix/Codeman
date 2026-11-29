@@ -83,6 +83,7 @@ import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
 import { registerBoardPunkteRoutes } from './board-punkte-routes.js';
 import type { PunktStore } from '../../board/board-punkte.js';
 import type { EntscheidStore } from '../../board/board-entscheide.js';
+import type { BoardIndex } from '../../board/board-index.js';
 import type { MsInfoStore } from '../../board/board-ms-info.js';
 
 export const BOARD_UPDATED_EVENT = 'board:updated';
@@ -105,6 +106,8 @@ export interface BoardRouteDeps {
   entscheide?: EntscheidStore;
   /** Points and relations per project; their routes exist only when given. */
   punkte?: PunktStore;
+  /** bezug → decisions, clicks, answers and relations per project (Block 7). */
+  index?: BoardIndex;
 }
 
 export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {

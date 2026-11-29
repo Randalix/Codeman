@@ -18,6 +18,9 @@ import { BoardStore } from '../../src/board/board-store.js';
 import { BoardService } from '../../src/board/board-service.js';
 import { loadProjects } from '../../src/board/board-projects.js';
 import { MsInfoStore } from '../../src/board/board-ms-info.js';
+import { EntscheidStore } from '../../src/board/board-entscheide.js';
+import { PunktStore } from '../../src/board/board-punkte.js';
+import { BoardIndex } from '../../src/board/board-index.js';
 import { TwSource, type BoardConfig } from '../../src/board/tw-source.js';
 import { sessionView } from '../../src/board/board-wiring.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
@@ -71,6 +74,7 @@ describe('milestone profiles (routes)', () => {
   let store: BoardStore;
   let msInfo: MsInfoStore;
   let service: BoardService;
+  let entscheide: EntscheidStore;
 
   beforeEach(async () => {
     agentInbox.resetForTests();
@@ -102,7 +106,10 @@ describe('milestone profiles (routes)', () => {
     );
     msInfo = new MsInfoStore(dir);
     service.msInfo = msInfo;
-    registerBoardRoutes(app, ctx as never, { store, service, msInfo });
+    entscheide = new EntscheidStore(dir);
+    const punkte = new PunktStore(dir);
+    const index = new BoardIndex({ store, entscheide, punkte }, dir);
+    registerBoardRoutes(app, ctx as never, { store, service, msInfo, entscheide, punkte, index });
     app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
       const p = payload as { success?: unknown; errorCode?: unknown } | null;
       if (p && p.success === false && reply.statusCode === 200 && typeof p.errorCode === 'string') {
@@ -157,6 +164,35 @@ describe('milestone profiles (routes)', () => {
       'stand',
     ]);
     expect(s.felder.every((f: { aktuell: unknown }) => f.aktuell === null)).toBe(true);
+  });
+
+  it('F8: the profile has a section "entscheide" over bezug ms:<key>; the index route answers per ref', async () => {
+    expect((await get()).entscheide).toEqual([]);
+    entscheide.append('neon', {
+      datum: '2026-11-20',
+      wortlaut: 'Hafen bleibt nachts',
+      art: 'vorgabe',
+      quelle: 'wiki:Next Steps.md:12',
+      bezug: ['ms:lv-06'],
+      belegt: true,
+      herkunft: 'extraktor',
+      erfasstVon: null,
+    });
+    const s = await get();
+    expect(s.entscheide).toHaveLength(1);
+    expect(s.entscheide[0]).toMatchObject({
+      art: 'entscheid',
+      text: 'Hafen bleibt nachts',
+      automatisch: true,
+      quelle: 'wiki:Next Steps.md:12',
+    });
+    const r = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/index?ref=ms:lv-06' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().data).toMatchObject({ ref: 'ms:lv-06', gesamt: 1 });
+    expect((await app.inject({ method: 'GET', url: '/api/board/projekt/neon/index?ref=../x' })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: '/api/board/projekt/gibtsnicht/index?ref=ms:a' })).statusCode).toBe(
+      404
+    );
   });
 
   it('only a session writes; unknown milestone or project is 404', async () => {

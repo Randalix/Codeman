@@ -85,7 +85,9 @@ export function registerBoardMsRoutes(
       reply.code(404);
       return createErrorResponse(ApiErrorCode.NOT_FOUND, `no milestone ${key} in project ${projekt}`);
     }
-    return { success: true, data: s };
+    // Section "Entscheidungen": everything the index files under the milestone except bare relations.
+    const entscheide = deps.index?.zu(projekt, `punkt:${key}`).filter((e) => e.art !== 'beziehung');
+    return { success: true, data: entscheide ? { ...s, entscheide } : s };
   });
 
   app.post(`${base}/info`, async (req, reply) => {

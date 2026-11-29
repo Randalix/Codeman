@@ -190,6 +190,29 @@ Object.assign(CodemanApp.prototype, {
       body.append(k);
     }
 
+    // Decisions filed under this milestone (index, Block 7): Joe's clicks and answers apart from
+    // what was recorded automatically (import, extractor), which never reads as his click.
+    if (d.entscheide?.length) {
+      const sec = boardEl('div', 'pb-sb-ents');
+      sec.append(boardEl('h3', null, `Entscheidungen (${d.entscheide.length})`));
+      for (const e of d.entscheide.slice(0, 30)) {
+        const her = boardIndexHerkunft(e);
+        const row = boardEl('div', `pb-sb-ent ${her.cls}`);
+        row.append(boardEl('p', null, e.text));
+        const meta = boardEl('small', 'pb-sb-her', `${her.label} · ${boardTime(e.ts, true)}`);
+        if (her.warn) meta.append(boardEl('span', 'pb-sb-mark', her.warn));
+        row.append(meta);
+        if (e.task) {
+          const go = boardEl('button', 'pb-link', 'zur Karte');
+          go.type = 'button';
+          go.onclick = () => this._boardSteckbriefToCard(e.task, d.bereich);
+          row.append(go);
+        }
+        sec.append(row);
+      }
+      body.append(sec);
+    }
+
     // Cards that belong here.
     const kc = boardEl('div', 'pb-sb-karten');
     kc.append(boardEl('h3', null, `Karten (${d.karten.length})`));
@@ -260,3 +283,30 @@ Object.assign(CodemanApp.prototype, {
     this._boardZielGo(3, bereich ?? null, task);
   },
 });
+
+/**
+ * How an index entry came about, in Joe's words: his click on the board, his answer at a card,
+ * a decision a session recorded, or one recorded automatically (always named as such, with its
+ * source, e.g. "automatisch erfasst, Quelle tw:<uuid>"). `warn` marks what needs a second look.
+ */
+function boardIndexHerkunft(e) {
+  if (e.art === 'klick') {
+    const was = e.unterart === 'nachbessern' ? 'Nachbessern' : 'Abnahme';
+    const schwach = /api|lokal/.test(e.quelle || '');
+    return {
+      cls: 'joe',
+      label: `${was}, Board-Klick von Joe${e.quelle ? ` (${e.quelle})` : ''}`,
+      warn: schwach ? 'nicht über die Oberfläche' : null,
+    };
+  }
+  if (e.art === 'board-entscheidung') return { cls: 'joe', label: 'Joes Antwort an der Karte', warn: null };
+  if (e.art === 'beziehung')
+    return {
+      cls: e.automatisch ? 'auto' : 'sess',
+      label: `Beziehung (${e.herkunft})`,
+      warn: e.belegt ? null : 'Vorschlag',
+    };
+  const unbelegt = e.belegt === false ? 'Vorschlag, unbelegt' : null;
+  if (e.automatisch) return { cls: 'auto', label: `automatisch erfasst, Quelle ${e.quelle}`, warn: unbelegt };
+  return { cls: 'sess', label: `von einer Session erfasst, Quelle ${e.quelle}`, warn: unbelegt };
+}

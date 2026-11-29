@@ -2182,6 +2182,24 @@
   margin: 0;
   font-size: 13px;
 }
+.pb-sb-ents {
+  display: grid;
+  gap: 6px;
+}
+.pb-sb-ent {
+  padding: 6px 10px;
+  border-left: 3px solid var(--pb-ink-2);
+}
+.pb-sb-ent p {
+  margin: 0 0 2px;
+}
+.pb-sb-ent.joe {
+  border-left-color: var(--pb-ok, #2e7d32);
+}
+.pb-sb-ent.auto {
+  border-left-style: dashed;
+  font-style: italic;
+}
 .pb-sb-karten {
   display: grid;
   gap: 6px;

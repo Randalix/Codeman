@@ -88,4 +88,23 @@ export function registerBoardEntscheidRoutes(
     const offset = Math.max(Math.trunc(Number(q.offset)) || 0, 0);
     return { success: true, data: { gesamt: list.length, entscheide: list.slice(offset, offset + limit) } };
   });
+
+  // The index (Block 7): everything filed under one reference, newest first. Each entry says
+  // whether a person clicked it or it was recorded automatically (automatisch, quelle).
+  app.get(`${base}/index`, async (req, reply) => {
+    const { projekt } = req.params as { projekt: string };
+    if (!deps.index || !known(projekt)) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `no project ${projekt}`);
+    }
+    const ref = String((req.query as { ref?: unknown } | null)?.ref ?? '').trim();
+    if (!INDEX_REF_RE.test(ref) || ref.includes('..')) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'ref: wie ms:lv-06, karte:<uuid> oder bereich:level');
+    }
+    const eintraege = deps.index.zu(projekt, ref);
+    return { success: true, data: { ref, gesamt: eintraege.length, eintraege } };
+  });
 }
+
+const INDEX_REF_RE = /^(ms|stelle|punkt|karte|entscheid|bereich|projekt|wiki):[A-Za-z0-9._/:-]{1,200}$/;
