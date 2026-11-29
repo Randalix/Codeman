@@ -23,14 +23,15 @@ export function createBoard(sessions: () => Iterable<Session>): {
   store: BoardStore;
   service: BoardService;
   koordinator: () => BoardSessionView | null;
+  gf: () => BoardSessionView | null;
 } {
   const store = new BoardStore();
   const views = () => [...sessions()].map(sessionView);
   const service = new BoardService(store, new TwSource(), views);
   // Read per use (a rework click is rare): a changed board.json applies without a restart.
-  const koordinator = () => {
-    const name = loadBoardConfig()?.koordinator;
+  const byName = (key: 'koordinator' | 'gf') => () => {
+    const name = loadBoardConfig()?.[key];
     return typeof name === 'string' && name.trim() ? matchOwner(name.trim(), views()) : null;
   };
-  return { store, service, koordinator };
+  return { store, service, koordinator: byName('koordinator'), gf: byName('gf') };
 }

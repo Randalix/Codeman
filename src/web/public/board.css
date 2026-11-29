@@ -678,3 +678,204 @@
   border-color: var(--pb-bad);
   background: var(--pb-bad-soft);
 }
+
+/* ── Plan phase and V1 extras (board-plan-ui.js) ─────────────────────────── */
+.pb-chip.primary {
+  border-color: var(--pb-accent);
+  color: var(--pb-accent);
+}
+.pb-chip kbd {
+  margin-left: 6px;
+  font: 500 10.5px/1 var(--pb-f-mono);
+  color: var(--pb-ink-2);
+  border: 1px solid var(--pb-rule);
+  border-radius: 3px;
+  padding: 2px 4px;
+}
+.pb-pill.plan {
+  background: var(--pb-grid);
+  color: var(--pb-sleep);
+  border: 1px dashed var(--pb-sleep);
+}
+.pb-note.warn {
+  color: var(--pb-warn);
+}
+.pb-modal-back {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: max(6vh, 16px) 12px 12px;
+  background: rgb(0 0 0 / 0.45);
+}
+.pb-modal {
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 12vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--pb-sheet);
+  color: var(--pb-ink);
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.35);
+}
+.pb-modal.wide {
+  width: min(1180px, 100%);
+}
+.pb-modal-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--pb-rule);
+}
+.pb-modal-h h2 {
+  margin: 0;
+  font: 600 17px/1.2 var(--pb-f-display);
+}
+.pb-modal-b {
+  padding: 14px 16px 18px;
+  overflow: auto;
+}
+.pb-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pb-form .pb-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pb-input {
+  width: 100%;
+  box-sizing: border-box;
+  font: 14px/1.4 var(--pb-f-body);
+  color: var(--pb-ink);
+  background: var(--pb-paper);
+  border: 1px solid var(--pb-rule);
+  border-radius: 5px;
+  padding: 7px 9px;
+}
+.pb-input:focus-visible,
+.pb-textarea:focus-visible {
+  outline: 2px solid var(--pb-accent);
+  outline-offset: 1px;
+}
+.pb-links {
+  border: 1px solid var(--pb-rule);
+  border-radius: 5px;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  margin: 0;
+}
+.pb-links legend {
+  font: 500 12.5px/1 var(--pb-f-body);
+  color: var(--pb-ink-2);
+  padding: 0 4px;
+}
+.pb-check {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 3px 0;
+  font: 13.5px/1.35 var(--pb-f-body);
+}
+.pb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.pb-anhang-img {
+  display: block;
+  max-width: 100%;
+  max-height: 160px;
+  border-radius: 4px;
+  margin-bottom: 4px;
+}
+.pb-refs a.pb-file {
+  color: inherit;
+  text-decoration: none;
+}
+.pb-extras {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 8px;
+}
+.pb-tl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 12.5px/1 var(--pb-f-body);
+  color: var(--pb-ink-2);
+}
+.pb-tl input[type='range'] {
+  width: min(320px, 50vw);
+  accent-color: var(--pb-accent);
+}
+.pb-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.pb-compare-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.pb-compare-col h3 {
+  margin: 4px 0 0;
+  font: 600 15px/1.3 var(--pb-f-display);
+}
+.pb-compare-media {
+  width: 100%;
+  max-height: 56vh;
+  object-fit: contain;
+  background: var(--pb-paper);
+  border-radius: 4px;
+}
+.pb-search {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+}
+.pb-hit {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  font: 14px/1.35 var(--pb-f-body);
+  color: var(--pb-ink);
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+.pb-hit[aria-selected='true'],
+.pb-hit:hover {
+  background: var(--pb-grid);
+}
+@media (max-width: 760px) {
+  .pb-compare {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Six columns (a problem that started as a draft): narrower so Abnahme stays in view. */
+.pb-flow--six {
+  --pb-col: 172px;
+  column-gap: 30px;
+}
+.pb-flow--six .pb-node {
+  width: 172px;
+}

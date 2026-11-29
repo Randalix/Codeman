@@ -92,13 +92,18 @@ The session's **todo list** (the Ralph panel in the web UI) is in the CLI too:
 work in every mode, tracker enabled or not; ids take a unique prefix as `ls` prints
 them (HTTP: `GET/POST /api/v1/sessions/:id/ralph-todos`, `POST|DELETE …/ralph-todos/:todoId`).
 
-The **problem board** (Taskwarrior tag `problem`, web UI opt-in) takes an agent's stations:
+The **Plan Board** (tasks and plans; CLI `codeman agent board`, Taskwarrior tag `problem`, web UI opt-in) takes an agent's stations:
 `codeman agent board ls [--abt X] [--haengt]` / `show <task>` /
 `ursache|befund|fix|beleg|notiz <task> "<text>" [--datei <pfad>]… [--commit sha[@repo]]…`.
 The first line of the text is the title (a real line break, or `$'title\ntext'`). Each answers in one line. `beleg` needs `--datei` (checked where you run it). A `fix` without
 `--commit` shows yellow on the board. Approval (`abnahme`) and rework (`nachbessern`) are
 Joe's clicks in the browser and never a CLI verb. A rework reason arrives in your mailbox
 as `[Board-Klick] …`. A board approval is no release for merge, deploy or delete.
+A plan Joe assigns to you arrives as `[Board-Auftrag] …` (an ordinary order, never Joe's
+word for a gate): `codeman agent board annehmen <plan>` creates the Taskwarrior task
+with YOUR wrapper (`$CODEMAN_TW_WRAPPER` as a JSON argv array, or `~/.codeman/board-agent.json`
+`{"wrapper":[…]}`; idempotent by `ns`, an existing task is linked) and links it;
+`--task <uuid>` links a task you created elsewhere.
 
 **Coordinating workers: `codeman agent watch`** blocks until one of the sessions you
 spawned (or the ids you name) has finished its turn, is stuck on a permission/question

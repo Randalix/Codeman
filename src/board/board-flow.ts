@@ -12,13 +12,13 @@
  * card shows it as a badge, DISPLAY ONLY until the app's protection on Albus is verified.
  */
 
-import type { BoardEntry, BoardRef } from './board-store.js';
+import type { BoardAnhang, BoardEntry, BoardRef } from './board-store.js';
 
-export const FLOW_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'abnahme'] as const;
+export const FLOW_STATIONS = ['plan', 'ursache', 'befund', 'fix', 'beleg', 'abnahme'] as const;
 export type FlowStation = (typeof FLOW_STATIONS)[number];
 
 export type NodeState = 'ok' | 'wait' | 'bad';
-export type Category = 'wait' | 'run' | 'stuck' | 'ok';
+export type Category = 'plan' | 'wait' | 'run' | 'stuck' | 'ok';
 
 export interface FlowNode {
   id: string;
@@ -37,6 +37,22 @@ export interface FlowNode {
   via?: string;
   /** A click's origin: the board UI, or a direct API call. */
   klick?: 'browser-ui' | 'api';
+  /** plan node: the draft's attachments. */
+  anhaenge?: BoardAnhang[];
+}
+
+/** Where a draft stands: assigned (to whom, since when), accepted (by whom, which task). */
+export interface PlanState {
+  nodeId: string;
+  abt?: string;
+  verbunden: string[];
+  an: { session: string; name: string } | null;
+  assignedAt: string | null;
+  angenommen: { name: string; session: string; ts: string } | null;
+  tw: string | null;
+  erinnert: boolean;
+  /** Assigned for longer than PLAN_ACCEPT_MS and nobody accepted. */
+  ueberfaellig: boolean;
 }
 
 export interface Flow {
@@ -49,9 +65,14 @@ export interface Flow {
   dots: string[];
   lastActivity: string | null;
   rounds: number;
+  plan: PlanState | null;
+  /** A beleg arrived after the last approval: the decision is open again. */
+  neuSeitAbnahme: boolean;
 }
 
 export const STUCK_MS = 48 * 3600_000;
+/** An assigned draft nobody accepted for this long turns yellow and reminds the coordinator once. */
+export const PLAN_ACCEPT_MS = 2 * 3600_000;
 const TITLE_MAX = 90;
 
 /** First line as the node title, the rest as its text. */
@@ -81,6 +102,8 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
   let roundEntry: string[] = [];
   let roundApproved = false;
   let lastActivity: string | null = null;
+  let plan: PlanState | null = null;
+  let neuSeitAbnahme = false;
 
   const parentsFor = (station: FlowStation): string[] => {
     for (let i = ix(station) - 1; i >= 0; i--) {
@@ -98,11 +121,55 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       notes.push(e);
       continue;
     }
+    if (e.station === 'plan') {
+      // One draft node; an edit replaces its content in place.
+      const { title, text } = splitText(e.text);
+      const existing = plan ? nodes.find((n) => n.id === plan!.nodeId) : undefined;
+      const node: FlowNode = existing ?? { id: e.id, station: 'plan', lane: 0, parents: [], title };
+      node.title = e.titel ?? title;
+      const body = e.titel ? (e.text !== e.titel ? e.text : '') : text;
+      if (body) node.text = body;
+      else delete node.text;
+      node.ts = e.ts;
+      node.autor = e.autor;
+      node.via = e.ort ?? 'Board';
+      if (e.klick) node.klick = e.klick.quelle;
+      if (e.plan?.anhaenge?.length) node.anhaenge = e.plan.anhaenge;
+      else delete node.anhaenge;
+      if (!existing) {
+        nodes.push(node);
+        roundEntry = [node.id];
+      }
+      plan = {
+        ...(plan ?? { an: null, assignedAt: null, angenommen: null, tw: null, erinnert: false, ueberfaellig: false }),
+        nodeId: node.id,
+        verbunden: e.plan?.verbunden ?? [],
+        ...(e.plan?.abt ? { abt: e.plan.abt } : {}),
+      };
+      continue;
+    }
+    if (e.station === 'zuweisung' || e.station === 'annahme' || e.station === 'erinnerung') {
+      if (!plan) continue; // only a draft is assigned, accepted or reminded about
+      if (e.station === 'zuweisung' && e.an) {
+        plan.an = e.an;
+        plan.assignedAt = e.ts;
+        plan.erinnert = false;
+      } else if (e.station === 'annahme' && e.autor) {
+        plan.angenommen = { name: e.autor.name, session: e.autor.session, ts: e.ts };
+        if (e.tw) plan.tw = e.tw;
+      } else if (e.station === 'erinnerung') {
+        plan.erinnert = true;
+      }
+      continue;
+    }
     if (e.station === 'nachbessern' || e.station === 'abnahme') {
+      // Several decisions in one round (approved, then a new beleg, approved again) stack down.
+      const k = stack.get('abnahme') ?? 0;
+      stack.set('abnahme', k + 1);
       const node: FlowNode = {
         id: e.id,
         station: 'abnahme',
-        lane: laneBase,
+        lane: laneBase + k,
         parents: lastNodes(),
         title: e.station === 'abnahme' ? 'Abgenommen' : 'Nachbessern',
         text: e.text,
@@ -115,6 +182,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       nodes.push(node);
       if (e.station === 'abnahme') {
         roundApproved = true;
+        neuSeitAbnahme = false;
         const list = byStation.get('abnahme') ?? [];
         list.push(node);
         byStation.set('abnahme', list);
@@ -130,6 +198,11 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       continue;
     }
     const station = e.station as FlowStation;
+    // An approval holds for the evidence it saw: a new beleg reopens the decision.
+    if (station === 'beleg' && roundApproved) {
+      roundApproved = false;
+      neuSeitAbnahme = true;
+    }
     const k = stack.get(station) ?? 0;
     stack.set(station, k + 1);
     const { title, text } = splitText(e.text);
@@ -159,7 +232,12 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
   const filled = roundStations.filter((s) => (byStation.get(s) ?? []).length > 0);
   const maxFilled = filled.length ? Math.max(...filled.map(ix)) : -1;
   let prev = lastNodes();
-  if (!roundApproved) {
+  const pending = plan as PlanState | null;
+  const draftOpen = !!pending && !pending.angenommen;
+  if (pending) {
+    pending.ueberfaellig = draftOpen && !!pending.assignedAt && now - Date.parse(pending.assignedAt) > PLAN_ACCEPT_MS;
+  }
+  if (!roundApproved && !draftOpen) {
     for (const s of roundStations) {
       if (ix(s) <= maxFilled) continue;
       const ph: FlowNode = {
@@ -186,23 +264,25 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
     (!lastFixTs || Date.parse(lastBeleg.ts ?? '') >= Date.parse(lastFixTs));
 
   // joe_ok from Taskwarrior is shown as a badge only (unverified): it never decides the flow.
-  if (!roundApproved) {
+  if (!roundApproved && !draftOpen) {
     if (evidenceComplete) {
       waitNodeId = `offen-${round}`;
       nodes.push({
         id: waitNodeId,
         station: 'abnahme',
-        lane: laneBase,
+        lane: laneBase + (stack.get('abnahme') ?? 0),
         parents: prev,
-        title: 'Abnahme offen',
-        text: 'Beleg liegt vor. Wartet auf Joe.',
+        title: neuSeitAbnahme ? 'Abnahme offen · neu seit Abnahme' : 'Abnahme offen',
+        text: neuSeitAbnahme
+          ? 'Ein neuer Beleg kam nach der letzten Abnahme. Wartet auf Joe.'
+          : 'Beleg liegt vor. Wartet auf Joe.',
         state: 'wait',
       });
     } else {
       nodes.push({
         id: `leer-${round}-abnahme`,
         station: 'abnahme',
-        lane: laneBase,
+        lane: laneBase + (stack.get('abnahme') ?? 0),
         parents: prev,
         title: 'noch nicht möglich',
         empty: true,
@@ -212,7 +292,8 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
 
   const approved = roundApproved;
   let category: Category;
-  if (approved) category = 'ok';
+  if (draftOpen) category = 'plan';
+  else if (approved) category = 'ok';
   else if (waitNodeId) category = 'wait';
   else if (lastActivity && now - Date.parse(lastActivity) > STUCK_MS) category = 'stuck';
   else category = 'run';
@@ -223,13 +304,15 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       if (waitNodeId) return 'wait';
       return round > 0 ? 'bad' : '';
     }
+    if (s === 'plan' && pending) return pending.angenommen ? 'on' : pending.ueberfaellig ? 'bad' : 'wait';
     return nodes.some((n) => n.station === s && !n.empty) ? 'on' : '';
   });
 
-  return { nodes, notes, waitNodeId, category, dots, lastActivity, rounds: round + 1 };
+  return { nodes, notes, waitNodeId, category, dots, lastActivity, rounds: round + 1, plan: pending, neuSeitAbnahme };
 }
 
 const LABEL: Record<FlowStation, string> = {
+  plan: 'Plan',
   ursache: 'Ursache',
   befund: 'Befund',
   fix: 'Fix',

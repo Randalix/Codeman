@@ -148,6 +148,59 @@ describe('deriveFlow', () => {
     expect(ok?.klick).toBe('browser-ui');
   });
 
+  it('an approval holds for its beleg: a newer beleg reopens the decision as "neu seit Abnahme"', () => {
+    add('fix', 'F', { refs: [COMMIT] });
+    const { entry: e1 } = add('beleg', 'E1', { refs: [FILE] });
+    add('abnahme', 'Board-Abnahme', { autor: null, klick: { quelle: 'browser-ui' }, beleg: e1.id });
+    expect(store.read(T1).at(-1)?.beleg).toBe(e1.id);
+    let f = deriveFlow(store.read(T1), { now: now() });
+    expect([f.category, f.neuSeitAbnahme]).toEqual(['ok', false]);
+    add('beleg', 'E2', { refs: [FILE] });
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.category).toBe('wait');
+    expect(f.neuSeitAbnahme).toBe(true);
+    expect(f.nodes.find((n) => n.id === f.waitNodeId)?.title).toContain('neu seit Abnahme');
+    // The open decision sits below the earlier approval, not on top of it.
+    const okNode = f.nodes.find((n) => n.state === 'ok')!;
+    expect(f.nodes.find((n) => n.id === f.waitNodeId)!.lane).toBeGreaterThan(okNode.lane);
+    add('abnahme', 'Board-Abnahme', { autor: null, klick: { quelle: 'browser-ui' } });
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect([f.category, f.neuSeitAbnahme]).toEqual(['ok', false]);
+  });
+
+  it('a draft is a plan node before ursache: no placeholders until accepted, then the stations follow', () => {
+    add('plan', 'Ampel\nnachts gelb', { autor: null, klick: { quelle: 'browser-ui' }, plan: { abt: 'welt' } });
+    let f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.category).toBe('plan');
+    expect(f.nodes.map((n) => n.station)).toEqual(['plan']);
+    expect(f.plan).toMatchObject({ abt: 'welt', an: null, angenommen: null, ueberfaellig: false });
+    add('zuweisung', 'an ui-w1', {
+      autor: null,
+      klick: { quelle: 'browser-ui' },
+      an: { session: 'bbbbbbbb', name: 'ui-w1' },
+    });
+    const assigned = clock;
+    f = deriveFlow(store.read(T1), { now: assigned + 2 * 3600_000 + 1 });
+    expect(f.plan?.ueberfaellig).toBe(true);
+    expect(f.dots[0]).toBe('bad');
+    add('annahme', 'ok', { tw: '7a7a7a7a-9999-4999-8999-000000000009' });
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.category).toBe('run');
+    expect(f.plan).toMatchObject({
+      angenommen: { name: 'welt-w2' },
+      tw: '7a7a7a7a-9999-4999-8999-000000000009',
+      ueberfaellig: false,
+    });
+    expect(f.nodes.filter((n) => n.empty).map((n) => n.station)).toEqual([
+      'ursache',
+      'befund',
+      'fix',
+      'beleg',
+      'abnahme',
+    ]);
+    expect(f.nodes.find((n) => n.station === 'ursache')?.parents).toEqual([f.plan?.nodeId]);
+  });
+
   it('notes stay out of the flow', () => {
     add('notiz', 'warte auf Refactor');
     const f = deriveFlow(store.read(T1), { now: now() });

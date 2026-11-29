@@ -430,6 +430,11 @@ Object.assign(CodemanApp.prototype, {
   },
 
   openCommandPalette() {
+    // Downstream (Randalix fork): while the problem board is open, Ctrl+K searches its problems.
+    if (this._board?.open && typeof this._boardOpenSearch === 'function') {
+      this._boardOpenSearch();
+      return;
+    }
     const modal = document.getElementById('commandPaletteModal');
     const search = document.getElementById('commandPaletteSearch');
     if (!modal || !search) return;

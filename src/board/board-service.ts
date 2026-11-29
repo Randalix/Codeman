@@ -6,11 +6,15 @@
  * A problem is a Taskwarrior task with tag `problem`, or, while Taskwarrior cannot be read
  * (no key yet, wrapper down), any task uuid that has a protocol file. Nothing here writes to
  * Taskwarrior.
+ *
+ * A draft (station `plan`) has its own board uuid and no Taskwarrior task until its recipient
+ * accepts it and creates one; from then on the task's card carries the draft's entries too,
+ * and the draft no longer shows as a card of its own.
  */
 
 import type { BoardEntry, BoardStore } from './board-store.js';
 import { UUID_RE } from './board-store.js';
-import { deriveFlow, STUCK_MS, type Category, type Flow } from './board-flow.js';
+import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import type { TwSnapshot, TwSource, TwTask } from './tw-source.js';
 
 /** What the board needs from a Codeman session. */
@@ -45,6 +49,12 @@ export interface BoardCard {
   entries: number;
   /** The newest entry is a rework click: the owner has not answered it yet. */
   reworkOpen: boolean;
+  /** Draft state (plan phase), or null for a problem that never was a draft. */
+  plan: PlanState | null;
+  /** The board uuid of the draft this task came from (its files and protocol). */
+  entwurf: string | null;
+  /** A beleg arrived after the last approval. */
+  neuSeitAbnahme: boolean;
 }
 
 export interface BoardList {
@@ -59,7 +69,7 @@ export interface BoardDetail {
 
 export type ResolveResult = { task: string } | { error: 'none' | 'ambiguous' | 'invalid'; matches?: string[] };
 
-const CATEGORY_ORDER: Record<Category, number> = { wait: 0, stuck: 1, run: 2, ok: 3 };
+const CATEGORY_ORDER: Record<Category, number> = { wait: 0, plan: 1, stuck: 2, run: 3, ok: 4 };
 
 export function ownerStatusOf(s: BoardSessionView): OwnerStatus {
   if (s.suspended) return 'sleep';
@@ -95,11 +105,45 @@ export class BoardService {
     return this.tw.get();
   }
 
-  /** Every known problem uuid: Taskwarrior's list plus the protocol files. */
-  private universe(snap: TwSnapshot): Map<string, TwTask | null> {
+  /** Accepted drafts whose task Taskwarrior lists: task uuid → draft uuid. */
+  private links(snap: TwSnapshot): Map<string, string> {
+    const listed = new Set(snap.tasks.map((t) => t.uuid));
+    const out = new Map<string, string>();
+    for (const u of this.store.tasks()) {
+      const entries = this.store.read(u);
+      if (!entries.some((e) => e.station === 'plan')) continue;
+      const accepted = [...entries].reverse().find((e) => e.station === 'annahme' && e.tw);
+      if (accepted?.tw && accepted.tw !== u && listed.has(accepted.tw)) out.set(accepted.tw, u);
+    }
+    return out;
+  }
+
+  /** A task's entries, with its draft's in front (merged by time) once it was accepted. */
+  private entriesOf(task: string, links: Map<string, string>): { entries: BoardEntry[]; entwurf: string | null } {
+    const own = this.store.read(task);
+    const draft = links.get(task);
+    if (!draft) return { entries: own, entwurf: own.some((e) => e.station === 'plan') ? task : null };
+    const merged = [...this.store.read(draft), ...own].sort((a, b) => a.ts.localeCompare(b.ts));
+    return { entries: merged, entwurf: draft };
+  }
+
+  /** A task's entries as its card shows them (with an accepted draft's merged in). Sync, cached reads. */
+  entriesFor(task: string): BoardEntry[] {
+    return this.entriesOf(task, this.links(this.tw.peek())).entries;
+  }
+
+  /** Every id a card can be found by (Taskwarrior tasks, protocol files, draft ids). Sync, cached reads. */
+  knownIds(): Set<string> {
+    const snap = this.tw.peek();
+    return new Set([...snap.tasks.map((t) => t.uuid), ...this.store.tasks()]);
+  }
+
+  /** Every known problem uuid: Taskwarrior's list plus the protocol files (minus accepted drafts). */
+  private universe(snap: TwSnapshot, links = this.links(snap)): Map<string, TwTask | null> {
     const all = new Map<string, TwTask | null>();
+    const merged = new Set(links.values());
     for (const t of snap.tasks) all.set(t.uuid, t);
-    for (const u of this.store.tasks()) if (!all.has(u)) all.set(u, null);
+    for (const u of this.store.tasks()) if (!all.has(u) && !merged.has(u)) all.set(u, null);
     return all;
   }
 
@@ -107,16 +151,23 @@ export class BoardService {
   resolve(typed: string, snap: TwSnapshot, options: { allowNew?: boolean } = {}): ResolveResult {
     const key = typed.trim().toLowerCase();
     if (!/^[0-9a-f-]{4,36}$/.test(key)) return { error: 'invalid' };
-    const all = this.universe(snap);
+    const links = this.links(snap);
+    const all = this.universe(snap, links);
     if (all.has(key)) return { task: key };
-    const hits = [...all.keys()].filter((u) => u.startsWith(key));
+    // An accepted draft's id (or prefix) leads to its task.
+    const hits = [
+      ...new Set([
+        ...[...all.keys()].filter((u) => u.startsWith(key)),
+        ...[...links].filter(([, draft]) => draft.startsWith(key)).map(([task]) => task),
+      ]),
+    ];
     if (hits.length === 1) return { task: hits[0] };
     if (hits.length > 1) return { error: 'ambiguous', matches: hits.slice(0, 5) };
     if (options.allowNew && UUID_RE.test(key)) return { task: key };
     return { error: 'none' };
   }
 
-  card(task: string, tw: TwTask | null, entries?: BoardEntry[]): BoardCard {
+  card(task: string, tw: TwTask | null, entries?: BoardEntry[], entwurf: string | null = null): BoardCard {
     const list = entries ?? this.store.read(task);
     const joeOk = !!tw?.tags.includes('joe_ok');
     const flow = deriveFlow(list, { now: this.now() });
@@ -124,11 +175,14 @@ export class BoardService {
     let owner: BoardOwner | null = null;
     // Taskwarrior's owner is matched by name; without one, the last agent author by its session id.
     const lastAuthor = lastAgent(list);
-    const ownerName = tw?.owner ?? lastAuthor?.name;
+    // A draft nobody accepted yet belongs to whoever it is assigned to.
+    const assignee = flow.plan && !flow.plan.angenommen ? flow.plan.an : null;
+    const bySession = assignee ?? lastAuthor;
+    const ownerName = tw?.owner ?? bySession?.name;
     if (ownerName) {
       const s = tw?.owner
         ? matchOwner(tw.owner, this.sessions())
-        : (this.sessions().find((x) => x.id === lastAuthor?.session) ?? null);
+        : (this.sessions().find((x) => x.id === bySession?.session) ?? null);
       owner = {
         name: ownerName,
         session: s ? { id: s.id, name: s.name, status: ownerStatusOf(s), ...(s.host ? { host: s.host } : {}) } : null,
@@ -137,8 +191,13 @@ export class BoardService {
     const lastActivity = maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null);
     return {
       task,
-      title: tw?.description ?? titel ?? `Problem ${task.slice(0, 8)}`,
-      abt: tw?.project?.replace(/^neon\./, '') ?? null,
+      // A plan's title is Joe's; an agent's --titel never replaces it.
+      title:
+        tw?.description ??
+        (flow.plan ? flow.nodes.find((n) => n.id === flow.plan!.nodeId)?.title : undefined) ??
+        titel ??
+        `Task ${task.slice(0, 8)}`,
+      abt: tw?.project?.replace(/^neon\./, '') ?? flow.plan?.abt ?? null,
       twStatus: tw?.status ?? null,
       tags: tw?.tags ?? [],
       twMissing: !tw,
@@ -153,15 +212,19 @@ export class BoardService {
       lastActivity,
       entries: list.length,
       reworkOpen: list.length > 0 && list[list.length - 1].station === 'nachbessern',
+      plan: flow.plan,
+      entwurf: entwurf ?? (flow.plan ? task : null),
+      neuSeitAbnahme: flow.neuSeitAbnahme,
     };
   }
 
   async list(): Promise<BoardList> {
     const snap = await this.tw.get();
     const cards: BoardCard[] = [];
-    for (const [task, tw] of this.universe(snap)) {
-      // While Taskwarrior is readable, a task outside its problem list shows only if it has a protocol.
-      cards.push(this.card(task, tw));
+    const links = this.links(snap);
+    for (const [task, tw] of this.universe(snap, links)) {
+      const { entries, entwurf } = this.entriesOf(task, links);
+      cards.push(this.card(task, tw, entries, entwurf));
     }
     cards.sort(
       (a, b) =>
@@ -176,8 +239,8 @@ export class BoardService {
     const r = this.resolve(typed, snap);
     if (!('task' in r)) return r;
     const tw = snap.tasks.find((t) => t.uuid === r.task) ?? null;
-    const entries = this.store.read(r.task);
-    const card = this.card(r.task, tw, entries);
+    const { entries, entwurf } = this.entriesOf(r.task, this.links(snap));
+    const card = this.card(r.task, tw, entries, entwurf);
     return { card, flow: deriveFlow(entries, { now: this.now() }) };
   }
 }

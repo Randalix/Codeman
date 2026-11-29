@@ -5,6 +5,9 @@ import {
   agentBoardLs,
   agentBoardShow,
   agentBoardWrite,
+  agentBoardAnnehmen,
+  nsOf,
+  wrapperArgv,
   registerBoardCommands,
   BOARD_EXIT,
 } from '../src/cli-agent-board.js';
@@ -107,7 +110,7 @@ describe('agent board ls/show', () => {
     title: 'Kegel-Ringe',
     abt: 'welt',
     category: 'wait',
-    dots: ['on', 'on', 'on', 'on', 'wait'],
+    dots: ['', 'on', 'on', 'on', 'on', 'wait'],
     owner: { name: 'welt-w2', session: null },
     lastActivity: '2026-11-29T09:00:00Z',
     joeOk: false,
@@ -122,7 +125,7 @@ describe('agent board ls/show', () => {
     });
     expect(await agentBoardLs(x.d, { abt: 'welt' })).toBe(0);
     expect(x.out).toHaveLength(1);
-    expect(x.out[0]).toMatch(/^3f2a91c0  UBFEA  wartet-auf-joe\s+1h  welt-w2\s+Kegel-Ringe$/);
+    expect(x.out[0]).toMatch(/^3f2a91c0 {2}·UBFEA {2}wartet-auf-joe\s+1h {2}welt-w2\s+Kegel-Ringe$/);
   });
 
   it('show is a handful of lines, never the whole protocol', async () => {
@@ -163,7 +166,7 @@ describe('agent board commands', () => {
       ran = true;
     });
     const names = agent.commands.find((c) => c.name() === 'board')!.commands.map((c) => c.name());
-    expect(names).toEqual(['ls', 'show', 'ursache', 'befund', 'fix', 'beleg', 'notiz']);
+    expect(names).toEqual(['ls', 'show', 'annehmen', 'ursache', 'befund', 'fix', 'beleg', 'notiz']);
     const before = process.exitCode;
     const origErr = console.error;
     console.error = () => {};
@@ -175,5 +178,116 @@ describe('agent board commands', () => {
       console.error = origErr;
       process.exitCode = before;
     }
+  });
+});
+
+describe('agent board annehmen', () => {
+  const D = '1d1d1d1d-6666-4666-8666-000000000006';
+  const TW = '7a7a7a7a-9999-4999-8999-000000000009';
+  function seq(replies: { status?: number; json: unknown }[]) {
+    const x = deps(replies[0]);
+    let i = 0;
+    x.d.request = async (_ctx, o) => {
+      x.calls.push(o);
+      const r = replies[Math.min(i++, replies.length - 1)];
+      return { status: r.status ?? 200, text: '', json: r.json as never };
+    };
+    return x;
+  }
+  const checked = {
+    json: { success: true, data: { task: D, titel: 'Ampel blinkt falsch', abt: 'welt', name: 'ui-w1' } },
+  };
+  const linked = { json: { success: true, data: { task: D, tw: TW } } };
+
+  it('checks with the board first, adds via the own wrapper with ns, then links the uuid', async () => {
+    const x = seq([checked, linked]);
+    const wcalls: Record<string, unknown>[] = [];
+    const code = await agentBoardAnnehmen(x.d, {
+      entwurf: '1d1d1d1d',
+      wrapper: ['ssh', 'neontask@host'],
+      call: async (argv, req) => {
+        expect(argv).toEqual(['ssh', 'neontask@host']);
+        wcalls.push(req);
+        return { code: 0, json: { ok: true, ergebnis: { uuid: TW } }, raw: '' };
+      },
+    });
+    expect(code).toBe(BOARD_EXIT.ok);
+    expect(x.calls[0]).toMatchObject({ path: '/api/board/1d1d1d1d/annahme', body: { pruefen: true } });
+    expect(wcalls).toEqual([
+      {
+        cmd: 'add',
+        abt: 'welt',
+        text: 'Ampel blinkt falsch',
+        tags: ['problem'],
+        owner: 'ui-w1',
+        annotations: { ns: nsOf('Ampel blinkt falsch', 'welt'), plan: 'board-1d1d1d1d', owner: 'ui-w1' },
+      },
+    ]);
+    expect(nsOf('Ampel blinkt falsch', 'welt')).toMatch(/^[0-9a-f]{8}$/);
+    expect(x.calls[1]).toMatchObject({ body: { tw: TW } });
+    expect(x.out[0]).toBe('ok angenommen 1d1d1d1d → Aufgabe 7a7a7a7a (angelegt)');
+  });
+
+  it('an existing task of THIS plan is linked; a same-titled foreign task is not', async () => {
+    const x = seq([checked, linked]);
+    const code = await agentBoardAnnehmen(x.d, {
+      entwurf: D,
+      wrapper: ['w'],
+      call: async (_a, req) =>
+        req.cmd === 'add'
+          ? { code: 2, json: { fehler: 'ns existiert schon' }, raw: '' }
+          : {
+              code: 0,
+              json: {
+                ok: true,
+                ergebnis: [{ uuid: TW, description: 'x', annotations: [{ description: 'plan board-1d1d1d1d' }] }],
+              },
+              raw: '',
+            },
+    });
+    expect(code).toBe(BOARD_EXIT.ok);
+    expect(x.out[0]).toContain('gab es schon, verknüpft');
+
+    const y = seq([checked]);
+    const code2 = await agentBoardAnnehmen(y.d, {
+      entwurf: D,
+      wrapper: ['w'],
+      call: async (_a, req) =>
+        req.cmd === 'add'
+          ? { code: 2, json: { fehler: 'ns existiert schon' }, raw: '' }
+          : { code: 0, json: { ok: true, ergebnis: [{ uuid: TW, description: 'Ampel blinkt falsch' }] }, raw: '' },
+    });
+    expect(code2).toBe(BOARD_EXIT.error);
+    expect(y.err.join('\n')).toContain('--task <uuid>');
+  });
+
+  it('refused by the board: no wrapper call; no wrapper and no --task: refused; --task links directly', async () => {
+    const x = seq([{ status: 403, json: { success: false, error: 'assigned to koord, not to this session' } }]);
+    let called = false;
+    const call = async () => {
+      called = true;
+      return { code: 0, json: null, raw: '' };
+    };
+    expect(await agentBoardAnnehmen(x.d, { entwurf: D, wrapper: ['w'], call })).toBe(BOARD_EXIT.refused);
+    expect(called).toBe(false);
+    const y = seq([checked, linked]);
+    expect(await agentBoardAnnehmen(y.d, { entwurf: D, wrapper: null, call })).toBe(BOARD_EXIT.refused);
+    expect(y.calls).toHaveLength(1);
+    const z = seq([checked, linked]);
+    expect(await agentBoardAnnehmen(z.d, { entwurf: D, task: TW, wrapper: null, call })).toBe(BOARD_EXIT.ok);
+    expect(z.calls[1]).toMatchObject({ body: { tw: TW } });
+    expect(called).toBe(false);
+    expect(await agentBoardAnnehmen(z.d, { entwurf: D, task: '7a7a' })).toBe(BOARD_EXIT.refused);
+  });
+
+  it('wrapper argv: env JSON array first, then ~/.codeman/board-agent.json', () => {
+    expect(wrapperArgv({ CODEMAN_TW_WRAPPER: '["ssh","-i","k","t@h"]' }, '/nonexistent')).toEqual([
+      'ssh',
+      '-i',
+      'k',
+      't@h',
+    ]);
+    expect(wrapperArgv({ CODEMAN_TW_WRAPPER: 'ssh t@h' }, '/nonexistent')).toBeNull();
+    expect(wrapperArgv({}, '/nonexistent')).toBeNull();
   });
 });

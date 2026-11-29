@@ -46,6 +46,8 @@ export interface BoardConfig {
   taskwarrior?: { argv?: string[]; limit?: number };
   /** Session (name or 8+ id prefix) that gets a copy of a rework when the owner sleeps or is gone. */
   koordinator?: string;
+  /** cc for board assignments (a session name); falls back to the coordinator. */
+  gf?: string;
 }
 
 export interface ExecResult {

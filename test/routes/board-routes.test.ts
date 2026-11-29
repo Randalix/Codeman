@@ -148,11 +148,15 @@ describe('board routes', () => {
 
   it('click: approval records origin, UA and IP; a second approval is 409', async () => {
     await fill();
+    const beleg = h.store
+      .read(T1)
+      .filter((e) => e.station === 'beleg')
+      .at(-1)!.id;
     const r = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'abnahme', ort: 'Board (Kopfzeile)' },
+      payload: { art: 'abnahme', ort: 'Board (Kopfzeile)', beleg },
     });
     expect(r.json().data).toMatchObject({ art: 'abnahme', quelle: 'browser-ui', category: 'ok' });
     const e = h.store.read(T1).at(-1)!;
@@ -167,6 +171,35 @@ describe('board routes', () => {
       payload: { art: 'abnahme' },
     });
     expect(again.statusCode).toBe(409);
+  });
+
+  it('click: an approval names the beleg it saw; a beleg that arrived since is 409, the record keeps the id', async () => {
+    await fill();
+    const seen = h.store
+      .read(T1)
+      .filter((e) => e.station === 'beleg')
+      .at(-1)!.id;
+    await entry('beleg', 'E neu', [{ art: 'datei', host: 'albus', pfad: '/x/c.mp4' }]);
+    const stale = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/klick',
+      headers: asUi,
+      payload: { art: 'abnahme', beleg: seen },
+    });
+    expect(stale.statusCode).toBe(409);
+    const latest = h.store.read(T1).at(-1)!.id;
+    const ok = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/klick',
+      headers: asUi,
+      payload: { art: 'abnahme', beleg: latest },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(h.store.read(T1).at(-1)).toMatchObject({ station: 'abnahme', beleg: latest });
+    // A beleg after the approval: the decision is open again.
+    await entry('beleg', 'E danach', [{ art: 'datei', host: 'albus', pfad: '/x/d.mp4' }]);
+    const card = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
+    expect(card).toMatchObject({ category: 'wait', neuSeitAbnahme: true });
   });
 
   it('click: without the UI marker, or cross-site, the origin is "api"', async () => {
@@ -209,7 +242,7 @@ describe('board routes', () => {
       .unseen(AGENT)
       .map((m) => m.text)
       .join('\n');
-    expect(text).toMatch(/^\[Board-Klick\] Nachbessern für Problem 3f2a91c0/m);
+    expect(text).toMatch(/^\[Board-Klick\] Nachbessern für Task 3f2a91c0/m);
     expect(text).toMatch(/bei 0:13 sichtbar/);
     expect(h.nudges).toEqual([AGENT]);
   });
@@ -281,7 +314,19 @@ describe('board routes', () => {
 
   it('click: two racing approvals land once', async () => {
     await fill();
-    const req = { method: 'POST' as const, url: '/api/board/3f2a/klick', headers: asUi, payload: { art: 'abnahme' } };
+    const beleg = h.store
+      .read(T1)
+      .filter((e) => e.station === 'beleg')
+      .at(-1)!.id;
+    const req = {
+      method: 'POST' as const,
+      url: '/api/board/3f2a/klick',
+      headers: asUi,
+      payload: { art: 'abnahme', beleg },
+    };
+    // Without the beleg it saw, an approval is refused once a beleg exists.
+    const blind = await h.app.inject({ ...req, payload: { art: 'abnahme' } });
+    expect(blind.statusCode).toBe(409);
     const codes = (await Promise.all([h.app.inject(req), h.app.inject(req)])).map((r) => r.statusCode).sort();
     expect(codes).toEqual([200, 409]);
     expect(h.store.read(T1).filter((e) => e.station === 'abnahme')).toHaveLength(1);

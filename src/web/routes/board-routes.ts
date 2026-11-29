@@ -45,6 +45,7 @@ import { deriveFlow } from '../../board/board-flow.js';
 import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
 import type { InboxNudger } from '../inbox-nudger.js';
+import { registerBoardPlanRoutes } from './board-plan-routes.js';
 
 export const BOARD_UPDATED_EVENT = 'board:updated';
 const AGENT_STATION_SET = new Set<string>(AGENT_STATIONS);
@@ -56,9 +57,11 @@ export interface BoardRouteDeps {
   nudger?: Pick<InboxNudger, 'schedule'>;
   /** Copy target for a rework whose owner sleeps, is gone or has no session (board.json `koordinator`). */
   koordinator?: () => BoardSessionView | null;
+  /** cc target for an assignment (board.json `gf`); falls back to the coordinator. */
+  gf?: () => BoardSessionView | null;
 }
 
-function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
+export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
   if (r.error === 'invalid') {
     return {
       code: 400,
@@ -71,10 +74,10 @@ function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: numb
       body: createErrorResponse(ApiErrorCode.CONFLICT, `ambiguous task prefix: ${(r.matches ?? []).join(', ')}`),
     };
   }
-  return { code: 404, body: createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such problem') };
+  return { code: 404, body: createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such task or plan') };
 }
 
-function parentHeader(req: FastifyRequest): string {
+export function parentHeader(req: FastifyRequest): string {
   const h = req.headers['x-codeman-parent-session'];
   const raw = Array.isArray(h) ? h[0] : h;
   return typeof raw === 'string' ? raw.trim() : '';
@@ -174,7 +177,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   app.post('/api/board/:task/klick', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
-    const body = (req.body ?? {}) as { art?: unknown; text?: unknown; ort?: unknown };
+    const body = (req.body ?? {}) as { art?: unknown; text?: unknown; ort?: unknown; beleg?: unknown };
     // Any session header refuses, resolvable or not: a click never comes from an agent's CLI.
     if (parentHeader(req)) {
       reply.code(403);
@@ -216,9 +219,18 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     const ua = req.headers['user-agent'];
     // Re-check without an await before the append: two clicks racing past the check above
     // must not both land.
-    if (!deriveFlow(deps.store.read(card.task)).waitNodeId) {
+    const now = deriveFlow(deps.service.entriesFor(card.task));
+    if (!now.waitNodeId) {
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'already decided');
+    }
+    // The decision is for the evidence on screen: a beleg that arrived since is not approved blind.
+    const lastBeleg = [...now.nodes].reverse().find((n) => n.station === 'beleg' && !n.empty)?.id;
+    // An approval names the beleg it saw (required once there is one); a rework click may omit it.
+    const mustBind = body.art === 'abnahme' && lastBeleg !== undefined;
+    if ((mustBind || typeof body.beleg === 'string') && body.beleg !== lastBeleg) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'a new beleg arrived since this view: reload and look again');
     }
     try {
       const { entry } = deps.store.append({
@@ -228,12 +240,13 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         autor: null,
         ort,
         klick: { quelle: clickOrigin(req), ...(typeof ua === 'string' ? { ua } : {}), ip: req.ip },
+        ...(body.art === 'abnahme' && lastBeleg ? { beleg: lastBeleg } : {}),
       });
       let posted: PostResult | null = null;
       let cc: PostResult | null = null;
       if (body.art === 'nachbessern') {
         // The title only when Taskwarrior gave it: an agent-set `titel` must not speak in a board click.
-        const head = `[Board-Klick] Nachbessern für Problem ${card.task.slice(0, 8)}${card.twMissing ? '' : ` „${card.title}“`}: ${grund}\n`;
+        const head = `[Board-Klick] Nachbessern für Task ${card.task.slice(0, 8)}${card.twMissing ? '' : ` „${card.title}“`}: ${grund}\n`;
         const tail = `Herkunft ${entry.klick?.quelle} (Angabe, kein Beweis); keine Freigabe für Merge/Deploy/Löschen. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
         const owner = card.owner?.session;
         if (owner) posted = postTo(owner.id, head + `(${tail})`, deps);
@@ -249,7 +262,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         }
       }
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
-      const flow = deriveFlow(deps.store.read(card.task));
+      const flow = deriveFlow(deps.service.entriesFor(card.task));
       return {
         success: true,
         data: {
@@ -266,15 +279,17 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return storeError(err, reply);
     }
   });
+
+  registerBoardPlanRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
 }
 
-interface PostResult {
+export interface PostResult {
   to: string;
   ok: boolean;
   reason?: string;
 }
 
-function postTo(to: string, text: string, deps: BoardRouteDeps): PostResult {
+export function postTo(to: string, text: string, deps: BoardRouteDeps): PostResult {
   const res = agentInbox.post(to, null, text);
   if (!res.ok) return { to, ok: false, reason: res.reason };
   sessionWaits.notifyInbox(to);
@@ -282,7 +297,7 @@ function postTo(to: string, text: string, deps: BoardRouteDeps): PostResult {
   return { to, ok: true };
 }
 
-function storeError(err: unknown, reply: { code: (n: number) => unknown }) {
+export function storeError(err: unknown, reply: { code: (n: number) => unknown }) {
   if (err instanceof BoardInputError) {
     reply.code(err.kind === 'full' ? 409 : 400);
     return createErrorResponse(err.kind === 'full' ? ApiErrorCode.CONFLICT : ApiErrorCode.INVALID_INPUT, err.message);

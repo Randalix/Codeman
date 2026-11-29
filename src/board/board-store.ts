@@ -24,17 +24,40 @@ import { dataPath } from '../config/instance.js';
 
 /** Stations an agent writes (CLI). */
 export const AGENT_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'notiz'] as const;
-/** Stations only the board's clicks write (browser). */
-export const CLICK_STATIONS = ['abnahme', 'nachbessern'] as const;
+/** Stations only the board's clicks write (browser): decisions, drafts and assignments. */
+export const CLICK_STATIONS = ['abnahme', 'nachbessern', 'plan', 'zuweisung'] as const;
+/** Stations with their own route or writer: an agent's acceptance, the server's reminder. */
+export const SYSTEM_STATIONS = ['annahme', 'erinnerung'] as const;
 export type AgentStation = (typeof AGENT_STATIONS)[number];
 export type ClickStation = (typeof CLICK_STATIONS)[number];
-export type BoardStation = AgentStation | ClickStation;
+export type SystemStation = (typeof SYSTEM_STATIONS)[number];
+export type BoardStation = AgentStation | ClickStation | SystemStation;
+
+/** Uploaded file of a draft; the bytes live in <board>/files/<task>/<id>. */
+export interface BoardAnhang {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** Who uploaded it: the board UI or a direct API call (an indication, not proof). */
+  quelle?: 'browser-ui' | 'api';
+}
+
+/** A draft's fields (station `plan`); the newest plan entry wins. */
+export interface BoardPlan {
+  abt?: string;
+  anhaenge?: BoardAnhang[];
+  /** Other board ids this draft belongs with (undirected). */
+  verbunden?: string[];
+}
 
 export const MAX_TEXT_CHARS = 2000;
 export const MAX_TITLE_CHARS = 120;
 export const MAX_REFS = 10;
 export const MAX_ENTRIES_PER_PROBLEM = 300;
 export const MAX_PATH_CHARS = 1024;
+export const MAX_ANHAENGE = 10;
+export const MAX_ANHANG_BYTES = 10 * 1024 * 1024;
 
 export type BoardRef = { art: 'datei'; host: string; pfad: string } | { art: 'commit'; sha: string; repo?: string };
 
@@ -60,6 +83,14 @@ export interface BoardEntry {
   titel?: string;
   /** For a click: where the request came from (the board UI marks its own requests) plus UA/IP. */
   klick?: BoardClickOrigin;
+  /** abnahme: the beleg entry this approval is for (a newer beleg reopens the decision). */
+  beleg?: string;
+  /** plan: the draft's fields. */
+  plan?: BoardPlan;
+  /** zuweisung: the session the draft was assigned to. */
+  an?: { session: string; name: string };
+  /** annahme: the Taskwarrior task the recipient created for this draft. */
+  tw?: string;
 }
 
 export interface BoardClickOrigin {
@@ -78,7 +109,18 @@ const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-
 
 const CONTROL_RE_G = new RegExp(CONTROL_RE.source + '|\\n|\\t', 'g');
 
-const STATIONS = new Set<string>([...AGENT_STATIONS, ...CLICK_STATIONS]);
+const STATIONS = new Set<string>([...AGENT_STATIONS, ...CLICK_STATIONS, ...SYSTEM_STATIONS]);
+export const ABT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+export const ALLOWED_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/webm',
+  'application/pdf',
+  'text/plain',
+]);
 
 /** Why a text is refused, or null. */
 export function textProblem(text: unknown, max: number, field: string): string | null {
@@ -114,6 +156,41 @@ export function normalizeRef(raw: unknown): BoardRef | { error: string } {
 }
 
 /** Parse one stored line; null when it is not a valid entry. */
+/** A draft's fields from untrusted input, or why not. */
+export function normalizePlan(raw: unknown): BoardPlan | { error: string } {
+  if (!raw || typeof raw !== 'object') return { error: 'plan must be an object' };
+  const r = raw as Record<string, unknown>;
+  const plan: BoardPlan = {};
+  if (r.abt !== undefined && r.abt !== '') {
+    if (typeof r.abt !== 'string' || !ABT_RE.test(r.abt)) return { error: 'abt must be a short lowercase word' };
+    plan.abt = r.abt;
+  }
+  if (r.anhaenge !== undefined) {
+    if (!Array.isArray(r.anhaenge) || r.anhaenge.length > MAX_ANHAENGE)
+      return { error: `at most ${MAX_ANHAENGE} attachments` };
+    const list: BoardAnhang[] = [];
+    for (const a of r.anhaenge as Record<string, unknown>[]) {
+      if (!a || typeof a !== 'object') return { error: 'bad attachment' };
+      if (typeof a.id !== 'string' || !UUID_RE.test(a.id)) return { error: 'attachment id must be a uuid' };
+      if (typeof a.mime !== 'string' || !ALLOWED_MIME.has(a.mime)) return { error: 'attachment type not allowed' };
+      if (typeof a.size !== 'number' || !(a.size >= 0) || a.size > MAX_ANHANG_BYTES)
+        return { error: 'bad attachment size' };
+      const name = typeof a.name === 'string' ? a.name.replace(CONTROL_RE_G, '').trim().slice(0, MAX_TITLE_CHARS) : '';
+      const item: BoardAnhang = { id: a.id, name: name || 'Anhang', mime: a.mime, size: a.size };
+      if (a.quelle === 'browser-ui' || a.quelle === 'api') item.quelle = a.quelle;
+      list.push(item);
+    }
+    plan.anhaenge = list;
+  }
+  if (r.verbunden !== undefined) {
+    if (!Array.isArray(r.verbunden) || r.verbunden.length > MAX_REFS) return { error: `at most ${MAX_REFS} links` };
+    if (!r.verbunden.every((v) => typeof v === 'string' && UUID_RE.test(v)))
+      return { error: 'links must be board uuids' };
+    plan.verbunden = [...new Set(r.verbunden as string[])];
+  }
+  return plan;
+}
+
 export function parseEntryLine(line: string, task: string): BoardEntry | null {
   let o: unknown;
   try {
@@ -151,6 +228,15 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     if (typeof e.klick.ua === 'string') entry.klick.ua = e.klick.ua;
     if (typeof e.klick.ip === 'string') entry.klick.ip = e.klick.ip;
   }
+  if (typeof e.beleg === 'string') entry.beleg = e.beleg;
+  if (typeof e.tw === 'string' && UUID_RE.test(e.tw)) entry.tw = e.tw;
+  if (e.an && typeof e.an === 'object' && typeof e.an.session === 'string' && typeof e.an.name === 'string') {
+    entry.an = { session: e.an.session, name: e.an.name };
+  }
+  if (e.plan && typeof e.plan === 'object') {
+    const p = normalizePlan(e.plan);
+    if (!('error' in p)) entry.plan = p;
+  }
   return entry;
 }
 
@@ -163,6 +249,10 @@ export interface AppendInput {
   ort?: string;
   titel?: string;
   klick?: BoardClickOrigin;
+  beleg?: string;
+  plan?: unknown;
+  an?: { session: string; name: string };
+  tw?: string;
 }
 
 export class BoardInputError extends Error {
@@ -194,6 +284,15 @@ export class BoardStore {
   private fileOf(task: string): string {
     if (!UUID_RE.test(task)) throw new BoardInputError('task must be a full lowercase task uuid');
     return join(this.dir, `${task}.jsonl`);
+  }
+
+  /**
+   * Where a draft's attachment lives. Both parts must be full uuids, so the path can only ever
+   * be <board>/files/<uuid>/<uuid> (no `..`, no separators from input).
+   */
+  anhangPath(task: string, id: string): string {
+    if (!UUID_RE.test(task) || !UUID_RE.test(id)) throw new BoardInputError('attachment path needs two uuids');
+    return join(this.dir, 'files', task, id);
   }
 
   /** Every task uuid that has a protocol file. */
@@ -277,6 +376,17 @@ export class BoardStore {
       // Header values are untrusted: strip control characters and cap them.
       if (input.klick.ua) entry.klick.ua = input.klick.ua.replace(CONTROL_RE_G, '').slice(0, 300);
       if (input.klick.ip) entry.klick.ip = input.klick.ip.replace(CONTROL_RE_G, '').slice(0, 64);
+    }
+    if (input.beleg !== undefined) entry.beleg = input.beleg;
+    if (input.an) entry.an = { session: input.an.session, name: input.an.name.slice(0, MAX_TITLE_CHARS) };
+    if (input.tw !== undefined) {
+      if (!UUID_RE.test(input.tw)) throw new BoardInputError('tw must be a task uuid');
+      entry.tw = input.tw;
+    }
+    if (input.plan !== undefined) {
+      const p = normalizePlan(input.plan);
+      if ('error' in p) throw new BoardInputError(p.error);
+      entry.plan = p;
     }
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     appendFileSync(file, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });

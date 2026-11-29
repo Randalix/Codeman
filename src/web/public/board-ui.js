@@ -1,5 +1,5 @@
 /**
- * @fileoverview Problem board (downstream, Randalix fork): a full-screen panel showing every
+ * @fileoverview Plan Board, internally "problem board" (downstream, Randalix fork): a full-screen panel showing every
  * problem (Taskwarrior tag `problem`) as a flow Ursache → Befund → Fix → Beleg → Abnahme, after
  * the prototype Joe approved (board-workflow/prototyp/problem-board.html).
  *
@@ -10,7 +10,9 @@
  * reload, and (debounced) on the SSE event `board:updated`. No poll: the server's Taskwarrior
  * read is cached and shared, and the wrapper's read budget is common to all agents.
  *
- * Writes: only Joe's two clicks, approve (with a confirm tap) and send back (with a reason),
+ * Drafts, assignments, quick search, timeline and before/after live in board-plan-ui.js.
+ *
+ * Writes: Joe's two clicks, approve (with a confirm tap) and send back (with a reason),
  * `POST /api/board/:task/klick` with the `X-Codeman-Board-Ui: 1` marker. A click is an
  * approval like the approval page, NEVER a release for merge, deploy or deletion. The
  * Taskwarrior tag `joe_ok` shows as a badge, display only until its protection is verified.
@@ -24,11 +26,19 @@
 
 const BOARD_ENABLED_KEY = 'codeman-board-enabled';
 const BOARD_SSE_DEBOUNCE_MS = 400;
-const BOARD_ST = ['ursache', 'befund', 'fix', 'beleg', 'abnahme'];
-const BOARD_ST_LABEL = { ursache: 'Ursache', befund: 'Befund', fix: 'Fix', beleg: 'Beleg', abnahme: 'Abnahme' };
+const BOARD_ST = ['plan', 'ursache', 'befund', 'fix', 'beleg', 'abnahme'];
+const BOARD_ST_LABEL = {
+  plan: 'Plan',
+  ursache: 'Ursache',
+  befund: 'Befund',
+  fix: 'Fix',
+  beleg: 'Beleg',
+  abnahme: 'Abnahme',
+};
 const BOARD_FILTERS = [
   { k: 'alle', t: 'Alle' },
   { k: 'wait', t: 'Wartet auf dich' },
+  { k: 'plan', t: 'Pläne' },
   { k: 'run', t: 'In Arbeit' },
   { k: 'stuck', t: 'Hängt > 48 h' },
   { k: 'ok', t: 'Abgenommen' },
@@ -120,6 +130,7 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('problemBoardBtn')?.setAttribute('aria-expanded', 'true');
     if (!this._boardKeyHandler) {
       this._boardKeyHandler = (ev) => {
+        if (this._boardKeys?.(ev)) return;
         if (
           ev.key === 'Escape' &&
           this._board?.open &&
@@ -154,10 +165,10 @@ Object.assign(CodemanApp.prototype, {
     const root = boardEl('div', 'pb-root');
     root.id = 'problemBoard';
     root.setAttribute('role', 'dialog');
-    root.setAttribute('aria-label', 'Problem-Board');
+    root.setAttribute('aria-label', 'Plan Board');
     root.hidden = true;
     const top = boardEl('header', 'pb-top');
-    const h1 = boardEl('h1', null, 'Problem-Board');
+    const h1 = boardEl('h1', null, 'Plan Board');
     h1.append(boardEl('span', null, ' · Taskwarrior'));
     const tw = boardEl('span', 'pb-badge');
     tw.id = 'pbTwState';
@@ -165,21 +176,29 @@ Object.assign(CodemanApp.prototype, {
     filters.id = 'pbFilters';
     filters.setAttribute('role', 'group');
     filters.setAttribute('aria-label', 'Filter');
+    const neu = boardEl('button', 'pb-chip primary', '＋ Plan');
+    neu.type = 'button';
+    neu.onclick = () => this._boardOpenDraft?.();
+    const find = boardEl('button', 'pb-chip', 'Suchen');
+    find.type = 'button';
+    find.title = 'Schnellsuche (Strg+K) · j/k blättern · a abnehmen · n nachbessern';
+    find.append(boardEl('kbd', null, 'Strg+K'));
+    find.onclick = () => this._boardOpenSearch?.();
     const reload = boardEl('button', 'pb-chip', 'Neu laden');
     reload.type = 'button';
     reload.onclick = () => this.loadBoard();
     const close = boardEl('button', 'pb-chip pb-close', 'Schließen ✕');
     close.type = 'button';
-    close.setAttribute('aria-label', 'Problem-Board schließen');
+    close.setAttribute('aria-label', 'Plan Board schließen');
     close.onclick = () => this.closeBoard();
-    top.append(h1, tw, filters, reload, close);
+    top.append(h1, tw, filters, neu, find, reload, close);
     const warn = boardEl('p', 'pb-banner');
     warn.id = 'pbBanner';
     warn.hidden = true;
     const app = boardEl('main', 'pb-app');
     const list = boardEl('nav', 'pb-list');
     list.id = 'pbList';
-    list.setAttribute('aria-label', 'Probleme');
+    list.setAttribute('aria-label', 'Tasks und Pläne');
     const board = boardEl('section', 'pb-board');
     board.setAttribute('aria-live', 'polite');
     const head = boardEl('div', 'pb-board-h');
@@ -298,7 +317,7 @@ Object.assign(CodemanApp.prototype, {
       if (b.error) text = b.error;
       else if (tw?.state === 'unconfigured') {
         text =
-          'Taskwarrior ist nicht verbunden (Wrapper v8 und Leseschlüssel fehlen noch). Gezeigt werden nur Probleme aus dem Board-Protokoll.';
+          'Taskwarrior ist nicht verbunden (Wrapper v8 und Leseschlüssel fehlen noch). Gezeigt werden nur Tasks und Pläne aus dem Board-Protokoll.';
       } else if (tw?.state === 'error' || tw?.state === 'stale') {
         text = `Taskwarrior nicht erreichbar${tw.state === 'stale' ? ', letzter Stand' : ''}: ${tw.error || 'unbekannter Fehler'}`;
       }
@@ -350,6 +369,11 @@ Object.assign(CodemanApp.prototype, {
   },
 
   _boardCatPill(c) {
+    if (c.category === 'plan') {
+      if (c.plan?.ueberfaellig) return boardEl('span', 'pb-pill warn', 'über 2 h nicht angenommen');
+      if (c.plan?.an) return boardEl('span', 'pb-pill plan', `zugewiesen an ${c.plan.an.name}`);
+      return boardEl('span', 'pb-pill plan', 'Plan');
+    }
     if (c.category === 'wait') return boardEl('span', 'pb-pill wait', 'wartet auf dich');
     if (c.category === 'ok') return boardEl('span', 'pb-pill ok', 'abgenommen');
     if (c.category === 'stuck') return boardEl('span', 'pb-pill warn', `hängt ${boardAge(c.lastActivity)}`);
@@ -360,7 +384,7 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const box = document.getElementById('pbList');
     if (!box) return;
-    box.replaceChildren(boardEl('h2', null, 'Probleme'));
+    box.replaceChildren(boardEl('h2', null, 'Tasks und Pläne'));
     if (!b.list) {
       box.append(boardEl('p', 'pb-note', 'Lädt …'));
       return;
@@ -379,6 +403,7 @@ Object.assign(CodemanApp.prototype, {
       const meta = boardEl('span', 'pb-meta');
       meta.append(this._boardCatPill(c), this._boardAgentEl(c.owner), boardEl('span', 'pb-mono', c.task.slice(0, 8)));
       if (c.joeOk) meta.append(boardEl('span', 'pb-pill tw', 'joe_ok'));
+      if (c.neuSeitAbnahme) meta.append(boardEl('span', 'pb-pill wait', 'neu seit Abnahme'));
       const waits = boardReworkWaits(c);
       if (waits) meta.append(boardEl('span', 'pb-pill warn', waits));
       btn.append(dots, meta);
@@ -396,8 +421,8 @@ Object.assign(CodemanApp.prototype, {
           'p',
           'pb-note',
           b.list.cards.length
-            ? 'Keine Probleme in diesem Filter.'
-            : 'Noch keine Probleme. Agenten tragen sie mit `codeman agent board …` ein.'
+            ? 'Nichts in diesem Filter.'
+            : 'Noch keine Tasks und Pläne. Agenten tragen Tasks mit `codeman agent board …` ein, du legst Pläne mit „＋ Plan“ an.'
         )
       );
     }
@@ -421,6 +446,7 @@ Object.assign(CodemanApp.prototype, {
     if (w) {
       const a = boardEl('button', 'pb-btn primary', 'Abnehmen');
       a.type = 'button';
+      a.id = 'pbHeadApprove';
       this._boardArmConfirm(a, () => this._boardClick('abnahme', 'Board (Kopfzeile)'));
       const r = boardEl('button', 'pb-btn danger', 'Nachbessern …');
       r.type = 'button';
@@ -444,14 +470,20 @@ Object.assign(CodemanApp.prototype, {
     acts.append(go);
     h.append(acts);
     const sub = boardEl('div', 'pb-sub');
-    sub.append(this._boardAgentEl(c.owner), boardEl('span', 'pb-mono', `Taskwarrior ${c.task}`));
+    const draftOnly = c.plan && !c.plan.tw && c.task === c.entwurf;
+    sub.append(
+      this._boardAgentEl(c.owner),
+      boardEl('span', 'pb-mono', draftOnly ? `Plan ${c.task} · noch kein Task` : `Taskwarrior ${c.task}`)
+    );
+    if (c.entwurf && c.entwurf !== c.task) sub.append(boardEl('span', 'pb-mono', `aus Plan ${c.entwurf.slice(0, 8)}`));
     if (c.abt) sub.append(boardEl('span', null, `Abteilung ${c.abt}`));
-    if (c.twMissing) sub.append(boardEl('span', 'pb-pill warn', 'nicht in der Taskwarrior-Liste'));
+    if (c.twMissing && !draftOnly) sub.append(boardEl('span', 'pb-pill warn', 'nicht in der Taskwarrior-Liste'));
     if (c.joeOk) sub.append(boardEl('span', 'pb-pill tw', 'joe_ok per Login · nur Anzeige, Absicherung ungeprüft'));
     const waits = boardReworkWaits(c);
     if (waits) sub.append(boardEl('span', 'pb-pill warn', waits));
     sub.append(boardEl('span', null, `letzte Änderung vor ${boardAge(c.lastActivity)}`));
     h.append(sub);
+    this._boardRenderExtras?.(h, d);
   },
 
   _renderBoardFlow() {
@@ -460,20 +492,23 @@ Object.assign(CodemanApp.prototype, {
     flow.replaceChildren();
     const d = this._boardCurrent();
     if (!d) return;
-    const nodes = d.flow.nodes;
+    const nodes = this._boardTimelineNodes ? this._boardTimelineNodes(d) : d.flow.nodes;
     const vertical = window.matchMedia('(max-width: 760px)').matches;
     const lanes = Math.max(0, ...nodes.map((n) => n.lane)) + 1;
+    // The plan column only for a problem that started as a draft.
+    const cols = d.flow.nodes.some((n) => n.station === 'plan') ? BOARD_ST : BOARD_ST.slice(1);
+    flow.classList.toggle('pb-flow--six', cols.length > 5);
     if (vertical) {
       flow.style.gridTemplateColumns = `repeat(${lanes}, 196px)`;
       flow.style.gridTemplateRows = '';
     } else {
-      flow.style.gridTemplateColumns = 'repeat(5, 196px)';
+      flow.style.gridTemplateColumns = `repeat(${cols.length}, var(--pb-col, 196px))`;
       flow.style.gridTemplateRows = `auto repeat(${lanes}, auto)`;
-      BOARD_ST.forEach((s, i) => {
+      cols.forEach((s, i) => {
         const c = boardEl('div', 'pb-colh', BOARD_ST_LABEL[s]);
         c.style.gridColumn = String(i + 1);
         c.style.gridRow = '1';
-        if (s === 'abnahme') c.append(boardEl('small', null, 'nur Joe'));
+        if (s === 'abnahme' || s === 'plan') c.append(boardEl('small', null, 'nur Joe'));
         flow.append(c);
       });
     }
@@ -482,7 +517,7 @@ Object.assign(CodemanApp.prototype, {
     flow.append(svg);
     const els = {};
     for (const n of nodes) {
-      const col = BOARD_ST.indexOf(n.station);
+      const col = cols.indexOf(n.station);
       const btn = boardEl('button', 'pb-node');
       btn.type = 'button';
       if (n.empty) btn.classList.add('empty');
@@ -501,9 +536,10 @@ Object.assign(CodemanApp.prototype, {
       if (n.ts) stl.append(boardEl('span', 'pb-mono', boardTime(n.ts, false)));
       btn.append(stl, boardEl('span', 'pb-nt', n.title));
       const nb = boardEl('span', 'pb-nb');
-      const who = n.autor?.name ?? (n.via ? 'Board-Klick' : null);
+      const who = n.autor?.name ?? (n.via ? (n.station === 'plan' ? 'Joe' : 'Board-Klick') : null);
       if (who) nb.append(boardEl('span', null, n.via ? `${who} · ${n.via}` : who));
       for (const r of n.refs || []) if (r.art === 'commit') nb.append(boardEl('span', 'pb-mono', r.sha.slice(0, 7)));
+      if (n.anhaenge?.length) nb.append(boardEl('span', null, `📎 ${n.anhaenge.length}`));
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
       if (nb.childNodes.length) btn.append(nb);
       const files = (n.refs || []).filter((r) => r.art === 'datei');
@@ -618,12 +654,16 @@ Object.assign(CodemanApp.prototype, {
     box.replaceChildren();
     const d = this._boardCurrent();
     if (!d) {
-      box.append(boardEl('p', 'pb-note', this._board.list ? 'Kein Problem gewählt.' : 'Lädt …'));
+      box.append(boardEl('p', 'pb-note', this._board.list ? 'Nichts gewählt.' : 'Lädt …'));
       return;
     }
     const c = d.card;
     const n = d.flow.nodes.find((x) => x.id === this._board.nid) || d.flow.nodes[0];
     if (!n) return;
+    if (n.station === 'plan' && this._boardRenderPlanDetail) {
+      this._boardRenderPlanDetail(box, d, n);
+      return;
+    }
     box.append(boardEl('div', 'pb-panel-h', `${BOARD_ST_LABEL[n.station]} · ${c.title}`));
     box.append(boardEl('h3', null, n.title));
     if (n.text) box.append(boardEl('p', 'pb-text', n.text));
@@ -770,12 +810,17 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const task = b?.task;
     if (!task) return;
+    // An approval is for the evidence on screen: the server refuses it if a newer beleg arrived.
+    const beleg =
+      art === 'abnahme'
+        ? [...(this._boardCurrent()?.flow.nodes ?? [])].reverse().find((n) => n.station === 'beleg' && !n.empty)?.id
+        : undefined;
     let res;
     try {
       res = await fetch(`/api/board/${encodeURIComponent(task)}/klick`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Codeman-Board-Ui': '1' },
-        body: JSON.stringify(text ? { art, ort, text } : { art, ort }),
+        body: JSON.stringify({ art, ort, ...(text ? { text } : {}), ...(beleg ? { beleg } : {}) }),
       });
     } catch {
       res = null;

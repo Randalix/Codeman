@@ -5,6 +5,14 @@
  *   codeman agent board ls [--abt X] [--haengt] [--json]
  *   codeman agent board show <task>
  *   codeman agent board ursache|befund|fix|beleg|notiz <task> "<text>" [--datei pfad]… [--commit sha[@repo]]…
+ *   codeman agent board annehmen <entwurf> [--task <uuid>] [--abt X] [--text "…"]
+ *
+ * `annehmen` takes a draft Joe assigned: it creates the Taskwarrior task with THIS agent's own
+ * wrapper (argv from $CODEMAN_TW_WRAPPER as a JSON array, or ~/.codeman/board-agent.json
+ * {"wrapper": [...]}) — the board server only reads Taskwarrior — and links its uuid to the
+ * plan. The add carries annotations.ns = sha1(title|neon.<abt>)[:8] (the wrapper adds no double)
+ * and plan = board-<id8>: only a task carrying this plan's mark is linked again. Without a wrapper,
+ * `--task <uuid>` links a task created elsewhere.
  *
  * Answers are one line (`ok beleg #4 (3f2a91c0)`): the board never lands in an agent's
  * context whole. There is deliberately NO verb for approval or rework: those are Joe's clicks
@@ -14,9 +22,11 @@
  * 5 rate limit.
  */
 
-import { existsSync, statSync } from 'node:fs';
-import { hostname } from 'node:os';
-import { resolve as resolvePath } from 'node:path';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
+import { join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
 import { describeFailure, type AgentDeps } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
@@ -33,7 +43,7 @@ interface CardRow {
   task: string;
   title: string;
   abt: string | null;
-  category: 'wait' | 'run' | 'stuck' | 'ok';
+  category: 'plan' | 'wait' | 'run' | 'stuck' | 'ok';
   dots: string[];
   owner: { name: string; session: { id: string; status: string } | null } | null;
   lastActivity: string | null;
@@ -52,6 +62,7 @@ interface FlowNodeRow {
 }
 
 const CATEGORY_WORD: Record<CardRow['category'], string> = {
+  plan: 'plan',
   wait: 'wartet-auf-joe',
   run: 'in-arbeit',
   stuck: 'haengt',
@@ -76,7 +87,7 @@ function codeFor(status: number): number {
 }
 
 function stationMarks(dots: string[]): string {
-  const letters = ['U', 'B', 'F', 'E', 'A'];
+  const letters = ['P', 'U', 'B', 'F', 'E', 'A'];
   return dots.map((d, i) => (d ? letters[i] : '·')).join('');
 }
 
@@ -101,7 +112,7 @@ export async function agentBoardLs(deps: AgentDeps, options: { abt?: string; hae
   if (data.tw.state !== 'ok')
     out(deps, palette.muted(`taskwarrior: ${data.tw.state}${data.tw.error ? ` (${data.tw.error})` : ''}`));
   if (cards.length === 0) {
-    out(deps, palette.muted('(keine Probleme)'));
+    out(deps, palette.muted('(keine Tasks oder Pläne)'));
     return BOARD_EXIT.ok;
   }
   for (const c of cards) {
@@ -200,20 +211,185 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
   return BOARD_EXIT.ok;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** One wrapper call: JSON on stdin, JSON on stdout. */
+export type WrapperCall = (
+  argv: string[],
+  req: Record<string, unknown>
+) => Promise<{ code: number; json: Record<string, unknown> | null; raw: string }>;
+
+const callWrapper: WrapperCall = (argv, req) =>
+  new Promise((done) => {
+    const child = execFile(argv[0], argv.slice(1), { timeout: 70_000, maxBuffer: 4 << 20 }, (err, stdout) => {
+      const code = err
+        ? typeof (err as { code?: unknown }).code === 'number'
+          ? (err as { code: number }).code
+          : 1
+        : 0;
+      let json: Record<string, unknown> | null = null;
+      try {
+        json = JSON.parse(String(stdout)) as Record<string, unknown>;
+      } catch {
+        /* not JSON */
+      }
+      done({ code, json, raw: String(stdout).slice(0, 300) });
+    });
+    // A wrapper that exits before reading stdin must not kill the CLI with EPIPE; its exit code reports.
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(JSON.stringify(req));
+  });
+
+/** The agent's own wrapper argv: $CODEMAN_TW_WRAPPER (JSON array) or ~/.codeman/board-agent.json. */
+export function wrapperArgv(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string[] | null {
+  const ok = (v: unknown): v is string[] =>
+    Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && x.length > 0);
+  if (env.CODEMAN_TW_WRAPPER) {
+    try {
+      const v: unknown = JSON.parse(env.CODEMAN_TW_WRAPPER);
+      return ok(v) ? v : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const cfg = JSON.parse(readFileSync(join(home, '.codeman', 'board-agent.json'), 'utf8')) as { wrapper?: unknown };
+    return ok(cfg.wrapper) ? cfg.wrapper : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The idempotency key the wrapper knows: 8 hex of sha1(title|project). */
+export function nsOf(titel: string, abt: string): string {
+  return createHash('sha1').update(`${titel}|neon.${abt}`).digest('hex').slice(0, 8);
+}
+
+/** A uuid in a wrapper answer: ergebnis.uuid, ergebnis as a string, or the first uuid in it. */
+function uuidIn(v: unknown): string | null {
+  if (typeof v === 'string')
+    return v.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?.[0] ?? null;
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    if (typeof o.uuid === 'string' && UUID.test(o.uuid)) return o.uuid;
+    return uuidIn(JSON.stringify(v));
+  }
+  return null;
+}
+
+export interface AnnehmenOptions {
+  entwurf: string;
+  task?: string;
+  abt?: string;
+  text?: string;
+  wrapper?: string[] | null;
+  call?: WrapperCall;
+}
+
+export async function agentBoardAnnehmen(deps: AgentDeps, o: AnnehmenOptions): Promise<number> {
+  const path = `/api/board/${encodeURIComponent(o.entwurf)}/annahme`;
+  if (o.task !== undefined && !UUID.test(o.task)) {
+    return failWith(deps, '--task needs the full Taskwarrior uuid (36 characters)', BOARD_EXIT.refused);
+  }
+  // 1. Ask the board first: assigned to me, not yet accepted? (No task is created on a refusal.)
+  const check = await deps.request(deps.ctx, { method: 'POST', path, body: { pruefen: true } });
+  if (!check.json?.success) return failWith(deps, describeFailure(check), codeFor(check.status));
+  const info = check.json.data as { task: string; titel: string; abt: string | null; name: string };
+  let tw = o.task ?? null;
+  let linked = false;
+  if (!tw) {
+    const argv = o.wrapper === undefined ? wrapperArgv() : o.wrapper;
+    if (!argv) {
+      return failWith(
+        deps,
+        'no Taskwarrior wrapper set up here ($CODEMAN_TW_WRAPPER or ~/.codeman/board-agent.json {"wrapper":[…]}); create the task elsewhere and pass --task <uuid>',
+        BOARD_EXIT.refused
+      );
+    }
+    const abt = o.abt ?? info.abt;
+    if (!abt) return failWith(deps, 'the draft has no department: pass --abt (welt, fahrzeuge, …)', BOARD_EXIT.refused);
+    const text = (o.text ?? info.titel).replace(/\s+/g, ' ').trim();
+    if (text.length > 100) {
+      return failWith(
+        deps,
+        'title longer than 100 characters for Taskwarrior: pass a shorter --text',
+        BOARD_EXIT.refused
+      );
+    }
+    const ns = nsOf(text, abt);
+    const call = o.call ?? callWrapper;
+    const add = await call(argv, {
+      cmd: 'add',
+      abt,
+      text,
+      tags: ['problem'],
+      owner: info.name,
+      annotations: { ns, plan: `board-${info.task.slice(0, 8)}`, owner: info.name },
+    });
+    tw = add.code === 0 && add.json?.ok ? uuidIn(add.json.ergebnis) : null;
+    if (!tw) {
+      // The task may exist already from an earlier, interrupted annehmen of THIS plan: link it
+      // instead of failing. Matched only by our own plan annotation, never by title or ns alone
+      // (another plan with the same title must not be swallowed). One read, no loop.
+      if (add.code === 5 || add.code === 3) {
+        return failWith(
+          deps,
+          `wrapper exit ${add.code}: ${String(add.json?.fehler ?? add.raw)} (do not retry in a loop)`,
+          BOARD_EXIT.refused
+        );
+      }
+      const list = await call(argv, { cmd: 'list', abt, tag: 'problem', limit: 200 });
+      const rows = Array.isArray(list.json?.ergebnis) ? (list.json.ergebnis as Record<string, unknown>[]) : [];
+      const mark = `board-${info.task.slice(0, 8)}`;
+      const hit = rows.find((r) => JSON.stringify(r.annotations ?? '').includes(mark));
+      tw = hit && typeof hit.uuid === 'string' && UUID.test(hit.uuid) ? hit.uuid : null;
+      linked = !!tw;
+      if (!tw) {
+        return failWith(
+          deps,
+          `wrapper add failed (exit ${add.code}: ${String(add.json?.fehler ?? add.raw)}); no task of this plan in neon.${abt}. Same title as another task? Pass a different --text, or --task <uuid>`,
+          BOARD_EXIT.error
+        );
+      }
+    }
+  }
+  // 2. Link the task to the draft.
+  const res = await deps.request(deps.ctx, { method: 'POST', path, body: { tw } });
+  if (!res.json?.success) {
+    return failWith(
+      deps,
+      // 409: the plan is taken meanwhile, or the task belongs to another plan; --task would fail the same way.
+      res.status === 409
+        ? `linking task ${tw.slice(0, 8)} refused: ${describeFailure(res)} – if it belongs to another plan, pass a different --text`
+        : `task ${tw} exists but linking failed: ${describeFailure(res)} – retry with --task ${tw}`,
+      codeFor(res.status)
+    );
+  }
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ entwurf: info.task, tw, vorhanden: linked || !!o.task }));
+    return BOARD_EXIT.ok;
+  }
+  out(
+    deps,
+    `ok angenommen ${info.task.slice(0, 8)} → Aufgabe ${tw.slice(0, 8)}${linked ? ' (gab es schon, verknüpft)' : o.task ? ' (verknüpft)' : ' (angelegt)'}`
+  );
+  return BOARD_EXIT.ok;
+}
+
 const collect = (v: string, prev: string[] = []) => [...prev, v];
 
 export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Problem board (Taskwarrior tag problem): ls, show, and write a station: ursache, befund, fix, beleg, notiz. Approval is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), annehmen a plan. Approval is Joe's click in the browser, never a CLI verb"
     );
 
   board
     .command('ls', { isDefault: true })
-    .description('Problems, one line each: id, stations (U B F E A), state, age, owner, title')
+    .description('Tasks and plans, one line each: id, stations (P U B F E A), state, age, owner, title')
     .option('--abt <abt>', 'Only this department (welt, fahrzeuge, …)')
-    .option('--haengt', 'Only problems without a new entry for 48 h')
+    .option('--haengt', 'Only tasks without a new entry for 48 h')
     .option('--json', 'Machine-readable output')
     // `ls` is the default, so an unknown verb (`board abnahme …`) would land here: refuse it.
     .argument('[unknown...]')
@@ -222,7 +398,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = unknown[0] === 'abnahme' || unknown[0] === 'nachbessern';
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, annehmen)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -233,9 +409,24 @@ export function registerBoardCommands(agent: Command, run: Run): void {
 
   board
     .command('show <task>')
-    .description('One problem as 3-6 lines (task = uuid or unique prefix)')
+    .description('One task or plan as 3-6 lines (uuid or unique prefix)')
     .option('--json', 'Machine-readable output (full flow)')
     .action((task: string, opts: { json?: boolean }) => run(Boolean(opts.json), (deps) => agentBoardShow(deps, task)));
+
+  board
+    .command('annehmen <plan>')
+    .description(
+      'Accept a plan assigned to you: creates the Taskwarrior task with your wrapper (or links --task) and links it'
+    )
+    .option('--task <uuid>', 'Link this existing Taskwarrior task instead of creating one')
+    .option('--abt <abt>', 'Department, when the draft has none')
+    .option('--text <text>', 'Task title for Taskwarrior (≤ 100), when the draft title does not fit')
+    .option('--json', 'Machine-readable output')
+    .action((entwurf: string, opts: { task?: string; abt?: string; text?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) =>
+        agentBoardAnnehmen(deps, { entwurf, task: opts.task, abt: opts.abt, text: opts.text })
+      )
+    );
 
   const help: Record<WriteVerb, string> = {
     ursache: 'Cause',
@@ -250,7 +441,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       .description(`${help[verb]}; first line is the title. One line back`)
       .option('--datei <pfad>', 'File as reference (repeatable); checked here, stored with this host', collect)
       .option('--commit <sha[@repo]>', 'Commit as reference (repeatable)', collect)
-      .option('--titel <titel>', 'Problem title, shown only while Taskwarrior does not know the task')
+      .option('--titel <titel>', 'Task title, shown only while Taskwarrior does not know the task')
       .option('--json', 'Machine-readable output')
       .action(
         (
