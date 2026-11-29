@@ -29,6 +29,7 @@ import {
   quellGrenzen,
   twToIso,
   WRAPPER_ANN_MAX,
+  WRAPPER_TEXT_MAX,
   type ImportTask,
 } from '../src/board/board-import.js';
 import { parseArgs, runImport, serverProblem } from '../src/board-import.js';
@@ -393,8 +394,8 @@ describe('limits of the source (wrapper v8.5)', () => {
     }));
     const tasks = parse(
       task({ uuid: A, annotations: viele }),
-      task({ uuid: B, annotations: [{ description: 'lang und abgeschnitten …' }] }),
-      task({ uuid: C, annotations: [{ description: 'kurz' }] })
+      task({ uuid: B, annotations: [{ description: 'x'.repeat(WRAPPER_TEXT_MAX) }] }),
+      task({ uuid: C, annotations: [{ description: 'kurz …' }, { description: 'y'.repeat(WRAPPER_TEXT_MAX - 1) }] })
     );
     const g = quellGrenzen(tasks);
     expect(g.annotationenAmLimit).toBe(1);

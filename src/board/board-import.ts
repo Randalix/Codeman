@@ -612,16 +612,17 @@ export function applyPlan(plan: ImportPlan, store: BoardStore): ApplyResult {
   return res;
 }
 
-/** Wrapper v8.5 limits (Plattform): at most this many annotations per task, each text shortened. */
+/** Wrapper v8.5 limits (Plattform, OUT_ANN_N): only the first this many annotations of a task. */
 export const WRAPPER_ANN_MAX = 20;
-/** How the wrapper marks a shortened text, as far as known; a match is counted as "probably cut". */
-const GEKUERZT_RE = /(…|\.\.\.|\[gekürzt\]|\[truncated\])\s*$/i;
+/** Wrapper v8.5 (OUT_ANN_MAX): description and annotation texts cut hard at this length, unmarked. */
+export const WRAPPER_TEXT_MAX = 320;
+const amTextLimit = (x: string): boolean => x.length >= WRAPPER_TEXT_MAX;
 
 /** What the source could not deliver: shown in the probe report so Joe decides before `--tw-aus`. */
 export interface QuellGrenzen {
-  /** Tasks with exactly the wrapper's maximum of annotations: older ones are probably missing. */
+  /** Tasks with exactly the wrapper's maximum of annotations: further ones are probably missing. */
   annotationenAmLimit: number;
-  /** Tasks with at least one annotation that ends like a shortened text. */
+  /** Tasks whose title or an annotation has exactly the wrapper's text limit (cut, unmarked). */
   textVermutlichGekuerzt: number;
   /** Up to 10 uuids per kind, for a look in Taskwarrior. */
   beispiele: { annotationenAmLimit: string[]; textVermutlichGekuerzt: string[] };
@@ -632,16 +633,21 @@ export interface QuellGrenzen {
 
 export function quellGrenzen(tasks: readonly ImportTask[]): QuellGrenzen {
   const amLimit = tasks.filter((t) => t.annotations.length >= WRAPPER_ANN_MAX);
-  const gekuerzt = tasks.filter((t) => t.annotations.some((a) => GEKUERZT_RE.test(a.description)));
+  const gekuerzt = tasks.filter(
+    (t) => amTextLimit(t.description) || t.annotations.some((a) => amTextLimit(a.description))
+  );
   const mitDepends = tasks.filter((t) => t.depends.length > 0).length;
   const hinweise: string[] = [];
   if (tasks.length && mitDepends === 0)
     hinweise.push('Die Quelle liefert keine Abhängigkeiten (depends): aus Taskwarrior entstehen keine braucht-Zeilen.');
   if (amLimit.length)
     hinweise.push(
-      `${amLimit.length} Aufgabe(n) mit ${WRAPPER_ANN_MAX} Annotationen (Wrapper-Grenze): ältere Annotationen fehlen vermutlich.`
+      `${amLimit.length} Aufgabe(n) mit ${WRAPPER_ANN_MAX} Annotationen (Wrapper-Grenze): weitere Annotationen fehlen vermutlich.`
     );
-  if (gekuerzt.length) hinweise.push(`${gekuerzt.length} Aufgabe(n) mit vermutlich gekürztem Annotationstext.`);
+  if (gekuerzt.length)
+    hinweise.push(
+      `${gekuerzt.length} Aufgabe(n) mit Titel oder Annotation von genau ${WRAPPER_TEXT_MAX} Zeichen: vermutlich gekürzt.`
+    );
   return {
     annotationenAmLimit: amLimit.length,
     textVermutlichGekuerzt: gekuerzt.length,
