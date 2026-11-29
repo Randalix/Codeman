@@ -441,6 +441,8 @@ describe('board umzug', () => {
       const e1 = run('--daten', board, '--echt', '--backup', tarFile, '--zuordnung', zu);
       expect(e1.status).toBe(0);
       expect(e1.stdout).toContain('9 kopiert');
+      expect(e1.stdout).toMatch(/^tar-sha256: [0-9a-f]{64}$/m);
+      expect(e1.stdout).toContain(`tar-sha256: ${sha256Datei(tarFile)}`);
       const e2 = run('--daten', board, '--echt', '--backup', join(tmp, 'zweit.tar'));
       expect(e2.status).toBe(0);
       expect(e2.stdout).toContain('Nichts zu tun');

@@ -28,6 +28,19 @@ const STRAY = 'dddddddd-4444-4444-8444-444444444444';
 const UIW = 'eeeeeeee-5555-4555-8555-555555555555';
 const TW1 = '3f2a91c0-1111-4111-8111-000000000001';
 
+/** Switchable budgets for the K2 test: the general one can refuse, the `neu` one counts what it was asked. */
+const budget = { general: true, neuTaken: 0 };
+/** 10 per key and hour like the real one, and counts every ask. */
+class CountingNeu {
+  private readonly per = new Map<string, number>();
+  take(key: string): boolean {
+    budget.neuTaken++;
+    const n = (this.per.get(key) ?? 0) + 1;
+    this.per.set(key, n);
+    return n <= 10;
+  }
+}
+
 describe('board cards (routes)', () => {
   let app: FastifyInstance;
   let ctx: MockRouteContext;
@@ -95,7 +108,14 @@ describe('board cards (routes)', () => {
       Date.now,
       () => loadProjects(cfg)
     );
-    registerBoardRoutes(app, ctx as never, { store, service });
+    budget.general = true;
+    budget.neuTaken = 0;
+    registerBoardRoutes(app, ctx as never, {
+      store,
+      service,
+      limiter: { take: () => budget.general } as never,
+      limiterNeu: new CountingNeu() as never,
+    });
     app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
       const p = payload as { success?: unknown; errorCode?: unknown } | null;
       if (p && p.success === false && reply.statusCode === 200 && typeof p.errorCode === 'string') {
@@ -283,6 +303,15 @@ describe('board cards (routes)', () => {
     expect(r.statusCode).toBe(429);
     expect(r.json().error).toContain('10 per hour');
     expect((await post('/api/board/karte', { titel: 'L10', abt: 'welt' })).statusCode).toBe(200);
+  });
+
+  it('K2: a refusal of the general budget does not spend one of the new cards per hour', async () => {
+    budget.general = false;
+    expect((await post('/api/board/karte', { titel: 'K2', abt: 'ui' }, asKoord)).statusCode).toBe(429);
+    expect(budget.neuTaken).toBe(0);
+    budget.general = true;
+    expect((await post('/api/board/karte', { titel: 'K2', abt: 'ui' }, asKoord)).statusCode).toBe(200);
+    expect(budget.neuTaken).toBe(1);
   });
 
   it('list: ntask filters (abt, status, tag, projekt, limit, offset, seit_tage) and their limits', async () => {
