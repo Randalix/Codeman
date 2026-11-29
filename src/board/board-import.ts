@@ -232,6 +232,8 @@ export interface Kandidat {
   vorschlag_bezug: string[];
   kontext: string;
   zitat_typ: 'annotation' | 'tag';
+  /** A pointer for Joe, never a claim: the tag joe_ok is the one marker agents cannot set or remove. */
+  hinweis?: string;
 }
 export interface Konflikt {
   uuid: string;
@@ -565,6 +567,7 @@ function collectKandidaten(t: ImportTask, out: Kandidat[], praefixBelegt: boolea
       vorschlag_bezug: [`karte:${t.uuid}`],
       kontext: t.description,
       zitat_typ: typ,
+      ...(typ === 'tag' ? { hinweis: 'Tag joe_ok (laut Plattform verlässlicher)' } : {}),
     };
   };
   for (const a of t.annotations)
