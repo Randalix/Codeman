@@ -42,6 +42,7 @@ const BOARD_FILTERS = [
   { k: 'run', t: 'In Arbeit' },
   { k: 'stuck', t: 'Hängt > 48 h' },
   { k: 'ok', t: 'Abgenommen' },
+  { k: 'anm', t: 'Offene Anmerkungen' },
 ];
 const BOARD_SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -131,6 +132,18 @@ Object.assign(CodemanApp.prototype, {
     if (!this._boardKeyHandler) {
       this._boardKeyHandler = (ev) => {
         if (this._boardKeys?.(ev)) return;
+        // Escape in a text field leaves the field, it does not close the board.
+        const t = ev.target;
+        if (
+          ev.key === 'Escape' &&
+          this._board?.open &&
+          t &&
+          document.getElementById('problemBoard')?.contains(t) &&
+          (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))
+        ) {
+          t.blur();
+          return;
+        }
         if (
           ev.key === 'Escape' &&
           this._board?.open &&
@@ -220,7 +233,10 @@ Object.assign(CodemanApp.prototype, {
       s.append(boardEl('b', cls), document.createTextNode(t));
       legend.append(s);
     }
-    board.append(head, scroll, legend);
+    const comments = boardEl('section', 'pb-comments');
+    comments.id = 'pbComments';
+    comments.setAttribute('aria-label', 'Anmerkungen');
+    board.append(head, scroll, legend, comments);
     const detail = boardEl('aside', 'pb-detail');
     detail.id = 'pbDetail';
     detail.setAttribute('aria-label', 'Details');
@@ -284,6 +300,7 @@ Object.assign(CodemanApp.prototype, {
   _boardVisibleCards() {
     const b = this._board;
     const cards = b.list?.cards ?? [];
+    if (b.filter === 'anm') return cards.filter((c) => c.offeneAnmerkungen > 0);
     return b.filter === 'alle' ? cards : cards.filter((c) => c.category === b.filter);
   },
 
@@ -296,6 +313,7 @@ Object.assign(CodemanApp.prototype, {
     this._renderBoardHead();
     this._renderBoardFlow();
     this._renderBoardDetail();
+    this._boardRenderComments?.();
   },
 
   _renderBoardTop() {
@@ -329,7 +347,12 @@ Object.assign(CodemanApp.prototype, {
     box.replaceChildren();
     const cards = b.list?.cards ?? [];
     for (const f of BOARD_FILTERS) {
-      const n = f.k === 'alle' ? cards.length : cards.filter((c) => c.category === f.k).length;
+      const n =
+        f.k === 'alle'
+          ? cards.length
+          : f.k === 'anm'
+            ? cards.filter((c) => c.offeneAnmerkungen > 0).length
+            : cards.filter((c) => c.category === f.k).length;
       const btn = boardEl('button', 'pb-chip', f.t);
       btn.type = 'button';
       btn.setAttribute('aria-pressed', String(b.filter === f.k));
@@ -404,6 +427,15 @@ Object.assign(CodemanApp.prototype, {
       meta.append(this._boardCatPill(c), this._boardAgentEl(c.owner), boardEl('span', 'pb-mono', c.task.slice(0, 8)));
       if (c.joeOk) meta.append(boardEl('span', 'pb-pill tw', 'joe_ok'));
       if (c.neuSeitAbnahme) meta.append(boardEl('span', 'pb-pill wait', 'neu seit Abnahme'));
+      if (c.offeneAnmerkungen > 0) {
+        meta.append(
+          boardEl(
+            'span',
+            'pb-pill anm',
+            `${c.offeneAnmerkungen} ${c.offeneAnmerkungen === 1 ? 'Anmerkung' : 'Anmerkungen'}`
+          )
+        );
+      }
       const waits = boardReworkWaits(c);
       if (waits) meta.append(boardEl('span', 'pb-pill warn', waits));
       btn.append(dots, meta);
@@ -540,6 +572,8 @@ Object.assign(CodemanApp.prototype, {
       if (who) nb.append(boardEl('span', null, n.via ? `${who} · ${n.via}` : who));
       for (const r of n.refs || []) if (r.art === 'commit') nb.append(boardEl('span', 'pb-mono', r.sha.slice(0, 7)));
       if (n.anhaenge?.length) nb.append(boardEl('span', null, `📎 ${n.anhaenge.length}`));
+      const anm = (d.kommentare || []).filter((k) => k.ref === n.id && k.status !== 'erledigt').length;
+      if (anm) nb.append(boardEl('span', 'pb-anm-n', `💬 ${anm}`));
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
       if (nb.childNodes.length) btn.append(nb);
       const files = (n.refs || []).filter((r) => r.art === 'datei');
@@ -555,6 +589,7 @@ Object.assign(CodemanApp.prototype, {
           this._board.nid = n.id;
           this._renderBoardFlow();
           this._renderBoardDetail();
+          this._boardRenderComments?.();
         };
       flow.append(btn);
       els[n.id] = btn;

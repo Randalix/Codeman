@@ -6,6 +6,8 @@ import {
   agentBoardShow,
   agentBoardWrite,
   agentBoardAnnehmen,
+  agentBoardAnmerkungen,
+  agentBoardKommentar,
   nsOf,
   wrapperArgv,
   registerBoardCommands,
@@ -166,7 +168,20 @@ describe('agent board commands', () => {
       ran = true;
     });
     const names = agent.commands.find((c) => c.name() === 'board')!.commands.map((c) => c.name());
-    expect(names).toEqual(['ls', 'show', 'annehmen', 'ursache', 'befund', 'fix', 'beleg', 'notiz']);
+    expect(names).toEqual([
+      'ls',
+      'show',
+      'anmerkungen',
+      'antwort',
+      'erledigt',
+      'kommentar',
+      'annehmen',
+      'ursache',
+      'befund',
+      'fix',
+      'beleg',
+      'notiz',
+    ]);
     const before = process.exitCode;
     const origErr = console.error;
     console.error = () => {};
@@ -289,5 +304,55 @@ describe('agent board annehmen', () => {
     ]);
     expect(wrapperArgv({ CODEMAN_TW_WRAPPER: 'ssh t@h' }, '/nonexistent')).toBeNull();
     expect(wrapperArgv({}, '/nonexistent')).toBeNull();
+  });
+});
+
+describe('agent board annotations', () => {
+  const K = 'c0c0c0c0-1111-4111-8111-00000000000c';
+  it('anmerkungen: one line each, with the answer hint; --alle asks for every one', async () => {
+    const x = deps({
+      json: {
+        success: true,
+        data: {
+          anmerkungen: [
+            {
+              kid: K,
+              task: T1,
+              titel: 'Kegel-Ringe',
+              knoten: 'Fix 2',
+              text: 'Bei 0:13 noch sichtbar',
+              wer: 'Joe',
+              status: 'offen',
+              antworten: 0,
+              an: 'welt-w2',
+              hinweis: null,
+            },
+          ],
+        },
+      },
+    });
+    expect(await agentBoardAnmerkungen(x.d)).toBe(BOARD_EXIT.ok);
+    expect(x.calls[0].path).toBe('/api/board/anmerkungen');
+    expect(x.out[0]).toBe('c0c0c0c0  3f2a91c0 Fix 2  offen   Joe: Bei 0:13 noch sichtbar');
+    expect(x.out[1]).toContain('codeman agent board antwort <kid>');
+    const y = deps({ json: { success: true, data: { anmerkungen: [] } } });
+    await agentBoardAnmerkungen(y.d, { alle: true });
+    expect(y.calls[0].path).toBe('/api/board/anmerkungen?alle=1');
+    expect(y.out[0]).toContain('keine offenen Anmerkungen');
+  });
+
+  it('kommentar/antwort/erledigt: right endpoint, one line back with the recipient', async () => {
+    const x = deps({ json: { success: true, data: { kid: K, task: T1, an: 'welt-w2', hinweis: null } } });
+    await agentBoardKommentar(x.d, { art: 'kommentar', id: '3f2a', text: 'siehe auch', knoten: K });
+    expect(x.calls[0]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/3f2a/kommentar',
+      body: { text: 'siehe auch', ref: K },
+    });
+    expect(x.out[0]).toBe('ok Anmerkung c0c0c0c0 an 3f2a91c0 → welt-w2');
+    const y = deps({ json: { success: true, data: { kid: K, task: T1 } } });
+    await agentBoardKommentar(y.d, { art: 'erledigt', id: 'c0c0' });
+    expect(y.calls[0].path).toBe('/api/board/kommentar/c0c0/erledigt');
+    expect(y.out[0]).toBe('ok erledigt c0c0c0c0 an 3f2a91c0');
   });
 });

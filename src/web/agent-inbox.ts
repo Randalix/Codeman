@@ -187,7 +187,23 @@ export class AgentInbox {
     if (removed === 0) return 0;
     this.store(sessionId, kept);
     this.onChange?.();
+    const gone = queue.filter((m) => drop.has(m.id)).map((m) => m.id);
+    for (const fn of this.ackListeners) {
+      try {
+        fn(sessionId, gone);
+      } catch {
+        /* a listener never breaks an ack */
+      }
+    }
     return removed;
+  }
+
+  private readonly ackListeners = new Set<(sessionId: string, ids: string[]) => void>();
+
+  /** Called with the ids a receiver acknowledged (not on expiry or drop). Returns an unsubscribe. */
+  onAck(fn: (sessionId: string, ids: string[]) => void): () => void {
+    this.ackListeners.add(fn);
+    return () => this.ackListeners.delete(fn);
   }
 
   /** Per-session counts for every inbox that holds anything. Never blocks. */

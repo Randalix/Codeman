@@ -1,0 +1,112 @@
+/**
+ * @fileoverview Annotations on Plan Board cards (downstream, Randalix fork).
+ *
+ * A comment is a protocol entry `kommentar` on the card's own file, optionally about one flow
+ * node (`ref` = entry id). Answers (`antwort`) and "done" (`erledigt`) point at the comment by
+ * `ref`. The server records each delivery (`zugestellt`, with the mailbox message id) and when
+ * the receiver saw it (`gesehen`: post acked, or the recipient answered). Status: erledigt > gesehen > offen.
+ *
+ * Routing and delivery live in board-comment-mailer.ts; this module only derives.
+ * A comment is never Joe's word for a gate, whoever wrote it.
+ */
+
+import type { BoardAuthor, BoardEntry } from './board-store.js';
+
+export type KommentarStatus = 'offen' | 'gesehen' | 'erledigt';
+
+export interface BoardAntwort {
+  id: string;
+  ts: string;
+  text: string;
+  autor: BoardAuthor | null;
+  quelle?: 'browser-ui' | 'api';
+}
+
+export interface BoardKommentar {
+  id: string;
+  task: string;
+  ts: string;
+  text: string;
+  /** The flow node it is about, or null for the whole card. */
+  ref: string | null;
+  /** The agent session that wrote it; null = a board click (Joe, by the UI's own marking). */
+  autor: BoardAuthor | null;
+  quelle?: 'browser-ui' | 'api';
+  status: KommentarStatus;
+  erledigt: { ts: string; von: string } | null;
+  antworten: BoardAntwort[];
+  /** The newest delivery: to whom, when, which message. */
+  zugestellt: { an: { session: string; name: string }; ts: string; post: string | null; erneut: boolean } | null;
+}
+
+/** A name for who wrote an entry: the session's name, or "Joe" for a board click. */
+export function wer(e: { autor: BoardAuthor | null }): string {
+  return e.autor ? e.autor.name : 'Joe';
+}
+
+/** Every comment on a card, oldest first, with answers, delivery and status. */
+export function deriveComments(entries: readonly BoardEntry[]): BoardKommentar[] {
+  const byId = new Map<string, BoardKommentar>();
+  const out: BoardKommentar[] = [];
+  const seen = new Set<string>();
+  for (const e of entries) {
+    if (e.station === 'kommentar') {
+      const k: BoardKommentar = {
+        id: e.id,
+        task: e.task,
+        ts: e.ts,
+        text: e.text,
+        ref: e.ref ?? null,
+        autor: e.autor,
+        ...(e.klick ? { quelle: e.klick.quelle } : {}),
+        status: 'offen',
+        erledigt: null,
+        antworten: [],
+        zugestellt: null,
+      };
+      byId.set(e.id, k);
+      out.push(k);
+      continue;
+    }
+    if ((e.station === 'antwort' || e.station === 'erledigt') && e.ref) {
+      const k = byId.get(e.ref);
+      if (!k) continue;
+      if (e.station === 'antwort') {
+        k.antworten.push({
+          id: e.id,
+          ts: e.ts,
+          text: e.text,
+          autor: e.autor,
+          ...(e.klick ? { quelle: e.klick.quelle } : {}),
+        });
+      } else if (!k.erledigt) {
+        k.erledigt = { ts: e.ts, von: wer(e) };
+      }
+      continue;
+    }
+    if (e.station === 'zugestellt' && e.kids && e.an) {
+      for (const id of e.kids) {
+        const k = byId.get(id);
+        if (k) k.zugestellt = { an: e.an, ts: e.ts, post: e.post ?? null, erneut: !!e.erneut };
+      }
+      continue;
+    }
+    if (e.station === 'gesehen' && e.kids) for (const id of e.kids) seen.add(id);
+  }
+  for (const k of out) {
+    if (k.erledigt) k.status = 'erledigt';
+    // Seen = a `gesehen` record: the receiver acked the post, or answered (the route records it).
+    else if (seen.has(k.id)) k.status = 'gesehen';
+  }
+  return out;
+}
+
+export function openComments(list: readonly BoardKommentar[]): BoardKommentar[] {
+  return list.filter((k) => k.status !== 'erledigt');
+}
+
+/** One line of at most `max` characters: whitespace folded, the rest cut with "…". */
+export function oneLine(text: string, max = 200): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}

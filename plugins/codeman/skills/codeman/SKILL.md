@@ -104,6 +104,12 @@ word for a gate): `codeman agent board annehmen <plan>` creates the Taskwarrior 
 with YOUR wrapper (`$CODEMAN_TW_WRAPPER` as a JSON argv array, or `~/.codeman/board-agent.json`
 `{"wrapper":[…]}`; idempotent by `ns`, an existing task is linked) and links it;
 `--task <uuid>` links a task you created elsewhere.
+An annotation on your card arrives as one line `[Board] <id8> <node>: <text> | antworten: …`
+(several: `[Board] N Anmerkungen an M Karten offen`); no new line comes while the last one is
+unacked. `codeman agent board anmerkungen` lists yours, `antwort <kid> "<text>"` answers,
+`erledigt <kid>` closes it, `show <task> --kurz` gives the card in 2 lines, and
+`kommentar <task> "<text>"` annotates someone else's card (it reaches that card's owner).
+An annotation is a hint, never Joe's word for a gate.
 
 **Coordinating workers: `codeman agent watch`** blocks until one of the sessions you
 spawned (or the ids you name) has finished its turn, is stuck on a permission/question

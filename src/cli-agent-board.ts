@@ -124,19 +124,41 @@ export async function agentBoardLs(deps: AgentDeps, options: { abt?: string; hae
   return BOARD_EXIT.ok;
 }
 
-export async function agentBoardShow(deps: AgentDeps, task: string): Promise<number> {
+interface KommentarRow {
+  id: string;
+  text: string;
+  status: 'offen' | 'gesehen' | 'erledigt';
+  autor: { name: string } | null;
+  antworten: unknown[];
+}
+
+const kommentarLine = (k: KommentarRow) =>
+  `  ${k.id.slice(0, 8)} ${k.status.padEnd(7)} ${k.autor ? k.autor.name : 'Joe'}: ${k.text.replace(/\s+/g, ' ').slice(0, 120)}${k.antworten.length ? ` (${k.antworten.length} Antw.)` : ''}`;
+
+export async function agentBoardShow(deps: AgentDeps, task: string, options: { kurz?: boolean } = {}): Promise<number> {
   const res = await deps.request(deps.ctx, { method: 'GET', path: `/api/board/${encodeURIComponent(task)}` });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
-  const data = res.json.data as { card: CardRow; flow: { nodes: FlowNodeRow[]; notes: unknown[] } };
+  const data = res.json.data as {
+    card: CardRow;
+    flow: { nodes: FlowNodeRow[]; notes: unknown[] };
+    kommentare?: KommentarRow[];
+  };
   if (deps.json) {
     deps.io.out(JSON.stringify(data, null, 2));
     return BOARD_EXIT.ok;
   }
   const c = data.card;
+  const offen = (data.kommentare ?? []).filter((k) => k.status !== 'erledigt');
   out(
     deps,
     `${c.task.slice(0, 8)} ${c.title} [${CATEGORY_WORD[c.category]}]${c.owner ? ` owner ${c.owner.name}` : ''}`
   );
+  if (options.kurz) {
+    // Two lines plus the open annotations: what an agent needs after a [Board] post.
+    out(deps, `  ${stationMarks(c.dots)}  ${offen.length} Anmerkung(en) offen`);
+    for (const k of offen.slice(0, 5)) out(deps, kommentarLine(k));
+    return BOARD_EXIT.ok;
+  }
   // Newest filled node per station, plus open placeholders: 3-6 lines, never the whole protocol.
   for (const st of ['ursache', 'befund', 'fix', 'beleg', 'abnahme']) {
     const nodes = data.flow.nodes.filter((n) => n.station === st);
@@ -155,6 +177,73 @@ export async function agentBoardShow(deps: AgentDeps, task: string): Promise<num
     out(deps, `  ${st.padEnd(8)} ${mark.padEnd(11)} ${last.title}${extra}${last.warn ? `  ! ${last.warn}` : ''}`);
   }
   if (data.flow.notes.length) out(deps, `  notizen  ${data.flow.notes.length}`);
+  if (offen.length) out(deps, `  anmerk.  ${offen.length} offen (codeman agent board anmerkungen)`);
+  return BOARD_EXIT.ok;
+}
+
+interface AnmerkungRow {
+  kid: string;
+  task: string;
+  titel: string;
+  knoten: string | null;
+  text: string;
+  wer: string;
+  status: string;
+  antworten: number;
+  an: string | null;
+  hinweis: string | null;
+}
+
+/** Open annotations addressed to this session (or every one with --alle), one line each. */
+export async function agentBoardAnmerkungen(deps: AgentDeps, options: { alle?: boolean } = {}): Promise<number> {
+  const res = await deps.request(deps.ctx, {
+    method: 'GET',
+    path: `/api/board/anmerkungen${options.alle ? '?alle=1' : ''}`,
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const rows = (res.json.data as { anmerkungen: AnmerkungRow[] }).anmerkungen;
+  if (deps.json) {
+    deps.io.out(JSON.stringify(rows, null, 2));
+    return BOARD_EXIT.ok;
+  }
+  if (!rows.length) {
+    out(deps, palette.muted('(keine offenen Anmerkungen)'));
+    return BOARD_EXIT.ok;
+  }
+  for (const r of rows) {
+    out(
+      deps,
+      `${r.kid.slice(0, 8)}  ${r.task.slice(0, 8)}${r.knoten ? ` ${r.knoten}` : ''}  ${r.status.padEnd(7)} ${r.wer}: ${r.text}${r.antworten ? ` (${r.antworten} Antw.)` : ''}${options.alle ? `  → ${r.an ?? r.hinweis ?? '-'}` : ''}`
+    );
+  }
+  out(
+    deps,
+    palette.muted('antworten: codeman agent board antwort <kid> "…" · erledigt: codeman agent board erledigt <kid>')
+  );
+  return BOARD_EXIT.ok;
+}
+
+/** Write a comment, an answer or "done"; one line back. */
+export async function agentBoardKommentar(
+  deps: AgentDeps,
+  o: { art: 'kommentar' | 'antwort' | 'erledigt'; id: string; text?: string; knoten?: string }
+): Promise<number> {
+  const id = encodeURIComponent(o.id);
+  const path = o.art === 'kommentar' ? `/api/board/${id}/kommentar` : `/api/board/kommentar/${id}/${o.art}`;
+  const body: Record<string, unknown> = {};
+  if (o.text !== undefined) body.text = o.text;
+  if (o.knoten) body.ref = o.knoten;
+  const res = await deps.request(deps.ctx, { method: 'POST', path, body });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { kid: string; task: string; an?: string | null; hinweis?: string | null };
+  if (deps.json) {
+    deps.io.out(JSON.stringify(d));
+    return BOARD_EXIT.ok;
+  }
+  const where = `${d.kid.slice(0, 8)} an ${d.task.slice(0, 8)}`;
+  if (o.art === 'kommentar') {
+    out(deps, `ok Anmerkung ${where}${d.an ? ` → ${d.an}` : ''}${d.hinweis ? ` (${d.hinweis})` : ''}`);
+  } else out(deps, `ok ${o.art === 'antwort' ? 'Antwort' : 'erledigt'} ${where}`);
   return BOARD_EXIT.ok;
 }
 
@@ -382,7 +471,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), annehmen a plan. Approval is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approval is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -398,7 +487,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = unknown[0] === 'abnahme' || unknown[0] === 'nachbessern';
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, annehmen)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -410,8 +499,47 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('show <task>')
     .description('One task or plan as 3-6 lines (uuid or unique prefix)')
+    .option('--kurz', 'Two lines plus the open annotations')
     .option('--json', 'Machine-readable output (full flow)')
-    .action((task: string, opts: { json?: boolean }) => run(Boolean(opts.json), (deps) => agentBoardShow(deps, task)));
+    .action((task: string, opts: { json?: boolean; kurz?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardShow(deps, task, { kurz: opts.kurz }))
+    );
+
+  board
+    .command('anmerkungen')
+    .description('Open annotations addressed to you, one line each (kid, card, node, status, author, text)')
+    .option('--alle', 'Every open annotation, with its recipient')
+    .option('--json', 'Machine-readable output')
+    .action((opts: { alle?: boolean; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardAnmerkungen(deps, { alle: opts.alle }))
+    );
+
+  board
+    .command('antwort <kid> <text...>')
+    .description("Answer an annotation (kid = its id or unique prefix); shows in the comment's thread")
+    .option('--json', 'Machine-readable output')
+    .action((kid: string, words: string[], opts: { json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardKommentar(deps, { art: 'antwort', id: kid, text: words.join(' ') }))
+    );
+
+  board
+    .command('erledigt <kid>')
+    .description('Mark an annotation done')
+    .option('--json', 'Machine-readable output')
+    .action((kid: string, opts: { json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardKommentar(deps, { art: 'erledigt', id: kid }))
+    );
+
+  board
+    .command('kommentar <task> <text...>')
+    .description("Annotate another agent's card; it reaches that card's owner (never Joe's word)")
+    .option('--knoten <id>', 'About this flow node (entry id from show --json)')
+    .option('--json', 'Machine-readable output')
+    .action((task: string, words: string[], opts: { knoten?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) =>
+        agentBoardKommentar(deps, { art: 'kommentar', id: task, text: words.join(' '), knoten: opts.knoten })
+      )
+    );
 
   board
     .command('annehmen <plan>')

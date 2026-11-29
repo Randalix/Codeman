@@ -46,6 +46,7 @@ import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
 import type { InboxNudger } from '../inbox-nudger.js';
 import { registerBoardPlanRoutes } from './board-plan-routes.js';
+import { registerBoardCommentRoutes } from './board-comment-routes.js';
 
 export const BOARD_UPDATED_EVENT = 'board:updated';
 const AGENT_STATION_SET = new Set<string>(AGENT_STATIONS);
@@ -281,6 +282,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   });
 
   registerBoardPlanRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
+  registerBoardCommentRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
 }
 
 export interface PostResult {

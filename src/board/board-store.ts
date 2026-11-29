@@ -28,10 +28,21 @@ export const AGENT_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'notiz'] as 
 export const CLICK_STATIONS = ['abnahme', 'nachbessern', 'plan', 'zuweisung'] as const;
 /** Stations with their own route or writer: an agent's acceptance, the server's reminder. */
 export const SYSTEM_STATIONS = ['annahme', 'erinnerung'] as const;
+/**
+ * Annotations on a card (board-comments.ts): a comment (Joe's click or an agent's CLI call), an
+ * answer and "done" for one, and the server's delivery and "seen" records. They never make a
+ * flow node and never change a card's owner or state.
+ */
+export const COMMENT_STATIONS = ['kommentar', 'antwort', 'erledigt', 'zugestellt', 'gesehen'] as const;
+export const COMMENT_STATION_SET: ReadonlySet<string> = new Set(COMMENT_STATIONS);
 export type AgentStation = (typeof AGENT_STATIONS)[number];
 export type ClickStation = (typeof CLICK_STATIONS)[number];
 export type SystemStation = (typeof SYSTEM_STATIONS)[number];
-export type BoardStation = AgentStation | ClickStation | SystemStation;
+export type CommentStation = (typeof COMMENT_STATIONS)[number];
+export type BoardStation = AgentStation | ClickStation | SystemStation | CommentStation;
+export const MAX_KIDS = 50;
+/** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
+export const MAX_COMMENTS_PER_PROBLEM = 300;
 
 /** Uploaded file of a draft; the bytes live in <board>/files/<task>/<id>. */
 export interface BoardAnhang {
@@ -91,6 +102,14 @@ export interface BoardEntry {
   an?: { session: string; name: string };
   /** annahme: the Taskwarrior task the recipient created for this draft. */
   tw?: string;
+  /** kommentar: the flow node (entry id) it is about; antwort/erledigt: the comment's id. */
+  ref?: string;
+  /** zugestellt/gesehen: the comments (ids on this card) the record is about. */
+  kids?: string[];
+  /** zugestellt: the mailbox message id of the post. */
+  post?: string;
+  /** zugestellt: a re-send after the earlier post expired unread. */
+  erneut?: boolean;
 }
 
 export interface BoardClickOrigin {
@@ -109,7 +128,9 @@ const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-
 
 const CONTROL_RE_G = new RegExp(CONTROL_RE.source + '|\\n|\\t', 'g');
 
-const STATIONS = new Set<string>([...AGENT_STATIONS, ...CLICK_STATIONS, ...SYSTEM_STATIONS]);
+const STATIONS = new Set<string>([...AGENT_STATIONS, ...CLICK_STATIONS, ...SYSTEM_STATIONS, ...COMMENT_STATIONS]);
+const uuidList = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.length <= MAX_KIDS && v.every((x) => typeof x === 'string' && UUID_RE.test(x));
 export const ABT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 export const ALLOWED_MIME = new Set([
   'image/png',
@@ -237,6 +258,10 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     const p = normalizePlan(e.plan);
     if (!('error' in p)) entry.plan = p;
   }
+  if (typeof e.ref === 'string' && UUID_RE.test(e.ref)) entry.ref = e.ref;
+  if (uuidList(e.kids)) entry.kids = [...e.kids];
+  if (typeof e.post === 'string' && UUID_RE.test(e.post)) entry.post = e.post;
+  if (e.erneut === true) entry.erneut = true;
   return entry;
 }
 
@@ -253,6 +278,10 @@ export interface AppendInput {
   plan?: unknown;
   an?: { session: string; name: string };
   tw?: string;
+  ref?: string;
+  kids?: string[];
+  post?: string;
+  erneut?: boolean;
 }
 
 export class BoardInputError extends Error {
@@ -356,8 +385,17 @@ export class BoardStore {
       if (o) throw new BoardInputError(o);
     }
     const existing = this.read(input.task);
-    if (existing.length >= MAX_ENTRIES_PER_PROBLEM) {
+    // Three pots: flow entries; people's annotations; the server's delivery/seen records, which
+    // are bounded by the annotations (one `gesehen`, at most two `zugestellt` each) and must never
+    // fail, or a sent post would go unrecorded.
+    const pot = (st: string) =>
+      st === 'zugestellt' || st === 'gesehen' ? 'system' : COMMENT_STATION_SET.has(st) ? 'comment' : 'flow';
+    const mine = pot(input.station);
+    if (mine === 'flow' && existing.filter((e) => pot(e.station) === 'flow').length >= MAX_ENTRIES_PER_PROBLEM) {
       throw new BoardInputError(`problem has ${MAX_ENTRIES_PER_PROBLEM} entries already`, 'full');
+    }
+    if (mine === 'comment' && existing.filter((e) => pot(e.station) === 'comment').length >= MAX_COMMENTS_PER_PROBLEM) {
+      throw new BoardInputError(`card has ${MAX_COMMENTS_PER_PROBLEM} annotations already`, 'full');
     }
     const entry: BoardEntry = {
       v: 1,
@@ -388,6 +426,19 @@ export class BoardStore {
       if ('error' in p) throw new BoardInputError(p.error);
       entry.plan = p;
     }
+    if (input.ref !== undefined) {
+      if (!UUID_RE.test(input.ref)) throw new BoardInputError('ref must be an entry id');
+      entry.ref = input.ref;
+    }
+    if (input.kids !== undefined) {
+      if (!uuidList(input.kids)) throw new BoardInputError(`kids must list 1-${MAX_KIDS} comment ids`);
+      entry.kids = [...input.kids];
+    }
+    if (input.post !== undefined) {
+      if (!UUID_RE.test(input.post)) throw new BoardInputError('post must be a message id');
+      entry.post = input.post;
+    }
+    if (input.erneut) entry.erneut = true;
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     appendFileSync(file, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
     this.cache.delete(input.task);

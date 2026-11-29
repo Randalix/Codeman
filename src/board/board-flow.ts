@@ -12,7 +12,7 @@
  * card shows it as a badge, DISPLAY ONLY until the app's protection on Albus is verified.
  */
 
-import type { BoardAnhang, BoardEntry, BoardRef } from './board-store.js';
+import { COMMENT_STATION_SET, type BoardAnhang, type BoardEntry, type BoardRef } from './board-store.js';
 
 export const FLOW_STATIONS = ['plan', 'ursache', 'befund', 'fix', 'beleg', 'abnahme'] as const;
 export type FlowStation = (typeof FLOW_STATIONS)[number];
@@ -116,6 +116,8 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
   const maxLane = () => Math.max(0, ...[...stack.values()].map((c) => c - 1));
 
   for (const e of entries) {
+    // Annotations live beside the flow (board-comments.ts): no node, no state, no activity.
+    if (COMMENT_STATION_SET.has(e.station)) continue;
     lastActivity = e.ts;
     if (e.station === 'notiz') {
       notes.push(e);

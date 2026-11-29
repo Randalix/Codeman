@@ -13,7 +13,8 @@
  */
 
 import type { BoardEntry, BoardStore } from './board-store.js';
-import { UUID_RE } from './board-store.js';
+import { COMMENT_STATION_SET, UUID_RE } from './board-store.js';
+import { deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import type { TwSnapshot, TwSource, TwTask } from './tw-source.js';
 
@@ -55,6 +56,8 @@ export interface BoardCard {
   entwurf: string | null;
   /** A beleg arrived after the last approval. */
   neuSeitAbnahme: boolean;
+  /** Annotations not marked done yet. */
+  offeneAnmerkungen: number;
 }
 
 export interface BoardList {
@@ -65,6 +68,7 @@ export interface BoardList {
 export interface BoardDetail {
   card: BoardCard;
   flow: Flow;
+  kommentare: BoardKommentar[];
 }
 
 export type ResolveResult = { task: string } | { error: 'none' | 'ambiguous' | 'invalid'; matches?: string[] };
@@ -132,6 +136,34 @@ export class BoardService {
     return this.entriesOf(task, this.links(this.tw.peek())).entries;
   }
 
+  /** Taskwarrior was read once (owners known), or is not set up at all; until then nothing routes by owner. */
+  twKnown(): boolean {
+    const snap = this.tw.peek();
+    return snap.fetchedAt !== null || (this.tw.attempted && snap.state === 'unconfigured');
+  }
+
+  /** Every card with its entries, from the cached Taskwarrior snapshot (no Taskwarrior call). Sync. */
+  cardsNow(): { card: BoardCard; entries: BoardEntry[] }[] {
+    const snap = this.tw.peek();
+    const links = this.links(snap);
+    const out: { card: BoardCard; entries: BoardEntry[] }[] = [];
+    for (const [task, tw] of this.universe(snap, links)) {
+      const { entries, entwurf } = this.entriesOf(task, links);
+      out.push({ card: this.card(task, tw, entries, entwurf), entries });
+    }
+    return out;
+  }
+
+  /** One card by its exact id, sync (cached snapshot); null when it is not on the board. */
+  cardNow(task: string): { card: BoardCard; entries: BoardEntry[] } | null {
+    const snap = this.tw.peek();
+    const links = this.links(snap);
+    if (!this.universe(snap, links).has(task)) return null;
+    const tw = snap.tasks.find((t) => t.uuid === task) ?? null;
+    const { entries, entwurf } = this.entriesOf(task, links);
+    return { card: this.card(task, tw, entries, entwurf), entries };
+  }
+
   /** Every id a card can be found by (Taskwarrior tasks, protocol files, draft ids). Sync, cached reads. */
   knownIds(): Set<string> {
     const snap = this.tw.peek();
@@ -168,7 +200,9 @@ export class BoardService {
   }
 
   card(task: string, tw: TwTask | null, entries?: BoardEntry[], entwurf: string | null = null): BoardCard {
-    const list = entries ?? this.store.read(task);
+    const all = entries ?? this.store.read(task);
+    // Annotations never change a card's flow, owner, title or rework state.
+    const list = all.filter((e) => !COMMENT_STATION_SET.has(e.station));
     const joeOk = !!tw?.tags.includes('joe_ok');
     const flow = deriveFlow(list, { now: this.now() });
     const titel = [...list].reverse().find((e) => e.titel)?.titel;
@@ -215,6 +249,7 @@ export class BoardService {
       plan: flow.plan,
       entwurf: entwurf ?? (flow.plan ? task : null),
       neuSeitAbnahme: flow.neuSeitAbnahme,
+      offeneAnmerkungen: openComments(deriveComments(all)).length,
     };
   }
 
@@ -241,7 +276,7 @@ export class BoardService {
     const tw = snap.tasks.find((t) => t.uuid === r.task) ?? null;
     const { entries, entwurf } = this.entriesOf(r.task, this.links(snap));
     const card = this.card(r.task, tw, entries, entwurf);
-    return { card, flow: deriveFlow(entries, { now: this.now() }) };
+    return { card, flow: deriveFlow(entries, { now: this.now() }), kommentare: deriveComments(entries) };
   }
 }
 

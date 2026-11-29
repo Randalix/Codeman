@@ -879,3 +879,84 @@
 .pb-flow--six .pb-node {
   width: 172px;
 }
+
+/* ── Annotations (board-comment-ui.js) ─────────────────────────────────── */
+.pb-comments {
+  border-top: 1px solid var(--pb-rule);
+  padding: 14px 16px 18px;
+  display: grid;
+  gap: 10px;
+  max-width: 820px;
+}
+.pb-k {
+  border: 1px solid var(--pb-rule);
+  border-left: 3px solid var(--pb-accent);
+  border-radius: 4px;
+  padding: 9px 11px;
+  background: var(--pb-sheet);
+  display: grid;
+  gap: 6px;
+}
+.pb-k.gesehen {
+  border-left-color: var(--pb-sleep);
+}
+.pb-k.erledigt {
+  border-left-color: var(--pb-ok);
+  opacity: 0.72;
+}
+.pb-k-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.pb-k-who {
+  font-weight: 600;
+}
+.pb-k-ref {
+  color: var(--pb-sleep);
+  font-size: 12px;
+}
+.pb-k-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pb-edge);
+}
+.pb-k-ans {
+  margin-left: 14px;
+  padding: 6px 0 0 10px;
+  border-left: 2px solid var(--pb-rule);
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 2px 8px;
+  font-size: 12.5px;
+}
+.pb-k-ans .pb-text {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.pb-k-reply,
+.pb-k-new {
+  display: grid;
+  gap: 8px;
+}
+.pb-k-new .pb-actions select {
+  max-width: 360px;
+}
+.pb-pill.anm,
+.pb-pill.k-offen {
+  background: var(--pb-accent-soft);
+  color: var(--pb-accent);
+}
+.pb-pill.k-gesehen {
+  background: var(--pb-grid);
+  color: var(--pb-sleep);
+}
+.pb-pill.k-erledigt {
+  background: var(--pb-ok-soft);
+  color: var(--pb-ok);
+}
+.pb-anm-n {
+  color: var(--pb-accent);
+}

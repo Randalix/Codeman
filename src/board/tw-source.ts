@@ -206,7 +206,22 @@ export class TwSource {
     return this.last;
   }
 
+  /** At least one read finished (ok, error or unconfigured), so `peek()` is not just the initial value. */
+  get attempted(): boolean {
+    return this.readDone;
+  }
+
+  private readDone = false;
+
   private async read(): Promise<TwSnapshot> {
+    try {
+      return await this.readOnce();
+    } finally {
+      this.readDone = true;
+    }
+  }
+
+  private async readOnce(): Promise<TwSnapshot> {
     const cfg = this.loadConfig();
     const argv = cfg?.taskwarrior?.argv;
     if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string' && a.length > 0)) {
