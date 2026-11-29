@@ -10,6 +10,8 @@
  * --echt      tar backup of the board folder, copy, sha256 check of every copy, and only then
  *             removes the old files. A second run changes nothing.
  * --zurueck   restores the backup; the replaced folder is moved aside, never deleted.
+ * --ohne-erlaubt <n>  how many cards may go to _ohne with neither a protocol project nor a map entry
+ *             (default 0; more is STOPP for --probe and --echt; an explicit "_ohne" in the map does not count).
  * --zuordnung JSON file {"<task uuid>": "<project key>"} for cards whose protocol names no
  *             project (what the board showed); everything else goes to _ohne.
  *
@@ -45,10 +47,13 @@ for (let i = 0; i < args.length; i++) {
   } else if (a === '--daten') opt.daten = args[++i];
   else if (a === '--backup') opt.backup = args[++i];
   else if (a === '--zuordnung') opt.zuordnung = args[++i];
+  else if (a === '--ohne-erlaubt') opt.ohneErlaubt = Number(args[++i]);
   else usage(`unknown argument ${a}`);
 }
 if (!opt.daten) usage('--daten <board-ordner> is required');
 if (modi.length !== 1) usage('exactly one of --probe, --echt, --zurueck');
+if (opt.ohneErlaubt !== undefined && !(Number.isInteger(opt.ohneErlaubt) && opt.ohneErlaubt >= 0))
+  usage('--ohne-erlaubt needs a whole number >= 0');
 if (modi[0] === '--echt' && !opt.backup) usage('--echt needs --backup <tar>');
 if (modi[0] === '--zurueck' && !opt.zurueck) usage('--zurueck needs the tar file');
 
@@ -71,9 +76,9 @@ try {
     }
   }
   if (modi[0] === '--probe') {
-    console.log(lib.probeText(lib.planeUmzug(opt.daten, { zuordnung })));
+    console.log(lib.probeText(lib.planeUmzug(opt.daten, { zuordnung, ohneErlaubt: opt.ohneErlaubt })));
   } else if (modi[0] === '--echt') {
-    const r = lib.fuehreUmzugAus(opt.daten, opt.backup, { zuordnung });
+    const r = lib.fuehreUmzugAus(opt.daten, opt.backup, { zuordnung, ohneErlaubt: opt.ohneErlaubt });
     console.log(
       r.nichtsZuTun
         ? 'Nichts zu tun: alles ist schon umgezogen.'
