@@ -30,6 +30,20 @@ export interface TwTask {
   owner?: string;
   entry?: string;
   modified?: string;
+  /** Finished at (completed tasks). */
+  end?: string;
+  /** Taskwarrior `depends`: tasks this one needs first ("braucht"), full uuids. */
+  depends?: string[];
+}
+
+/** Recently finished problem tasks for the project map: read on demand, cached. */
+export interface TwDoneSnapshot {
+  /** `nicht-unterstuetzt`: the wrapper has no such command yet (or answered with other tasks). */
+  state: 'ok' | 'nicht-unterstuetzt' | 'error' | 'unconfigured';
+  tasks: TwTask[];
+  fetchedAt: number | null;
+  tage: number;
+  error?: string;
 }
 
 export type TwState = 'ok' | 'stale' | 'error' | 'unconfigured';
@@ -133,6 +147,14 @@ export function parseTwTask(raw: unknown): TwTask | null {
   if (typeof t.project === 'string') task.project = t.project;
   if (typeof t.entry === 'string') task.entry = t.entry;
   if (typeof t.modified === 'string') task.modified = t.modified;
+  if (typeof t.end === 'string') task.end = t.end;
+  // Taskwarrior exports depends as an array (2.6+) or a comma list (older).
+  const deps = Array.isArray(t.depends) ? t.depends : typeof t.depends === 'string' ? t.depends.split(',') : [];
+  const dl = deps
+    .filter((x): x is string => typeof x === 'string')
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => UUID_RE.test(x));
+  if (dl.length) task.depends = [...new Set(dl)].slice(0, 50);
   // Owner annotations (the wrapper writes one at creation, `start --owner` adds one per takeover);
   // the newest by its `entry` time, equal or missing times keep the export order (later = newer).
   const owners: string[] = [];
@@ -225,6 +247,83 @@ export class TwSource {
     return this.inFlight;
   }
 
+  private extra = new Map<string, { at: number; snap: TwDoneSnapshot; inFlight?: Promise<TwDoneSnapshot> }>();
+  /** How long side lists (finished tasks, milestones) are kept: they change slowly, each read is a wrapper call. */
+  static readonly SIDE_TTL_MS = 5 * 60_000;
+
+  /**
+   * One cached side list through the wrapper's read key. A wrapper without the command answers
+   * with an error or with tasks of another status: then `nicht-unterstuetzt`, nothing from it.
+   */
+  private async side(
+    key: string,
+    payload: Record<string, unknown>,
+    accept: (t: TwTask) => boolean,
+    tage = 0
+  ): Promise<TwDoneSnapshot> {
+    const hit = this.extra.get(key);
+    if (hit?.inFlight) return hit.inFlight;
+    if (hit && this.now() - hit.at < TwSource.SIDE_TTL_MS) return hit.snap;
+    const cfg = this.loadConfig();
+    const argv = cfg?.taskwarrior?.argv;
+    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string' && a.length > 0)) {
+      return { state: 'unconfigured', tasks: [], fetchedAt: null, tage };
+    }
+    const limit = Math.min(Math.max(Number(cfg?.taskwarrior?.limit) || 200, 1), 200);
+    const at = this.now();
+    this.reads++;
+    const run = (async (): Promise<TwDoneSnapshot> => {
+      const res = await this.exec(argv, JSON.stringify({ cmd: 'list', ...payload, limit }), this.timeoutMs);
+      const parsed = res.code === 0 ? parseWrapperAnswer(res.stdout) : { error: describeExecFailure(res) };
+      if (Array.isArray(parsed)) {
+        return parsed.every(accept)
+          ? { state: 'ok', tasks: parsed, fetchedAt: this.now(), tage }
+          : { state: 'nicht-unterstuetzt', tasks: [], fetchedAt: null, tage };
+      }
+      const unknown = /unbekannt|unknown|nicht unterstützt|not supported|unsupported/i.test(parsed.error);
+      return {
+        state: unknown ? 'nicht-unterstuetzt' : 'error',
+        tasks: hit?.snap.tasks ?? [],
+        fetchedAt: hit?.snap.fetchedAt ?? null,
+        tage,
+        error: parsed.error,
+      };
+    })();
+    this.extra.set(key, { at, snap: hit?.snap ?? { state: 'error', tasks: [], fetchedAt: null, tage }, inFlight: run });
+    const snap = await run.finally(() => {
+      const cur = this.extra.get(key);
+      if (cur) delete cur.inFlight;
+    });
+    this.extra.set(key, { at, snap });
+    return snap;
+  }
+
+  /** Problem tasks finished in the last `tage` days (≤ 30). Wrapper v8.5 filters by status; the window is cut here by `end`. */
+  async erledigt(tage = 14): Promise<TwDoneSnapshot> {
+    const n = Math.min(Math.max(Math.round(tage) || 14, 1), 30);
+    const snap = await this.side(
+      'erledigt',
+      { tag: 'problem', status: 'completed' },
+      (t) => t.status === 'completed',
+      n
+    );
+    const since = this.now() - n * 86_400_000;
+    return { ...snap, tage: n, tasks: snap.tasks.filter((t) => !t.end || !(twTime(t.end) < since)) };
+  }
+
+  /** Milestone tasks (tag `meilenstein`), open and finished: two cached reads. */
+  async meilensteine(): Promise<TwDoneSnapshot> {
+    const open = await this.side('ms-offen', { tag: 'meilenstein' }, (t) => t.tags.includes('meilenstein'));
+    const done = await this.side(
+      'ms-fertig',
+      { tag: 'meilenstein', status: 'completed' },
+      (t) => t.tags.includes('meilenstein') && t.status === 'completed'
+    );
+    const byId = new Map<string, TwTask>();
+    for (const t of [...open.tasks, ...done.tasks]) byId.set(t.uuid, t);
+    return { ...open, tasks: [...byId.values()] };
+  }
+
   /** What is known right now, without reading. */
   peek(): TwSnapshot {
     return this.last;
@@ -270,6 +369,12 @@ export class TwSource {
     }
     return this.last;
   }
+}
+
+/** Taskwarrior's compact time (20261129T101500Z) or ISO → epoch ms (NaN when unreadable). */
+function twTime(v: string): number {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(v);
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : Date.parse(v);
 }
 
 function describeExecFailure(res: ExecResult): string {

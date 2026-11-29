@@ -42,6 +42,7 @@ export const COMMENT_STATIONS = [
   'joetitel',
   'entscheidung',
   'entschieden',
+  'meilenstein',
 ] as const;
 export const COMMENT_STATION_SET: ReadonlySet<string> = new Set(COMMENT_STATIONS);
 export type AgentStation = (typeof AGENT_STATIONS)[number];
@@ -158,6 +159,8 @@ export interface BoardEntry {
   entscheidung?: BoardEntscheidungFelder;
   /** entschieden: Joe's choice (ref = the decision's id). */
   wahl?: { option?: string; text: string };
+  /** meilenstein: the card's milestone key (null clears it) and "folgt aus" cards (full uuids). */
+  meilenstein?: { key?: string | null; folgt?: string[] };
   /** plan: the draft's fields. */
   plan?: BoardPlan;
   /** zuweisung: the session the draft was assigned to. */
@@ -234,6 +237,25 @@ function normalizeEntscheidung(raw: unknown): BoardEntscheidungFelder | { error:
     const w = r.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));
     if (w.length) out.uebersteuert = w.slice(0, 8);
   }
+  return out;
+}
+
+function normalizeMeilenstein(raw: unknown): { key?: string | null; folgt?: string[] } | { error: string } {
+  if (!raw || typeof raw !== 'object') return { error: 'meilenstein must be an object' };
+  const r = raw as Record<string, unknown>;
+  if (r.key !== undefined && r.key !== null && (typeof r.key !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(r.key)))
+    return { error: 'meilenstein key: a-z, 0-9, _ or -, at most 32' };
+  const out: { key?: string | null; folgt?: string[] } = r.key === undefined ? {} : { key: r.key as string | null };
+  if (r.folgt !== undefined) {
+    if (
+      !Array.isArray(r.folgt) ||
+      r.folgt.length > 10 ||
+      !r.folgt.every((t) => typeof t === 'string' && UUID_RE.test(t))
+    )
+      return { error: 'folgt: up to 10 full task uuids' };
+    out.folgt = [...new Set(r.folgt as string[])];
+  }
+  if (out.key === undefined && !out.folgt) return { error: 'meilenstein needs a milestone or folgt' };
   return out;
 }
 
@@ -418,6 +440,10 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     const x = normalizeWahl(e.wahl);
     if (!('error' in x)) entry.wahl = x;
   }
+  if (e.meilenstein !== undefined) {
+    const x = normalizeMeilenstein(e.meilenstein);
+    if (!('error' in x)) entry.meilenstein = x;
+  }
   if (typeof e.tw === 'string' && UUID_RE.test(e.tw)) entry.tw = e.tw;
   if (e.an && typeof e.an === 'object' && typeof e.an.session === 'string' && typeof e.an.name === 'string') {
     entry.an = { session: e.an.session, name: e.an.name };
@@ -447,6 +473,7 @@ export interface AppendInput {
   anfrageId?: string;
   entscheidung?: unknown;
   wahl?: unknown;
+  meilenstein?: unknown;
   plan?: unknown;
   an?: { session: string; name: string };
   tw?: string;
@@ -585,7 +612,7 @@ export class BoardStore {
     const pot = (st: string) =>
       st === 'zugestellt' || st === 'gesehen' || st === 'entschieden'
         ? 'system'
-        : st === 'entscheidung' || st === 'joetitel'
+        : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
           ? 'ask'
           : COMMENT_STATION_SET.has(st)
             ? 'comment'
@@ -644,6 +671,13 @@ export class BoardStore {
       if ('error' in x) throw new BoardInputError(x.error);
       entry.wahl = x;
     }
+    if (input.meilenstein !== undefined) {
+      const x = normalizeMeilenstein(input.meilenstein);
+      if ('error' in x) throw new BoardInputError(x.error);
+      entry.meilenstein = x;
+    }
+    if (input.station === 'meilenstein' && !entry.meilenstein)
+      throw new BoardInputError('meilenstein needs a milestone or a folgt card');
     if (input.station === 'entscheidung' && !entry.entscheidung)
       throw new BoardInputError('entscheidung needs its options');
     if (input.station === 'entschieden' && (!entry.wahl || !input.ref))

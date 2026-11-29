@@ -18,6 +18,7 @@
  */
 
 import type { BoardConfig } from './tw-source.js';
+import { UUID_RE } from './board-store.js';
 
 export interface BoardProject {
   key: string;
@@ -29,6 +30,111 @@ export interface BoardProject {
   /** Working-directory fragments of the project's agents (assign list pre-filter). */
   ordner: string[];
   abteilungen: string[];
+  /** The project map (Zielkarte): areas, their milestones, the release path. Empty when board.json names none. */
+  bereiche: BoardBereich[];
+  meilensteine: BoardMeilenstein[];
+  releasePfad: string[];
+}
+
+/** Where a fact on the project map comes from: read somewhere (abgelesen) or inferred (abgeleitet). */
+export interface BoardQuelle {
+  quelle: string | null;
+  abgeleitet: boolean;
+}
+
+export interface BoardBereich extends BoardQuelle {
+  key: string;
+  name: string;
+  kurz: string;
+  farbe: string | null;
+  /** A board copy shown as the area's picture: `<task uuid>/<kopie id>`. */
+  bild: string | null;
+  /** TW departments whose cards fall here when they name no milestone. */
+  abteilungen: string[];
+  /** "baut auf": this area feeds those (arrows towards the release). */
+  bautAuf: ({ nach: string } & BoardQuelle)[];
+}
+
+export interface BoardMeilenstein extends BoardQuelle {
+  key: string;
+  bereich: string;
+  name: string;
+  status: 'fertig' | 'offen';
+  /** An open milestone that waits for something outside the board (e.g. Joe's word at the console). */
+  wartetAuf: string | null;
+  /** The Taskwarrior milestone task (tag `meilenstein`) this entry places in its area. */
+  tw: string | null;
+}
+
+const COLOR_RE = /^#[0-9a-f]{3,8}$/i;
+const BILD_RE = /^[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
+
+function quelleOf(v: Record<string, unknown>): BoardQuelle {
+  return { quelle: str(v.quelle)?.slice(0, 300) ?? null, abgeleitet: v.abgeleitet === true };
+}
+
+/** Areas and milestones from one project's board.json entry; whatever does not fit is left out. */
+export function loadProjectMap(
+  p: Record<string, unknown>
+): Pick<BoardProject, 'bereiche' | 'meilensteine' | 'releasePfad'> {
+  const bereiche: BoardBereich[] = [];
+  for (const raw of Array.isArray(p.bereiche) ? p.bereiche.slice(0, 30) : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const b = raw as Record<string, unknown>;
+    const key = str(b.key);
+    if (!key || !KEY_RE.test(key) || bereiche.some((x) => x.key === key)) continue;
+    const name = str(b.name)?.slice(0, 80) ?? key;
+    const farbe = str(b.farbe);
+    const bild = str(b.bild);
+    bereiche.push({
+      key,
+      name,
+      kurz: str(b.kurz)?.slice(0, 24) ?? name.slice(0, 24),
+      farbe: farbe && COLOR_RE.test(farbe) ? farbe : null,
+      bild: bild && BILD_RE.test(bild.toLowerCase()) ? bild.toLowerCase() : null,
+      abteilungen: strList(b.abteilungen),
+      bautAuf: [],
+      ...quelleOf(b),
+    });
+  }
+  // Arrows only between known areas (a second pass: an arrow may point to an area listed later).
+  for (const raw of Array.isArray(p.bereiche) ? p.bereiche.slice(0, 30) : []) {
+    const b = (raw ?? {}) as Record<string, unknown>;
+    const from = bereiche.find((x) => x.key === str(b.key));
+    if (!from || !Array.isArray(b.baut_auf)) continue;
+    for (const a of b.baut_auf.slice(0, 20)) {
+      const o = typeof a === 'string' ? { nach: a } : ((a ?? {}) as Record<string, unknown>);
+      const nach = str(o.nach);
+      if (
+        !nach ||
+        nach === from.key ||
+        !bereiche.some((x) => x.key === nach) ||
+        from.bautAuf.some((x) => x.nach === nach)
+      )
+        continue;
+      from.bautAuf.push({ nach, ...quelleOf(o) });
+    }
+  }
+  const meilensteine: BoardMeilenstein[] = [];
+  for (const raw of Array.isArray(p.meilensteine) ? p.meilensteine.slice(0, 200) : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const m = raw as Record<string, unknown>;
+    const key = str(m.key);
+    const bereich = str(m.bereich);
+    if (!key || !KEY_RE.test(key) || meilensteine.some((x) => x.key === key)) continue;
+    if (!bereich || !bereiche.some((x) => x.key === bereich)) continue;
+    meilensteine.push({
+      key,
+      bereich,
+      name: str(m.name)?.slice(0, 120) ?? key,
+      status: m.status === 'fertig' ? 'fertig' : 'offen',
+      wartetAuf: str(m.wartet_auf)?.slice(0, 120) ?? null,
+      tw: typeof m.tw === 'string' && UUID_RE.test(m.tw.toLowerCase()) ? m.tw.toLowerCase() : null,
+      ...quelleOf(m),
+    });
+  }
+  const releasePfad = strList(p.release_pfad).filter((k) => meilensteine.some((m) => m.key === k));
+  return { bereiche, meilensteine, releasePfad: [...new Set(releasePfad)] };
 }
 
 export interface BoardProjects {
@@ -75,6 +181,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
         twProjekt: str(p.tw_projekt) ?? (neon && !('tw_projekt' in p) ? NEON_DEFAULTS.twProjekt : null),
         ordner: ordner.length ? ordner : neon ? NEON_DEFAULTS.ordner : [],
         abteilungen: abteilungen.length ? abteilungen : neon ? NEON_DEFAULTS.abteilungen : [],
+        ...loadProjectMap(p),
       });
     }
   }
@@ -89,6 +196,9 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
       twProjekt: NEON_DEFAULTS.twProjekt,
       ordner: NEON_DEFAULTS.ordner,
       abteilungen: NEON_DEFAULTS.abteilungen,
+      bereiche: [],
+      meilensteine: [],
+      releasePfad: [],
     });
   }
   const want = str(cfg?.standard);

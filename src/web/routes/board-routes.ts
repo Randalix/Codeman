@@ -531,6 +531,108 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
   });
 
+  // A card's milestone and "folgt aus" cards (`board meilenstein`): the provisional source until
+  // Taskwarrior delivers milestones (tag meilenstein + depends). Any session; the newest counts.
+  app.post('/api/board/:task/meilenstein', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'milestones come from a Codeman session (codeman agent board meilenstein)'
+      );
+    }
+    const body = (req.body ?? {}) as { meilenstein?: unknown; folgt?: unknown };
+    if (body.meilenstein === undefined && body.folgt === undefined) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'name a milestone (or null to clear) or folgt cards');
+    }
+    if (body.folgt !== undefined && (!Array.isArray(body.folgt) || body.folgt.length > 10)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'folgt: up to 10 task ids');
+    }
+    const det = await deps.service.detail(typed);
+    if (!('card' in det)) {
+      const e = resolveError(det as Exclude<ResolveResult, { task: string }>);
+      reply.code(e.code);
+      return e.body;
+    }
+    const card = det.card;
+    const projekt = deps.service.projects().list.find((p) => p.key === card.projekt);
+    if (body.meilenstein !== undefined && body.meilenstein !== null) {
+      const ok = typeof body.meilenstein === 'string' && projekt?.meilensteine.some((m) => m.key === body.meilenstein);
+      if (!ok) {
+        const known = (projekt?.meilensteine ?? []).filter((m) => m.status === 'offen').map((m) => m.key);
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          `no milestone "${String(body.meilenstein)}" in project ${card.projekt}${known.length ? ` (open: ${known.join(', ')})` : ' (board.json names none)'}`
+        );
+      }
+    }
+    const folgt: string[] = [];
+    for (const f of (body.folgt as unknown[] | undefined) ?? []) {
+      const d = typeof f === 'string' ? await deps.service.detail(f) : null;
+      if (!d || !('card' in d)) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `folgt: no card ${String(f)}`);
+      }
+      if (d.card.task === card.task) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'folgt: a card cannot follow itself');
+      }
+      folgt.push(d.card.task);
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    const label = [
+      body.meilenstein === null
+        ? 'ohne Meilenstein'
+        : body.meilenstein
+          ? `Meilenstein ${String(body.meilenstein)}`
+          : '',
+      folgt.length ? `folgt aus ${folgt.map((t) => t.slice(0, 8)).join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    try {
+      const { entry } = deps.store.append({
+        task: card.task,
+        station: 'meilenstein',
+        text: label,
+        meilenstein: {
+          ...(body.meilenstein !== undefined ? { key: body.meilenstein as string | null } : {}),
+          ...(folgt.length || body.folgt !== undefined ? { folgt } : {}),
+        },
+        autor: {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+      return { success: true, data: { id: entry.id, task: card.task, meilenstein: entry.meilenstein } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // The project map (Zielkarte): areas, milestones, cards, arrows; Taskwarrior first, else vorläufig.
+  app.get('/api/board/projekt/:key/karte', async (req, reply) => {
+    const { key } = req.params as { key: string };
+    const tage = Number((req.query as { tage?: string } | null)?.tage) || 14;
+    const map = await deps.service.projectMap(key, tage);
+    if (!map) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `no project ${key}`);
+    }
+    return { success: true, data: map };
+  });
+
   // Joe's title for a card (`board titel`): one line, at most 80 characters, newest wins. A board
   // entry only: Taskwarrior's description stays as it is (shown small below).
   app.post('/api/board/:task/titel', async (req, reply) => {

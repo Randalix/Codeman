@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
 import { BoardRateLimiter, BoardStore } from '../../src/board/board-store.js';
 import { BoardService } from '../../src/board/board-service.js';
+import { loadProjects, type BoardProjects } from '../../src/board/board-projects.js';
 import { TwSource } from '../../src/board/tw-source.js';
 import { sessionView } from '../../src/board/board-wiring.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
@@ -40,7 +41,7 @@ interface Harness {
   clock: { t: number };
 }
 
-async function createHarness(limiter?: BoardRateLimiter): Promise<Harness> {
+async function createHarness(limiter?: BoardRateLimiter, projects?: () => BoardProjects): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'board-routes-'));
   const app = Fastify({ logger: false });
   await app.register(fastifyMultipart);
@@ -61,7 +62,13 @@ async function createHarness(limiter?: BoardRateLimiter): Promise<Harness> {
         ? { code: 255, stdout: '', stderr: 'ssh: connect timed out' }
         : { code: 0, stdout: JSON.stringify({ ok: true, ergebnis: twTasks }), stderr: '' },
   });
-  const service = new BoardService(store, tw, () => [...ctx.sessions.values()].map((x) => sessionView(x as never)));
+  const service = new BoardService(
+    store,
+    tw,
+    () => [...ctx.sessions.values()].map((x) => sessionView(x as never)),
+    Date.now,
+    ...(projects ? [projects] : [])
+  );
   const nudges: string[] = [];
   registerBoardRoutes(app, ctx as never, {
     store,
@@ -759,5 +766,77 @@ describe('board decisions (entscheidung)', () => {
       trotzdem: true,
     });
     expect(t.json().data.uebersteuert).toEqual(['sky_shader.wgsl']);
+  });
+});
+
+describe('board milestones (meilenstein) and the project map', () => {
+  let h: Harness;
+  const T2 = '7b7b7b7b-1111-4222-8333-444455556666';
+  beforeEach(async () => {
+    agentInbox.resetForTests();
+    h = await createHarness(undefined, () =>
+      loadProjects({
+        projekte: {
+          neon: {
+            tw_projekt: 'neon',
+            bereiche: [
+              { key: 'welt', name: 'Welt', abteilungen: ['welt'], baut_auf: ['release'] },
+              { key: 'level', name: 'Level' },
+              { key: 'release', name: 'Release' },
+            ],
+            meilensteine: [
+              { key: 'l6-10', bereich: 'level', name: 'Strecken L6–L10' },
+              { key: 'sicher', bereich: 'welt', name: 'Karte sicher', status: 'fertig' },
+            ],
+          },
+        },
+      })
+    );
+    h.twTasks.push({ uuid: T2, description: 'Leitplanken', project: 'neon.welt', tags: ['problem'] });
+  });
+  afterEach(async () => {
+    await h.app.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+  const setMs = (task: string, payload: Record<string, unknown>, headers: Record<string, string> = asAgent) =>
+    h.app.inject({ method: 'POST', url: `/api/board/${task}/meilenstein`, headers, payload });
+  const map = async () => (await h.app.inject({ method: 'GET', url: '/api/board/projekt/neon/karte' })).json().data;
+
+  it('a session sets a milestone and folgt; the map shows them vorläufig; unknown keys and self-follow refused', async () => {
+    expect((await setMs('3f2a', { meilenstein: 'l6-10' }, asUi)).statusCode).toBe(403);
+    const bad = await setMs('3f2a', { meilenstein: 'gibtsnicht' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toContain('open: l6-10');
+    expect((await setMs('3f2a', { folgt: ['3f2a'] })).statusCode).toBe(400);
+    const ok = await setMs('3f2a', { meilenstein: 'l6-10', folgt: ['7b7b'] });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().data.meilenstein).toEqual({ key: 'l6-10', folgt: [T2] });
+    let m = await map();
+    expect(m.quelle).toBe('vorlaeufig');
+    expect(m.zuordnung[T1]).toEqual({ meilenstein: 'l6-10', bereich: 'level', herkunft: 'board' });
+    expect(m.zuordnung[T2]).toEqual({ meilenstein: null, bereich: 'welt', herkunft: null });
+    expect(m.pfeile).toEqual([{ von: T2, nach: T1, art: 'folgt', herkunft: 'board' }]);
+    expect(m.erledigt.state).toBe('nur-board');
+    // "-" clears the milestone, folgt stays.
+    await setMs('3f2a', { meilenstein: null });
+    m = await map();
+    expect(m.zuordnung[T1].meilenstein).toBeNull();
+    expect(m.pfeile).toHaveLength(1);
+    // The card itself carries the newest entry.
+    const card = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
+    expect(card.meilensteinEintrag).toMatchObject({ key: null, folgt: [T2], autor: 'welt-w2' });
+    expect((await h.app.inject({ method: 'GET', url: '/api/board/projekt/gibtsnicht/karte' })).statusCode).toBe(404);
+  });
+
+  it('a Taskwarrior milestone task is not a card', async () => {
+    h.twTasks.push({
+      uuid: 'aaaaaaaa-1111-4222-8333-444455556666',
+      description: 'MS',
+      project: 'neon.welt',
+      tags: ['problem', 'meilenstein'],
+    });
+    h.clock.t += 120_000;
+    const list = (await h.app.inject({ method: 'GET', url: '/api/board' })).json().data;
+    expect(list.cards.map((c: { task: string }) => c.task)).not.toContain('aaaaaaaa-1111-4222-8333-444455556666');
   });
 });

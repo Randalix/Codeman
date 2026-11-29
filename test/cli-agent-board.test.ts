@@ -17,6 +17,7 @@ import {
   agentBoardTitel,
   agentBoardAbnahme,
   agentBoardEntscheidung,
+  agentBoardMeilenstein,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -307,6 +308,7 @@ describe('agent board commands', () => {
       'kommentar',
       'abnahme',
       'entscheidung',
+      'meilenstein',
       'titel',
       'annehmen',
       'ursache',
@@ -492,6 +494,29 @@ describe('agent board entscheidung', () => {
       const x = deps({ json: ok });
       expect(await agentBoardEntscheidung(x.d, { ...base, ...bad })).toBe(BOARD_EXIT.refused);
       expect(x.calls).toHaveLength(0);
+    }
+  });
+});
+
+describe('agent board meilenstein', () => {
+  const ok = { json: { success: true, data: { task: T1, meilenstein: { key: 'l6-10', folgt: [T1] } } } };
+  it('sends the key, "-" as null, folgt; refuses nothing to set and bad keys before any request', async () => {
+    const x = deps(ok);
+    expect(await agentBoardMeilenstein(x.d, { task: '3f2a', meilenstein: 'l6-10', folgt: ['7b7b'] })).toBe(0);
+    expect(x.calls[0]).toMatchObject({
+      path: '/api/board/3f2a/meilenstein',
+      body: { meilenstein: 'l6-10', folgt: ['7b7b'] },
+    });
+    expect(x.out[0]).toBe(
+      'ok Meilenstein l6-10 · folgt aus 3f2a91c0 (3f2a91c0) – vorläufig, bis Taskwarrior Meilensteine liefert'
+    );
+    const y = deps(ok);
+    await agentBoardMeilenstein(y.d, { task: '3f2a', meilenstein: '-' });
+    expect(y.calls[0].body).toEqual({ meilenstein: null });
+    for (const bad of [{}, { meilenstein: 'L6 10' }]) {
+      const z = deps(ok);
+      expect(await agentBoardMeilenstein(z.d, { task: '3f2a', ...bad })).toBe(BOARD_EXIT.refused);
+      expect(z.calls).toHaveLength(0);
     }
   });
 });

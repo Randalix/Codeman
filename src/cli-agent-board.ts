@@ -451,6 +451,41 @@ export async function agentBoardTitel(deps: AgentDeps, task: string, text: strin
   return BOARD_EXIT.ok;
 }
 
+/**
+ * A card's milestone (`-` clears it) and/or the cards it follows from. Provisional: once
+ * Taskwarrior delivers milestones (tag meilenstein + depends) those win on the map.
+ */
+export async function agentBoardMeilenstein(
+  deps: AgentDeps,
+  o: { task: string; meilenstein?: string; folgt?: string[] }
+): Promise<number> {
+  const ms = o.meilenstein?.trim();
+  if (!ms && !o.folgt?.length)
+    return failWith(deps, 'Meilenstein angeben (oder - zum Entfernen) und/oder --folgt <task>', BOARD_EXIT.refused);
+  if (ms && ms !== '-' && !/^[a-z][a-z0-9_-]{0,31}$/.test(ms))
+    return failWith(deps, `Meilenstein "${ms}": Schlüssel aus board.json (a-z, 0-9, _ -)`, BOARD_EXIT.refused);
+  const body: Record<string, unknown> = {};
+  if (ms) body.meilenstein = ms === '-' ? null : ms;
+  if (o.folgt?.length) body.folgt = o.folgt;
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(o.task)}/meilenstein`,
+    body,
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { task: string; meilenstein: { key?: string | null; folgt?: string[] } };
+  if (deps.json) {
+    deps.io.out(JSON.stringify(d));
+    return BOARD_EXIT.ok;
+  }
+  const parts = [
+    d.meilenstein.key === null ? 'ohne Meilenstein' : d.meilenstein.key ? `Meilenstein ${d.meilenstein.key}` : '',
+    d.meilenstein.folgt?.length ? `folgt aus ${d.meilenstein.folgt.map((t) => t.slice(0, 8)).join(', ')}` : '',
+  ].filter(Boolean);
+  out(deps, `ok ${parts.join(' · ')} (${d.task.slice(0, 8)}) – vorläufig, bis Taskwarrior Meilensteine liefert`);
+  return BOARD_EXIT.ok;
+}
+
 /** Write a comment, an answer or "done"; one line back. */
 export async function agentBoardKommentar(
   deps: AgentDeps,
@@ -848,7 +883,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), meilenstein (card → project milestone), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -867,7 +902,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -996,6 +1031,20 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             trotzdem: opts.trotzdem,
           })
         )
+    );
+
+  board
+    .command('meilenstein <task> [meilenstein]')
+    .description(
+      "Put a card under a milestone of its project (key from board.json; '-' clears it), and/or name the card it follows from. Usually the coordinator sets it when accepting. Provisional until Taskwarrior milestones (tag meilenstein, depends) arrive"
+    )
+    .option('--folgt <task>', 'This card follows from that one (repeatable)', (v: string, prev: string[] = []) => [
+      ...prev,
+      v,
+    ])
+    .option('--json', 'Machine-readable output')
+    .action((task: string, meilenstein: string | undefined, opts: { folgt?: string[]; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardMeilenstein(deps, { task, meilenstein, folgt: opts.folgt }))
     );
 
   board

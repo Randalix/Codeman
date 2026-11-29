@@ -14,6 +14,7 @@
 
 import type { BoardEntry, BoardStore } from './board-store.js';
 import { deriveDecisions, openDecisions, type BoardEntscheidung } from './board-decisions.js';
+import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { COMMENT_STATION_SET, UUID_RE } from './board-store.js';
 import { deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
@@ -68,6 +69,10 @@ export interface BoardCard {
   titelJoe: { text: string; autor: string; ts: string } | null;
   /** Decisions an agent asked and Joe has not answered yet. */
   entscheidungenOffen: number;
+  /** The newest `board meilenstein` entry (the provisional milestone source). */
+  meilensteinEintrag: MapKarte['meilensteinEintrag'];
+  /** Taskwarrior `depends` ("braucht"); empty until the wrapper delivers it. */
+  depends: string[];
 }
 
 export interface BoardProjectView {
@@ -241,7 +246,8 @@ export class BoardService {
   private universe(snap: TwSnapshot, links = this.links(snap)): Map<string, TwTask | null> {
     const all = new Map<string, TwTask | null>();
     const merged = new Set(links.values());
-    for (const t of snap.tasks) all.set(t.uuid, t);
+    // A milestone task (tag `meilenstein`) is shown on the project map, not as a card.
+    for (const t of snap.tasks) if (!t.tags.includes('meilenstein')) all.set(t.uuid, t);
     for (const u of this.store.tasks()) if (!all.has(u) && !merged.has(u)) all.set(u, null);
     return all;
   }
@@ -357,6 +363,8 @@ export class BoardService {
       offeneAnmerkungen: openComments(deriveComments(all)).length,
       titelJoe: joeTitle(all),
       entscheidungenOffen: openDecided,
+      meilensteinEintrag: latestMilestoneEntry(all),
+      depends: tw?.depends ?? [],
     };
   }
 
@@ -374,6 +382,31 @@ export class BoardService {
         (b.lastActivity ?? '').localeCompare(a.lastActivity ?? '')
     );
     return { tw: twSummary(snap), cards, projekte: this.projectViews(), standard: this.projects().standard };
+  }
+
+  /** The project map (Zielkarte) of one project; null for an unknown project. */
+  async projectMap(key: string, tage = 14): Promise<ProjectMap | null> {
+    const projekt = this.projects().list.find((p) => p.key === key);
+    if (!projekt) return null;
+    const { cards } = await this.list();
+    const own = cards.filter((c) => c.projekt === key);
+    const [ms, done] = await Promise.all([this.tw.meilensteine(), this.tw.erledigt(tage)]);
+    return deriveProjectMap({
+      projekt,
+      karten: own.map((c) => ({
+        task: c.task,
+        title: c.titelJoe?.text ?? c.title,
+        category: c.category,
+        abt: c.abt,
+        meilensteinEintrag: c.meilensteinEintrag,
+        depends: c.depends,
+      })),
+      twMeilensteine: ms.state === 'ok' ? ms.tasks : null,
+      twErledigt: done,
+      boardErledigt: own
+        .filter((c) => c.category === 'ok')
+        .map((c) => ({ task: c.task, title: c.titelJoe?.text ?? c.title, ts: c.lastActivity })),
+    });
   }
 
   async detail(typed: string): Promise<BoardDetail | ResolveResult> {
