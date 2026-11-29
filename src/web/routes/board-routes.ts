@@ -180,7 +180,14 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   app.post('/api/board/:task/eintrag', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
-    const body = (req.body ?? {}) as { station?: unknown; text?: unknown; refs?: unknown; titel?: unknown };
+    const body = (req.body ?? {}) as {
+      station?: unknown;
+      text?: unknown;
+      refs?: unknown;
+      titel?: unknown;
+      joe?: unknown;
+      trotzdem?: unknown;
+    };
     const from = caller(req);
     if (!from) {
       reply.code(403);
@@ -200,6 +207,20 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     if (body.titel !== undefined && typeof body.titel !== 'string') {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'titel must be a string');
+    }
+    // `--joe`: one sentence in everyday words; technical words refused unless overridden (marked).
+    const joe = typeof body.joe === 'string' ? body.joe.trim() : body.joe;
+    if (joe !== undefined && typeof joe !== 'string') {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'joe must be a string');
+    }
+    const joeWords = joe ? jargonIn(joe) : [];
+    if (joeWords.length && body.trotzdem !== true) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `Fachbegriffe im Satz für Joe: ${joeWords.join(', ')} (oder --trotzdem, dann markiert)`
+      );
     }
     const r = await deps.service.resolveForWrite(typed);
     if (!('task' in r)) {
@@ -228,6 +249,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         text: body.text as string, // validated by the store
         refs: body.refs as unknown[] | undefined,
         titel: body.titel as string | undefined,
+        ...(joe ? { joe } : {}),
+        ...(joeWords.length ? { joeUebersteuert: joeWords } : {}),
         autor: {
           session: from,
           name: session?.name ?? from.slice(0, 8),

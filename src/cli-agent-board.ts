@@ -517,6 +517,9 @@ export interface BoardWriteOptions {
   dateien?: string[];
   commits?: string[];
   titel?: string;
+  /** One sentence for Joe in everyday words (shown in the picture strip of the card). */
+  joe?: string;
+  trotzdem?: boolean;
   /** Injectable for tests. */
   host?: string;
   fileExists?: (p: string) => boolean;
@@ -634,6 +637,18 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
   if (o.verb === 'beleg' && !dateien.length) {
     return failWith(deps, 'beleg needs --datei <pfad> (image, video, log)', BOARD_EXIT.refused);
   }
+  const joe = o.joe?.trim();
+  if (joe !== undefined) {
+    if (!joe || joe.length > 160 || /[\n\t]/.test(joe))
+      return failWith(deps, '--joe: ein Satz auf einer Zeile, höchstens 160 Zeichen', BOARD_EXIT.refused);
+    const words = jargonIn(joe);
+    if (words.length && !o.trotzdem)
+      return failWith(
+        deps,
+        `Fachbegriffe im Satz für Joe: ${words.join(', ')}. Sag es in Alltagssprache (bei Fehlalarm: --trotzdem, das Board markiert es)`,
+        BOARD_EXIT.refused
+      );
+  }
   // Pictures and videos go to the board's own store first: the preview then outlives this session.
   const notes: string[] = [];
   const fileRefs: Record<string, unknown>[] = [];
@@ -646,6 +661,8 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
   const warn = o.verb === 'fix' && !refs.some((r) => r.art === 'commit');
   const body: Record<string, unknown> = { station: o.verb, text, refs };
   if (o.titel) body.titel = o.titel;
+  if (joe) body.joe = joe;
+  if (joe && o.trotzdem) body.trotzdem = true;
   const res = await deps.request(deps.ctx, {
     method: 'POST',
     path: `/api/board/${encodeURIComponent(o.task)}/eintrag`,
@@ -677,13 +694,14 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
         ...(kopien ? { kopien } : {}),
         ...(notes.length ? { hinweise: notes } : {}),
         ...(warn ? { warning: 'fix without --commit' } : {}),
+        ...(!joe && o.verb !== 'notiz' ? { hinweis: 'ohne --joe: Joe sieht nur den gekürzten Titel' } : {}),
       })
     );
     return BOARD_EXIT.ok;
   }
   out(
     deps,
-    `ok ${d.station} #${d.nr} (${d.task.slice(0, 8)})${kopien ? ` – ${kopien} Bild(er) im Board gespeichert` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}${warn ? ' – Warnung: fix ohne --commit, Karte zeigt gelb' : ''}`
+    `ok ${d.station} #${d.nr} (${d.task.slice(0, 8)})${kopien ? ` – ${kopien} Bild(er) im Board gespeichert` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}${warn ? ' – Warnung: fix ohne --commit, Karte zeigt gelb' : ''}${!joe && o.verb !== 'notiz' ? ' – Tipp: --joe "<ein Satz für Joe>", sonst sieht er nur den gekürzten Titel' : ''}`
   );
   return BOARD_EXIT.ok;
 }
@@ -1090,12 +1108,24 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       )
       .option('--commit <sha[@repo]>', 'Commit as reference (repeatable)', collect)
       .option('--titel <titel>', 'Task title, shown only while Taskwarrior does not know the task')
+      .option(
+        '--joe <satz>',
+        'One sentence for Joe in everyday words: what this step means for him (no file names, hashes, test names)'
+      )
+      .option('--trotzdem', 'Send --joe even if the check finds technical words (the board marks it)')
       .option('--json', 'Machine-readable output')
       .action(
         (
           task: string,
           words: string[],
-          opts: { datei?: string[]; commit?: string[]; titel?: string; json?: boolean }
+          opts: {
+            datei?: string[];
+            commit?: string[];
+            titel?: string;
+            joe?: string;
+            trotzdem?: boolean;
+            json?: boolean;
+          }
         ) =>
           run(Boolean(opts.json), (deps) =>
             agentBoardWrite(deps, {
@@ -1105,6 +1135,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
               dateien: opts.datei,
               commits: opts.commit,
               titel: opts.titel,
+              joe: opts.joe,
+              trotzdem: opts.trotzdem,
             })
           )
       );

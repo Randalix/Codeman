@@ -53,6 +53,8 @@ export type BoardStation = AgentStation | ClickStation | SystemStation | Comment
 export const MAX_KIDS = 50;
 /** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
 export const MAX_COMMENTS_PER_PROBLEM = 300;
+/** `--joe`: one sentence for Joe on a board entry. */
+export const MAX_JOE_SATZ_CHARS = 160;
 /** Agent decisions and Joe titles per card, a pot of their own (Joe's comments keep theirs). */
 export const MAX_ASKS_PER_CARD = 200;
 
@@ -147,6 +149,10 @@ export interface BoardEntry {
   ort?: string;
   /** Optional problem title, used only while Taskwarrior does not know the task. */
   titel?: string;
+  /** One sentence for Joe in everyday words (`--joe`): what this step means for him. */
+  joe?: string;
+  /** Technical words the plain-words check found in `joe`, sent anyway (`--trotzdem`). */
+  joeUebersteuert?: string[];
   /** For a click: where the request came from (the board UI marks its own requests) plus UA/IP. */
   klick?: BoardClickOrigin;
   /** abnahme: the beleg entry this approval is for (a newer beleg reopens the decision). */
@@ -421,6 +427,9 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   const entry: BoardEntry = { v: 1, id: e.id, ts: e.ts, task, station: e.station, text: e.text, refs, autor };
   if (typeof e.ort === 'string') entry.ort = e.ort;
   if (typeof e.titel === 'string') entry.titel = e.titel;
+  if (typeof e.joe === 'string' && e.joe.length <= MAX_JOE_SATZ_CHARS) entry.joe = e.joe;
+  if (Array.isArray(e.joeUebersteuert))
+    entry.joeUebersteuert = e.joeUebersteuert.filter((x): x is string => typeof x === 'string').slice(0, 8);
   if (e.klick && typeof e.klick === 'object' && (e.klick.quelle === 'browser-ui' || e.klick.quelle === 'api')) {
     entry.klick = { quelle: e.klick.quelle };
     if (typeof e.klick.ua === 'string') entry.klick.ua = e.klick.ua;
@@ -467,6 +476,8 @@ export interface AppendInput {
   autor: BoardAuthor | null;
   ort?: string;
   titel?: string;
+  joe?: string;
+  joeUebersteuert?: string[];
   klick?: BoardClickOrigin;
   beleg?: string;
   anfrage?: unknown;
@@ -595,6 +606,11 @@ export class BoardStore {
       if ('error' in n) throw new BoardInputError(n.error);
       refs.push(n);
     }
+    if (input.joe !== undefined) {
+      const t = textProblem(input.joe, MAX_JOE_SATZ_CHARS, 'joe');
+      if (t) throw new BoardInputError(t);
+      if (/[\n\t]/.test(input.joe)) throw new BoardInputError('joe must be one sentence on one line');
+    }
     if (input.titel !== undefined) {
       const t = textProblem(input.titel, MAX_TITLE_CHARS, 'titel');
       if (t) throw new BoardInputError(t);
@@ -639,6 +655,8 @@ export class BoardStore {
     };
     if (input.ort !== undefined) entry.ort = input.ort;
     if (input.titel !== undefined) entry.titel = input.titel;
+    if (input.joe !== undefined) entry.joe = input.joe;
+    if (input.joeUebersteuert?.length) entry.joeUebersteuert = input.joeUebersteuert.slice(0, 8);
     if (input.klick) {
       entry.klick = { quelle: input.klick.quelle };
       // Header values are untrusted: strip control characters and cap them.

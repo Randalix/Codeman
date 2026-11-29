@@ -49,6 +49,9 @@ export interface FlowNode {
   anhaenge?: BoardAnhang[];
   /** An agent's approval request (abnahme column). */
   anfrage?: BoardAnfrage;
+  /** The agent's one sentence for Joe (`--joe`); without it the picture strip shows the title, marked. */
+  joe?: string;
+  joeUebersteuert?: string[];
   /** A request a newer one replaced (no buttons; stays in the history). */
   ersetzt?: boolean;
   /** A beleg or fix written while a request was open. */
@@ -270,6 +273,8 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       refs: e.refs,
     };
     if (text) node.text = text;
+    if (e.joe) node.joe = e.joe;
+    if (e.joeUebersteuert?.length) node.joeUebersteuert = e.joeUebersteuert;
     if ((station === 'beleg' || station === 'fix') && openReq) {
       node.neuSeitAnfrage = true;
       if (station === 'fix') openReq.fixSeitAnfrage = true;

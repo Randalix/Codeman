@@ -74,7 +74,9 @@ describe('agent board write', () => {
         ],
       },
     });
-    expect(x.out).toEqual(['ok beleg #4 (3f2a91c0)']);
+    expect(x.out).toEqual([
+      'ok beleg #4 (3f2a91c0) – Tipp: --joe "<ein Satz für Joe>", sonst sieht er nur den gekürzten Titel',
+    ]);
   });
 
   describe('copies pictures and videos into the board before the entry', () => {
@@ -117,7 +119,9 @@ describe('agent board write', () => {
         { art: 'datei', host: 'albus', pfad: '/work/l6.png', kopie: KOPIE },
         { art: 'datei', host: 'albus', pfad: '/work/fahrt.log' },
       ]);
-      expect(x.out).toEqual(['ok beleg #4 (3f2a91c0) – 1 Bild(er) im Board gespeichert']);
+      expect(x.out).toEqual([
+        'ok beleg #4 (3f2a91c0) – 1 Bild(er) im Board gespeichert – Tipp: --joe "<ein Satz für Joe>", sonst sieht er nur den gekürzten Titel',
+      ]);
     });
 
     it('a refused entry takes its copies back', async () => {
@@ -151,7 +155,9 @@ describe('agent board write', () => {
       const x = routed({ status: 409, json: { success: false, error: 'card limit 50 MB reached' } });
       expect(await agentBoardWrite(x.d, { ...base, dateien: ['l6.png'] })).toBe(0);
       expect(x.calls[1].body?.refs).toEqual([{ art: 'datei', host: 'albus', pfad: '/work/l6.png' }]);
-      expect(x.out).toEqual(['ok beleg #4 (3f2a91c0) – Kartenlimit 50 MB erreicht, nur Verweis gespeichert']);
+      expect(x.out).toEqual([
+        'ok beleg #4 (3f2a91c0) – Kartenlimit 50 MB erreicht, nur Verweis gespeichert – Tipp: --joe "<ein Satz für Joe>", sonst sieht er nur den gekürzten Titel',
+      ]);
     });
 
     it('over 10 MB is never uploaded; an old server without the route keeps the reference', async () => {
@@ -495,6 +501,37 @@ describe('agent board entscheidung', () => {
       expect(await agentBoardEntscheidung(x.d, { ...base, ...bad })).toBe(BOARD_EXIT.refused);
       expect(x.calls).toHaveLength(0);
     }
+  });
+});
+
+describe('agent board write --joe', () => {
+  it('sends the sentence; refuses jargon unless --trotzdem; no tip once given', async () => {
+    const x = deps(okWrite);
+    expect(
+      await agentBoardWrite(x.d, {
+        verb: 'fix',
+        task: '3f2a',
+        text: 'Ringe weg',
+        commits: ['9e1f2a7'],
+        joe: 'Die Ringe am Kegel sind weg.',
+      })
+    ).toBe(0);
+    expect(x.calls[0].body).toMatchObject({ joe: 'Die Ringe am Kegel sind weg.' });
+    expect(x.out[0]).not.toContain('Tipp');
+    const y = deps(okWrite);
+    expect(await agentBoardWrite(y.d, { verb: 'fix', task: '3f2a', text: 'x', joe: 'cone_ring.wgsl repariert' })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(y.calls).toHaveLength(0);
+    const z = deps(okWrite);
+    await agentBoardWrite(z.d, {
+      verb: 'fix',
+      task: '3f2a',
+      text: 'x',
+      joe: 'cone_ring.wgsl repariert',
+      trotzdem: true,
+    });
+    expect(z.calls[0].body).toMatchObject({ joe: 'cone_ring.wgsl repariert', trotzdem: true });
   });
 });
 

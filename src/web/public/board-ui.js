@@ -715,6 +715,13 @@ Object.assign(CodemanApp.prototype, {
       btn.append(stl, boardEl('span', 'pb-nt', n.title));
       // The request's question right under "what changes": what Joe is asked to do.
       if (n.anfrage) btn.append(boardEl('span', 'pb-nq', n.anfrage.frage));
+      // The agent's sentence for Joe (`--joe`), with the override mark like a request.
+      if (n.joe) btn.append(boardEl('span', 'pb-nq', n.joe));
+      if (n.joeUebersteuert?.length) {
+        const f = boardEl('span', 'pb-pill warn', '⚑ Prüfer übersteuert');
+        f.title = `Beanstandet: ${n.joeUebersteuert.join(', ')}`;
+        btn.append(f);
+      }
       const nb = boardEl('span', 'pb-nb');
       const who = n.autor?.name ?? (n.via ? (n.station === 'plan' ? 'Joe' : 'Board-Klick') : null);
       if (who) nb.append(boardEl('span', null, n.via ? `${who} · ${n.via}` : who));

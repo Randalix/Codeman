@@ -166,6 +166,26 @@ describe('board routes', () => {
     expect(h.ctx.broadcast).toHaveBeenCalledWith('board:updated', { task: T1 });
   });
 
+  it('entry: --joe is stored on the node; jargon refused unless overridden, then marked', async () => {
+    const j = (payload: Record<string, unknown>) =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/eintrag',
+        headers: asAgent,
+        payload: { station: 'ursache', text: 'U', ...payload },
+      });
+    expect((await j({ joe: 'renderFlow kaputt' })).statusCode).toBe(400);
+    expect((await j({ joe: 'Zwei Aufkleber lagen übereinander.' })).statusCode).toBe(200);
+    expect((await j({ joe: 'renderFlow kaputt', trotzdem: true })).statusCode).toBe(200);
+    const nodes = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.flow.nodes;
+    const own = nodes.filter((n: { station: string; empty?: boolean }) => n.station === 'ursache' && !n.empty);
+    expect(own.map((n: { joe?: string }) => n.joe)).toEqual([
+      'Zwei Aufkleber lagen übereinander.',
+      'renderFlow kaputt',
+    ]);
+    expect(own[1].joeUebersteuert).toEqual(['renderFlow']);
+  });
+
   it('entry: an unknown full uuid opens no card (fresh Taskwarrior read first), a prefix neither', async () => {
     await h.service.snapshot();
     h.clock.t += 6_000;
