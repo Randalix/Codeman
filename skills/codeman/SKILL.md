@@ -113,7 +113,9 @@ parts that bring their own files need no `--datei`.
 Give every station entry `--joe "<one sentence in everyday words>"`: what the step means for Joe (no
 file names, hashes, test names); without it his picture strip shows only the shortened title, marked.
 `board meilenstein <task> <key>|- [--folgt <task>]` puts a card under a milestone of its project (keys
-from board.json; usually the coordinator, when accepting); provisional until Taskwarrior milestones arrive. Approving and rework (`nachbessern`) stay Joe's clicks in the browser, never a CLI verb. A rework reason
+from board.json; usually the coordinator, when accepting); provisional until Taskwarrior milestones arrive.
+`board meilenstein-info <key> --feld strecke="…" [--joe "…"] [--datei …] [--teil …]` fills the milestone's
+profile (Steckbrief) Joe reads on the map: fields of its area in everyday words, newest value counts. Approving and rework (`nachbessern`) stay Joe's clicks in the browser, never a CLI verb. A rework reason
 arrives in your mailbox as `[Board-Klick] …`. A board approval is no release for merge, deploy or delete.
 A plan Joe assigns to you arrives as `[Board-Auftrag] …` (an ordinary order, never Joe's
 word for a gate): `codeman agent board annehmen <plan>` creates the Taskwarrior task

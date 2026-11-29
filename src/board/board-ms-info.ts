@@ -55,6 +55,8 @@ export const MAX_MS_BYTES = 50 * 1024 * 1024;
 
 export interface MsInfoEntry {
   v: 1;
+  /** The line's kind; a milestone file may later hold others (decisions). */
+  art: 'info';
   id: string;
   ts: string;
   projekt: string;
@@ -244,6 +246,7 @@ function buildEntry(input: MsInfoInput, id: string, ts: string): MsInfoEntry | {
     return { error: 'nothing to save: give a field, --joe, a picture or a part' };
   const e: MsInfoEntry = {
     v: 1,
+    art: 'info',
     id,
     ts,
     projekt: input.projekt,
@@ -266,6 +269,8 @@ function parseMsLine(line: string, projekt: string, key: string): MsInfoEntry | 
     return null;
   }
   if (!raw || raw.v !== 1 || raw.projekt !== projekt || raw.key !== key) return null;
+  // Other kinds of milestone lines (e.g. a decision, later) belong to their own readers.
+  if (raw.art !== undefined && raw.art !== 'info') return null;
   if (typeof raw.id !== 'string' || !UUID_RE.test(raw.id) || typeof raw.ts !== 'string') return null;
   const a = raw.autor as Record<string, unknown> | undefined;
   if (!a || typeof a.session !== 'string' || typeof a.name !== 'string') return null;

@@ -18,6 +18,7 @@ import {
   agentBoardAbnahme,
   agentBoardEntscheidung,
   agentBoardMeilenstein,
+  agentBoardMeilensteinInfo,
   parseTeile,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
@@ -314,6 +315,7 @@ describe('agent board commands', () => {
       'erledigt',
       'kommentar',
       'abnahme',
+      'meilenstein-info',
       'entscheidung',
       'meilenstein',
       'titel',
@@ -836,5 +838,137 @@ describe('agent board annotations', () => {
     await agentBoardKommentar(y.d, { art: 'erledigt', id: 'c0c0' });
     expect(y.calls[0].path).toBe('/api/board/kommentar/c0c0/erledigt');
     expect(y.out[0]).toBe('ok erledigt c0c0c0c0 an 3f2a91c0');
+  });
+});
+
+describe('agent board meilenstein-info', () => {
+  const KOPIE = { id: 'c0c0c0c0-1111-4222-8333-444455556666', mime: 'image/png', size: 8 };
+  function routed(
+    info: { status: number; json: unknown } = {
+      status: 200,
+      json: { success: true, data: { id: 'e1', projekt: 'neon', key: 'lv-06' } },
+    }
+  ) {
+    const calls: RequestOptions[] = [];
+    const out: string[] = [];
+    const err: string[] = [];
+    let n = 0;
+    const d: AgentDeps = {
+      ctx: { apiUrl: 'http://localhost:1', selfId: 'aaaaaaaa-1111-4111-8111-111111111111' },
+      json: false,
+      now: () => 0,
+      io: { out: (l) => out.push(l), err: (l) => err.push(l) },
+      request: async (_ctx, o) => {
+        calls.push(o);
+        if (o.method === 'GET')
+          return { status: 200, text: '', json: { success: true, data: { standard: 'neon' } } as never };
+        if (o.path.endsWith('/kopie')) {
+          n += 1;
+          return {
+            status: 200,
+            text: '',
+            json: { success: true, data: { kopie: { ...KOPIE, id: `c${n}${KOPIE.id.slice(2)}` } } } as never,
+          };
+        }
+        if (o.method === 'DELETE') return { status: 200, text: '', json: { success: true } as never };
+        return { status: info.status, text: '', json: info.json as never };
+      },
+    };
+    return { d, calls, out, err };
+  }
+  const files = {
+    host: 'albus',
+    cwd: '/work',
+    fileExists: () => true,
+    fileSize: () => 8,
+    readFile: () => Buffer.from('89504e470d0a1a0a', 'hex'),
+  };
+
+  it('fields, sentence, pictures and parts go to the milestone; standard project when none given', async () => {
+    const x = routed();
+    const code = await agentBoardMeilensteinInfo(x.d, {
+      meilenstein: 'lv-06',
+      felder: ['strecke=Hafen bis Brücke', 'verkehr='],
+      joe: 'Fahr bitte einmal Level 6.',
+      dateien: ['karte.png'],
+      teile: ['L6|knapp|karte.png|Sperre noch offen'],
+      ...files,
+    });
+    expect(code).toBe(0);
+    expect(x.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      'GET /api/board',
+      'POST /api/board/projekt/neon/meilenstein/lv-06/kopie',
+      'POST /api/board/projekt/neon/meilenstein/lv-06/info',
+    ]);
+    const id = 'c1' + KOPIE.id.slice(2);
+    expect(x.calls[2].body).toEqual({
+      felder: { strecke: 'Hafen bis Brücke', verkehr: '' },
+      joe: 'Fahr bitte einmal Level 6.',
+      refs: [{ art: 'datei', host: 'albus', pfad: '/work/karte.png', kopie: { ...KOPIE, id } }],
+      teile: [{ name: 'L6', zustand: 'knapp', bild: id, text: 'Sperre noch offen' }],
+    });
+    expect(x.out[0]).toBe(
+      'ok Steckbrief neon/lv-06 – Felder: strecke, verkehr – Satz für Joe – 1 Bild(er) – 1 Teil(e)'
+    );
+  });
+
+  it('refused before any request: bad field, nothing to save, too long, jargon; --trotzdem sends', async () => {
+    for (const felder of [
+      ['Strecke=x'],
+      ['strecke'],
+      ['ziel=a', 'ziel=b'],
+      [`ziel=${'a'.repeat(301)}`],
+      ['ziel=Siehe level_starts.json'],
+    ]) {
+      const y = routed();
+      expect(await agentBoardMeilensteinInfo(y.d, { meilenstein: 'lv-06', projekt: 'neon', felder })).toBe(
+        BOARD_EXIT.refused
+      );
+      expect(y.calls).toHaveLength(0);
+    }
+    const z = routed();
+    expect(await agentBoardMeilensteinInfo(z.d, { meilenstein: 'lv-06', projekt: 'neon' })).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardMeilensteinInfo(z.d, { meilenstein: 'LV 6', projekt: 'neon', felder: ['ziel=x'] })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(await agentBoardMeilensteinInfo(z.d, { meilenstein: 'lv-06', projekt: 'neon', joe: 'a'.repeat(161) })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(z.calls).toHaveLength(0);
+    const t = routed();
+    expect(
+      await agentBoardMeilensteinInfo(t.d, {
+        meilenstein: 'lv-06',
+        projekt: 'neon',
+        felder: ['ziel=Siehe level_starts.json'],
+        trotzdem: true,
+      })
+    ).toBe(0);
+    expect(t.calls[0].body).toMatchObject({ trotzdem: true });
+  });
+
+  it('an unknown milestone or a refused entry takes the copies back', async () => {
+    const x = routed({ status: 404, json: { success: false, error: 'no milestone', errorCode: 'NOT_FOUND' } });
+    expect(
+      await agentBoardMeilensteinInfo(x.d, { meilenstein: 'lv-99', projekt: 'neon', dateien: ['a.png'], ...files })
+    ).toBe(BOARD_EXIT.unknown);
+    expect(x.calls.map((c) => c.method)).toEqual(['POST', 'POST', 'DELETE']);
+    expect(x.calls[2].path).toBe(`/api/board/projekt/neon/meilenstein/lv-99/kopie/c1${KOPIE.id.slice(2)}`);
+  });
+
+  it('is registered with its options', () => {
+    const program = new Command();
+    registerBoardCommands(program.command('agent'));
+    const board = program.commands[0].commands.find((c) => c.name() === 'board')!;
+    const cmd = board.commands.find((c) => c.name() === 'meilenstein-info')!;
+    expect(cmd.options.map((o) => o.long)).toEqual([
+      '--projekt',
+      '--feld',
+      '--joe',
+      '--datei',
+      '--teil',
+      '--trotzdem',
+      '--json',
+    ]);
   });
 });

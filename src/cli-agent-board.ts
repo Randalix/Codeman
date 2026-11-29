@@ -393,6 +393,159 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   return BOARD_EXIT.ok;
 }
 
+export interface BoardMeilensteinInfoOptions {
+  meilenstein: string;
+  /** Project key; default: the board's standard project. */
+  projekt?: string;
+  /** `key=wert`; an empty value clears the field. */
+  felder?: string[];
+  joe?: string;
+  dateien?: string[];
+  teile?: string[];
+  trotzdem?: boolean;
+  host?: string;
+  fileExists?: (p: string) => boolean;
+  fileSize?: (p: string) => number;
+  readFile?: (p: string) => Buffer;
+  cwd?: string;
+}
+
+const MS_KEY_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const MS_FELD_RE = /^[a-z_]{1,20}$/;
+
+/**
+ * A milestone profile entry (Steckbrief): fields of the milestone's area, a sentence for Joe,
+ * pictures and parts. Checked here first (form, length, jargon unless --trotzdem); the server
+ * checks the area's field list. Pictures go into the board first; a refused entry takes them back.
+ */
+export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilensteinInfoOptions): Promise<number> {
+  const key = o.meilenstein.trim();
+  if (!MS_KEY_RE.test(key))
+    return failWith(deps, `Meilenstein ${key}: so wie auf der Karte, z.B. lv-06`, BOARD_EXIT.refused);
+  const felder: Record<string, string> = {};
+  for (const f of o.felder ?? []) {
+    const i = f.indexOf('=');
+    const k = i > 0 ? f.slice(0, i).trim() : '';
+    const v = i > 0 ? f.slice(i + 1).trim() : '';
+    if (!MS_FELD_RE.test(k))
+      return failWith(deps, `--feld ${f}: so angeben: strecke="Hafen bis Brücke"`, BOARD_EXIT.refused);
+    if (k in felder) return failWith(deps, `--feld ${k} doppelt`, BOARD_EXIT.refused);
+    if (v.length > 300) return failWith(deps, `--feld ${k}: höchstens 300 Zeichen`, BOARD_EXIT.refused);
+    if (/[\n\t]/.test(v)) return failWith(deps, `--feld ${k}: eine Zeile`, BOARD_EXIT.refused);
+    felder[k] = v;
+  }
+  const joe = o.joe?.trim() || undefined;
+  if (joe && joe.length > 160) return failWith(deps, '--joe: ein Satz, höchstens 160 Zeichen', BOARD_EXIT.refused);
+  const teile = parseTeile(o.teile, o);
+  if ('error' in teile) return failWith(deps, teile.error, BOARD_EXIT.refused);
+  const words = jargonIn(
+    [...Object.values(felder), joe ?? '', ...teile.map((t) => `${t.name} ${t.text ?? ''}`)].join(' \n ')
+  );
+  if (words.length && !o.trotzdem) {
+    return failWith(
+      deps,
+      `Fachbegriffe im Steckbrief: ${words.join(', ')}. Joe liest ihn: Alltagssprache, Technik weglassen (bei Fehlalarm: --trotzdem, das Board markiert es)`,
+      BOARD_EXIT.refused
+    );
+  }
+  const host = o.host ?? hostname();
+  const exists = o.fileExists ?? existsSync;
+  const files: string[] = [];
+  for (const d of o.dateien ?? []) {
+    const abs = resolvePath(o.cwd ?? process.cwd(), d);
+    if (!exists(abs)) return failWith(deps, `--datei not found here (${host}): ${abs}`, BOARD_EXIT.refused);
+    if (!KOPIE_TYPES[(abs.split('.').pop() ?? '').toLowerCase()])
+      return failWith(deps, `--datei ${abs}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)`, BOARD_EXIT.refused);
+    if (!files.includes(abs)) files.push(abs);
+  }
+  for (const t of teile) if (t.datei && !files.includes(t.datei)) files.push(t.datei);
+  if (!Object.keys(felder).length && !joe && !files.length && !teile.length)
+    return failWith(deps, 'nichts zu speichern: --feld, --joe, --datei oder --teil angeben', BOARD_EXIT.refused);
+  let projekt = o.projekt?.trim();
+  if (!projekt) {
+    const l = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
+    projekt = (l.json?.data as { standard?: string } | undefined)?.standard;
+    if (!l.json?.success || !projekt) return failWith(deps, describeFailure(l), codeFor(l.status));
+  }
+  if (!MS_KEY_RE.test(projekt))
+    return failWith(deps, `--projekt ${projekt}: ein Projektschlüssel wie neon`, BOARD_EXIT.refused);
+  const base = `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(key)}`;
+  const refs: Record<string, unknown>[] = [];
+  const takeBack = async () => {
+    for (const r of refs) {
+      await deps
+        .request(deps.ctx, {
+          method: 'DELETE',
+          path: `${base}/kopie/${encodeURIComponent((r.kopie as { id: string }).id)}`,
+        })
+        .catch(() => null);
+    }
+  };
+  for (const abs of files) {
+    const c = await copyToBoard(deps, key, abs, o, base);
+    if (!c || !('kopie' in c)) {
+      await takeBack();
+      const st = c && 'status' in c ? c.status : undefined;
+      if (st === 404)
+        return failWith(
+          deps,
+          `Meilenstein ${key} gibt es im Projekt ${projekt} nicht (Zielkarte prüfen)`,
+          BOARD_EXIT.unknown
+        );
+      return failWith(
+        deps,
+        c && 'note' in c ? c.note : `${abs}: keine Kopie möglich`,
+        st ? codeFor(st) : BOARD_EXIT.refused
+      );
+    }
+    refs.push({ art: 'datei', host, pfad: abs, kopie: c.kopie });
+  }
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `${base}/info`,
+    body: {
+      felder,
+      ...(joe ? { joe } : {}),
+      refs,
+      ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
+      ...(o.trotzdem ? { trotzdem: true } : {}),
+    },
+  });
+  if (!res.json?.success) {
+    await takeBack();
+    if (res.status === 404)
+      return failWith(
+        deps,
+        `Meilenstein ${key} gibt es im Projekt ${projekt} nicht (Zielkarte prüfen)`,
+        BOARD_EXIT.unknown
+      );
+    return failWith(deps, describeFailure(res), codeFor(res.status));
+  }
+  const d = res.json.data as { id: string; projekt: string; key: string };
+  if (deps.json) {
+    deps.io.out(
+      JSON.stringify({
+        ...d,
+        felder: Object.keys(felder),
+        kopien: refs.length,
+        ...(words.length ? { uebersteuert: words } : {}),
+      })
+    );
+    return BOARD_EXIT.ok;
+  }
+  const was = [
+    Object.keys(felder).length ? `Felder: ${Object.keys(felder).join(', ')}` : '',
+    joe ? 'Satz für Joe' : '',
+    refs.length ? `${refs.length} Bild(er)` : '',
+    teile.length ? `${teile.length} Teil(e)` : '',
+  ].filter(Boolean);
+  out(
+    deps,
+    `ok Steckbrief ${d.projekt}/${d.key} – ${was.join(' – ')}${words.length ? ` – Prüfer übersteuert: ${words.join(', ')}` : ''}`
+  );
+  return BOARD_EXIT.ok;
+}
+
 export interface BoardEntscheidungOptions {
   task: string;
   frage: string;
@@ -638,7 +791,9 @@ async function copyToBoard(
   deps: AgentDeps,
   task: string,
   abs: string,
-  o: Pick<BoardWriteOptions, 'fileSize' | 'readFile'>
+  o: Pick<BoardWriteOptions, 'fileSize' | 'readFile'>,
+  /** Where the copy goes: a card (default) or a milestone (`/api/board/projekt/<p>/meilenstein/<k>`). */
+  base = `/api/board/${encodeURIComponent(task)}`
 ): Promise<{ kopie: Record<string, unknown> } | { note: string; status?: number; notFound?: boolean } | null> {
   const ext = (abs.split('.').pop() ?? '').toLowerCase();
   const mime = KOPIE_TYPES[ext];
@@ -661,7 +816,7 @@ async function copyToBoard(
   try {
     res = await deps.request(deps.ctx, {
       method: 'POST',
-      path: `/api/board/${encodeURIComponent(task)}/kopie`,
+      path: `${base}/kopie`,
       raw: multipartFile(name, mime, data),
       timeoutMs: 120_000,
     });
@@ -1101,6 +1256,56 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             frage: opts.frage,
             dateien: opts.datei ?? [],
             technik: opts.technik,
+            teile: opts.teil,
+            trotzdem: opts.trotzdem,
+          })
+        )
+    );
+
+  board
+    .command('meilenstein-info <meilenstein>')
+    .description(
+      "Fill a milestone's profile (Steckbrief) that Joe reads on the project map: its fields in everyday words (each --feld key=value; the newest value counts, an empty value clears it), a sentence for Joe, pictures of the current state, parts. Fields are the area's (level: strecke, laenge, ziel, verkehr, polizei, stand)"
+    )
+    .option('--projekt <key>', "Project key (default: the board's standard project)")
+    .option(
+      '--feld <key=wert>',
+      'A field, e.g. strecke="Hafen bis Brücke", at most 300 characters, one line (repeat)',
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option('--joe <satz>', 'One sentence for Joe, at most 160 characters')
+    .option(
+      '--datei <pfad>',
+      'Picture or video of the current state (png, jpg, webp, gif, mp4, webm; up to 10 MB), repeatable; replaces the pictures shown',
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option(
+      '--teil <teil>',
+      "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12)",
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (
+        meilenstein: string,
+        opts: {
+          projekt?: string;
+          feld?: string[];
+          joe?: string;
+          datei?: string[];
+          teil?: string[];
+          trotzdem?: boolean;
+          json?: boolean;
+        }
+      ) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardMeilensteinInfo(deps, {
+            meilenstein,
+            projekt: opts.projekt,
+            felder: opts.feld,
+            joe: opts.joe,
+            dateien: opts.datei,
             teile: opts.teil,
             trotzdem: opts.trotzdem,
           })
