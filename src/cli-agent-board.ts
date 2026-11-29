@@ -762,7 +762,16 @@ const KEY_LIKE = /^[a-z][a-z0-9_-]{0,31}$/;
 /** `board neu`: a new card in the caller's department; the same title there again returns that card. */
 export async function agentBoardNeu(
   deps: AgentDeps,
-  o: { titel: string; abt: string; projekt?: string; meilenstein?: string; tags?: string[]; braucht?: string[] }
+  o: {
+    titel: string;
+    abt: string;
+    projekt?: string;
+    meilenstein?: string;
+    tags?: string[];
+    braucht?: string[];
+    plan?: string;
+    next?: string;
+  }
 ): Promise<number> {
   const titel = o.titel.replace(/\s+/g, ' ').trim();
   if (!titel || titel.length > 200) return ntaskFail(deps, 'titel: 1-200 Zeichen', 'eingabe');
@@ -773,6 +782,8 @@ export async function agentBoardNeu(
   if (o.meilenstein) body.meilenstein = o.meilenstein;
   if (o.tags?.length) body.tags = o.tags;
   if (o.braucht?.length) body.braucht = o.braucht;
+  if (o.plan !== undefined) body.plan = o.plan.trim();
+  if (o.next !== undefined) body.next = o.next.replace(/\s+/g, ' ').trim();
   const r = await ntaskCall<{ task: string; neu: boolean }>(deps, { method: 'POST', path: '/api/board/karte', body });
   if ('code' in r) return r.code;
   return ntaskShow(deps, r.data.task, r.data.neu ? 'neue Karte' : 'gibt es schon');
@@ -782,14 +793,15 @@ export async function agentBoardNeu(
 export async function agentBoardStatus(
   deps: AgentDeps,
   task: string,
-  wert: 'aktiv' | 'wartet' | 'fertig' | 'geparkt',
+  wert: 'neu' | 'aktiv' | 'wartet' | 'fertig' | 'geparkt',
   o: { grund?: string; ohneChips?: string } = {}
 ): Promise<number> {
+  // `warten` without a reason (ntask wait without a date): the standard reason, nothing lost (BK, 29.11.).
+  const grund = wert === 'wartet' && !o.grund?.trim() ? WARTEN_STANDARDGRUND : o.grund?.trim();
   const body: Record<string, unknown> = { wert };
-  if (o.grund !== undefined) body.grund = o.grund.trim();
+  if (grund !== undefined) body.grund = grund;
   if (o.ohneChips !== undefined) body.ohneChips = o.ohneChips.trim();
-  if ((wert === 'wartet' || wert === 'geparkt') && !o.grund?.trim())
-    return ntaskFail(deps, `${wert === 'wartet' ? 'warten' : 'parken'} braucht einen Grund`, 'eingabe');
+  if (wert === 'geparkt' && !grund) return ntaskFail(deps, 'parken braucht einen Grund', 'eingabe');
   const r = await ntaskCall<{ task: string }>(deps, {
     method: 'POST',
     path: `/api/board/${encodeURIComponent(task)}/status`,
@@ -797,6 +809,27 @@ export async function agentBoardStatus(
   });
   if ('code' in r) return r.code;
   return ntaskShow(deps, r.data.task, wert);
+}
+
+export const WARTEN_STANDARDGRUND = 'wartet (ohne Grund, via ntask)';
+
+/** `board tag <task> +x -y`: tags on and off, as `ntask tag`. */
+export async function agentBoardTag(deps: AgentDeps, task: string, changes: string[]): Promise<number> {
+  const add: string[] = [];
+  const del: string[] = [];
+  for (const c of changes) {
+    const m = /^([+-])([a-z0-9_-]{1,32})$/.exec(c);
+    if (!m) return ntaskFail(deps, `tag ${c}: +name oder -name (a-z, 0-9, _ -)`, 'eingabe');
+    (m[1] === '+' ? add : del).push(m[2]);
+  }
+  if (!add.length && !del.length) return ntaskFail(deps, 'tag: mindestens ein +name oder -name', 'eingabe');
+  const r = await ntaskCall<{ task: string }>(deps, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(task)}/tags`,
+    body: { ...(add.length ? { add } : {}), ...(del.length ? { del } : {}) },
+  });
+  if ('code' in r) return r.code;
+  return ntaskShow(deps, r.data.task, 'tag');
 }
 
 /** `board braucht <task> <andere>… [--weg <andere>…]` */
@@ -1346,7 +1379,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), meilenstein (card → project milestone), projekt (move a card to another project), neu/start/warten/fertig/parken/braucht/liste/zeige (board cards, ntask JSON), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), meilenstein (card → project milestone), projekt (move a card to another project), neu/start/stop/warten/fertig/parken/braucht/tag/liste/zeige (board cards, ntask JSON), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -1365,7 +1398,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, neu, start, warten, fertig, parken, braucht, liste, zeige, projekt, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, neu, start, stop, warten, fertig, parken, braucht, tag, liste, zeige, projekt, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -1603,6 +1636,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       ...p,
       v,
     ])
+    .option('--plan <pfad>', 'Plan document (annotation "plan: …", as ntask add --plan)')
+    .option('--next <text>', 'Next step (annotation "next: …", at most 300 characters)')
     .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
     .action(
       (
@@ -1613,6 +1648,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           meilenstein?: string;
           tag?: string[];
           braucht?: string[];
+          plan?: string;
+          next?: string;
           json?: boolean;
         }
       ) =>
@@ -1624,13 +1661,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             meilenstein: opts.meilenstein,
             tags: opts.tag,
             braucht: opts.braucht,
+            plan: opts.plan,
+            next: opts.next,
           })
         )
     );
 
   for (const [verb, wert, needsGrund, desc] of [
     ['start', 'aktiv', false, 'Start the card: status aktiv, you become its owner'],
-    ['warten', 'wartet', true, 'The card waits: status wartet with a reason'],
+    ['stop', 'neu', false, 'Stop work on the card: aktiv or wartet back to neu (the owner stays)'],
+    ['warten', 'wartet', true, `The card waits: status wartet; without a reason "${WARTEN_STANDARDGRUND}"`],
     [
       'fertig',
       'fertig',
@@ -1640,13 +1680,15 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     ['parken', 'geparkt', true, 'Park the card: status geparkt with a reason'],
   ] as const) {
     const c = board
-      .command(needsGrund ? `${verb} <task> <grund...>` : `${verb} <task>`)
+      .command(
+        verb === 'warten' ? `${verb} <task> [grund...]` : needsGrund ? `${verb} <task> <grund...>` : `${verb} <task>`
+      )
       .description(desc)
       .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}');
     if (verb === 'fertig') c.option('--ohne-chips <grund>', 'Done without all chips, with the reason');
     c.action((task: string, a2: unknown, a3: unknown) => {
       const opts = (needsGrund ? a3 : a2) as { json?: boolean; ohneChips?: string };
-      const grund = needsGrund ? (a2 as string[]).join(' ') : undefined;
+      const grund = needsGrund ? ((a2 as string[] | undefined) ?? []).join(' ') : undefined;
       return run(Boolean(opts.json), (deps) =>
         agentBoardStatus(deps, task, wert, {
           ...(grund ? { grund } : {}),
@@ -1663,6 +1705,14 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
     .action((task: string, andere: string[], opts: { weg?: string[]; json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardBraucht(deps, task, andere ?? [], opts.weg ?? []))
+    );
+
+  board
+    .command('tag <task> <changes...>')
+    .description('Tags on (+name) and off (-name), as ntask tag; agent/joe/geparkt stay, joe_ok only by a board click')
+    .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
+    .action((task: string, changes: string[], opts: { json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardTag(deps, task, changes))
     );
 
   board

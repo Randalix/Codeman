@@ -1,7 +1,7 @@
 /**
  * @fileoverview Cards the board owns (Stufe 1, "Board = Wahrheit"; downstream, Randalix fork):
  *
- *   POST /api/board/karte                 a new card {titel, abt, projekt?, art?, meilenstein?, tags?, braucht?}
+ *   POST /api/board/karte                 a new card {titel, abt, projekt?, art?, meilenstein?, tags?, braucht?, plan?, next?}
  *   POST /api/board/:task/status          {wert, grund?, ohneChips?}   (aktiv also makes the caller the owner)
  *   POST /api/board/:task/braucht         {add?, del?}
  *   POST /api/board/:task/tags            {add?, del?}
@@ -146,6 +146,18 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
         return bad(reply, `meilenstein must be an open milestone of ${projekt}`);
       meilenstein = b.meilenstein;
     }
+    // ntask add --plan/--next: notes "plan: …" / "next: …" (annotations in ntask's shape).
+    const notes: string[] = [];
+    for (const [k, max] of [
+      ['plan', 200],
+      ['next', 300],
+    ] as const) {
+      const v = b[k];
+      if (v === undefined) continue;
+      if (typeof v !== 'string' || !v.trim() || v.length > max || /[\n\r\t]/.test(v))
+        return bad(reply, `${k}: one line, 1-${max} characters`);
+      notes.push(`${k}: ${v.trim()}`);
+    }
     const braucht = b.braucht === undefined ? [] : b.braucht;
     if (!Array.isArray(braucht) || !braucht.every((t) => typeof t === 'string' && UUID_RE.test(t)))
       return bad(reply, 'braucht: full card uuids');
@@ -186,6 +198,7 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
         });
       if ((braucht as string[]).length)
         deps.store.append({ task, station: 'braucht', text: 'braucht', autor: w.autor, braucht: { add: braucht } });
+      for (const text of notes) deps.store.append({ task, station: 'notiz', text, autor: w.autor });
     } catch (err) {
       return storeError(err, reply);
     }
@@ -203,6 +216,13 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     if ('error' in c) return c.error;
     const no = mayWrite(c.task, w.from, reply);
     if (no) return no;
+    if (b.wert === 'neu') {
+      const cur = deriveKarte(deps.store.read(c.task))?.status;
+      if (cur && cur !== 'aktiv' && cur !== 'wartet') {
+        reply.code(409);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `stop only from aktiv or wartet (the card is ${cur})`);
+      }
+    }
     if (!deps.take(w.from ?? 'browser')) return limited(reply);
     const status: { wert: StatusWert; grund?: unknown; ohneChips?: unknown } = { wert: b.wert as StatusWert };
     if (b.grund !== undefined) status.grund = b.grund;

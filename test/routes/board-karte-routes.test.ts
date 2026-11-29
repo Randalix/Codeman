@@ -214,6 +214,22 @@ describe('board cards (routes)', () => {
     expect((await post(`/api/board/${task}/zustaendig`, { session: 'ffffffff' }, asKoord)).statusCode).toBe(400);
   });
 
+  it('ntask gaps: neu --plan/--next as notes; stop only from aktiv/wartet', async () => {
+    const { task } = await neu('Mit Plan', { plan: 'Plans/Schneepflug einbauen', next: 'Modell laden' });
+    expect((await show(task)).data.annotations.map((a: { description: string }) => a.description)).toEqual([
+      expect.stringMatching(/^ns: /),
+      'plan: Plans/Schneepflug einbauen',
+      'next: Modell laden',
+    ]);
+    expect((await post('/api/board/karte', { titel: 'P2', abt: 'welt', next: 'a\nb' })).statusCode).toBe(400);
+    expect((await post('/api/board/karte', { titel: 'P3', abt: 'welt', plan: 'x'.repeat(201) })).statusCode).toBe(400);
+    expect((await post(`/api/board/${task}/status`, { wert: 'neu' })).statusCode).toBe(409);
+    await post(`/api/board/${task}/status`, { wert: 'aktiv' });
+    expect((await post(`/api/board/${task}/status`, { wert: 'neu' })).statusCode).toBe(200);
+    expect((await show(task)).data).toMatchObject({ board_status: 'neu', zustaendig: 'welt-w2' });
+    expect((await show(task)).data).not.toHaveProperty('start');
+  });
+
   it('rights for neu (D1/D2): own department, exception beats prefix, none → names the coordinator', async () => {
     expect((await post('/api/board/karte', { titel: 'R1', abt: 'welt' })).statusCode).toBe(200);
     const fremd = await post('/api/board/karte', { titel: 'R2', abt: 'ui' });

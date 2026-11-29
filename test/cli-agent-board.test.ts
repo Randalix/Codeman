@@ -21,6 +21,8 @@ import {
   agentBoardBraucht,
   agentBoardListe,
   agentBoardZeige,
+  agentBoardTag,
+  WARTEN_STANDARDGRUND,
   artFor,
   agentBoardAbnahme,
   agentBoardEntscheidung,
@@ -347,10 +349,12 @@ describe('agent board commands', () => {
       'titel',
       'neu',
       'start',
+      'stop',
       'warten',
       'fertig',
       'parken',
       'braucht',
+      'tag',
       'liste',
       'zeige',
       'projekt',
@@ -1112,7 +1116,7 @@ describe('agent board cards (Stufe 1, ntask shape)', () => {
 
   it('status: warten/parken need a reason locally; fertig passes --ohne-chips; text answers one line', async () => {
     const x = seq({ json: { success: true, data: { task: T1 } } }, { json: { success: true, data: SHOWN } });
-    expect(await agentBoardStatus(x.d, '3f2a', 'wartet')).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardStatus(x.d, '3f2a', 'geparkt')).toBe(BOARD_EXIT.refused);
     expect(await agentBoardStatus(x.d, '3f2a', 'geparkt', { grund: '  ' })).toBe(BOARD_EXIT.refused);
     expect(x.calls).toHaveLength(0);
     expect(await agentBoardStatus(x.d, '3f2a', 'fertig', { ohneChips: 'nur Doku' })).toBe(0);
@@ -1121,6 +1125,28 @@ describe('agent board cards (Stufe 1, ntask shape)', () => {
       body: { wert: 'fertig', ohneChips: 'nur Doku' },
     });
     expect(x.out[0]).toContain('ok fertig: 3f2a91c0  aktiv');
+  });
+
+  it('tag +x -y in one POST; stop sends neu; warten without a reason sends the standard reason', async () => {
+    const x = seq({ json: { success: true, data: { task: T1 } } }, { json: { success: true, data: SHOWN } });
+    expect(await agentBoardTag(x.d, '3f2a', ['+problem', '-impl'])).toBe(0);
+    expect(x.calls[0]).toMatchObject({ path: '/api/board/3f2a/tags', body: { add: ['problem'], del: ['impl'] } });
+    const bad = seq({ json: {} });
+    expect(await agentBoardTag(bad.d, '3f2a', ['problem'])).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardTag(bad.d, '3f2a', [])).toBe(BOARD_EXIT.refused);
+    expect(bad.calls).toHaveLength(0);
+    const st = seq({ json: { success: true, data: { task: T1 } } }, { json: { success: true, data: SHOWN } });
+    expect(await agentBoardStatus(st.d, '3f2a', 'neu')).toBe(0);
+    expect(st.calls[0].body).toEqual({ wert: 'neu' });
+    const w = seq({ json: { success: true, data: { task: T1 } } }, { json: { success: true, data: SHOWN } });
+    expect(await agentBoardStatus(w.d, '3f2a', 'wartet')).toBe(0);
+    expect(w.calls[0].body).toEqual({ wert: 'wartet', grund: WARTEN_STANDARDGRUND });
+  });
+
+  it('neu passes --plan/--next', async () => {
+    const x = seq({ json: { success: true, data: { task: T1, neu: true } } }, { json: { success: true, data: SHOWN } });
+    expect(await agentBoardNeu(x.d, { titel: 'X', abt: 'welt', plan: ' Plans/A ', next: 'erst  B' })).toBe(0);
+    expect(x.calls[0].body).toMatchObject({ plan: 'Plans/A', next: 'erst B' });
   });
 
   it('braucht: add and --weg in one POST; nothing given is refused', async () => {
@@ -1146,7 +1172,7 @@ describe('agent board cards (Stufe 1, ntask shape)', () => {
     const program = new Command();
     registerBoardCommands(program.command('agent'));
     const board = program.commands[0].commands.find((c) => c.name() === 'board')!;
-    for (const v of ['neu', 'start', 'warten', 'fertig', 'parken', 'braucht', 'liste', 'zeige']) {
+    for (const v of ['neu', 'start', 'stop', 'warten', 'fertig', 'parken', 'braucht', 'tag', 'liste', 'zeige']) {
       const c = board.commands.find((x) => x.name() === v);
       expect(c, v).toBeDefined();
       expect(
