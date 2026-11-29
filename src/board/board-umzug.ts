@@ -64,11 +64,15 @@ export interface UmzugPlan {
   posten: UmzugPosten[];
   /** Entries of the board folder the move does not touch (listed, never changed). */
   ignoriert: string[];
+  /** Cards that end in `_ohne`, by where that came from; only `keins` counts against `ohneErlaubt`. */
+  nachOhne: { zuordnung: string[]; protokoll: string[]; keins: string[] };
 }
 
 export interface UmzugOptionen {
   /** task uuid -> project key, used when the protocol names none. */
   zuordnung?: Record<string, string>;
+  /** How many cards may end in `_ohne` with neither a protocol project nor an entry in the map (default 0). */
+  ohneErlaubt?: number;
   /** Test hooks: called after the n-th (1-based) copy / removal; may throw to simulate a crash. */
   nachKopie?: (n: number, p: UmzugPosten) => void;
   nachLoeschen?: (n: number, p: UmzugPosten) => void;
@@ -193,6 +197,7 @@ export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan 
   };
 
   // The project of each card, decided once per task.
+  const nachOhne: UmzugPlan['nachOhne'] = { zuordnung: [], protokoll: [], keins: [] };
   const projektVon = new Map<string, string>();
   const decide = (task: string): string => {
     const have = projektVon.get(task);
@@ -200,12 +205,21 @@ export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan 
     let p: string | null = null;
     const alt = join(board, `${task}.jsonl`);
     if (existsSync(alt)) p = projektAusProtokoll(task, readFileSync(alt, 'utf8'));
-    p = p ?? neu.get(task) ?? null;
     if (p && neu.has(task) && neu.get(task) !== p) {
       // The old protocol and the new one disagree about the folder: do not guess.
       stopp(`card ${task} is in projekte/${neu.get(task)} but its protocol says ${p}`);
     }
-    p = p ?? zuord[task] ?? OHNE;
+    if (p) {
+      if (p === OHNE && !neu.has(task)) nachOhne.protokoll.push(task);
+    } else if (neu.has(task)) {
+      p = neu.get(task)!;
+    } else if (zuord[task]) {
+      p = zuord[task];
+      if (p === OHNE) nachOhne.zuordnung.push(task);
+    } else {
+      p = OHNE;
+      nachOhne.keins.push(task);
+    }
     projektVon.set(task, p);
     return p;
   };
@@ -247,7 +261,14 @@ export function planeUmzug(boardIn: string, opt: UmzugOptionen = {}): UmzugPlan 
       ignoriert.push(n);
     }
   }
-  return { posten, ignoriert };
+  const erlaubt = opt.ohneErlaubt ?? 0;
+  if (nachOhne.keins.length > erlaubt) {
+    stopp(
+      `${nachOhne.keins.length} card(s) would go to _ohne with no project in the protocol or the assignment map ` +
+        `(allowed: ${erlaubt}): ${nachOhne.keins.join(', ')}`
+    );
+  }
+  return { posten, ignoriert, nachOhne };
 }
 
 /** What a probe prints: one line per file, `von -> nach  sha256  bytes  [status]`. */
@@ -258,6 +279,12 @@ export function probeText(plan: UmzugPlan): string {
   });
   const offen = plan.posten.filter((p) => p.alt).length;
   lines.push(`Summe: ${plan.posten.length} Dateien, ${offen} noch im alten Platz`);
+  const o = plan.nachOhne;
+  lines.push(
+    `nachOhne: ${o.zuordnung.length + o.protokoll.length + o.keins.length}` +
+      ` (aus der Zuordnung ausdrücklich ${o.zuordnung.length}, aus dem Protokoll ${o.protokoll.length}, ohne beides ${o.keins.length})`
+  );
+  for (const [k, ids] of Object.entries(o)) if (ids.length) lines.push(`nachOhne ${k}: ${ids.join(', ')}`);
   for (const i of plan.ignoriert) lines.push(`ignoriert: ${i}`);
   return lines.join('\n');
 }

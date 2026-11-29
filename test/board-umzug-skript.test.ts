@@ -37,7 +37,7 @@ const IMG1 = 'b274051a-5555-4555-8555-000000000005';
 const IMG2 = 'c385162b-6666-4666-8666-000000000006';
 const IMG3 = 'd496273c-7777-4777-8777-000000000007';
 const IMG4 = 'e5a7384d-8888-4888-8888-000000000008';
-const ZUORD = { [T3]: 'landingpage' };
+const ZUORD = { [T3]: 'landingpage', [T2]: '_ohne', [T4]: '_ohne' }; // _ohne stated on purpose
 
 /** Every regular file below `dir` with its sha256, sorted: the state of a folder. */
 function stand(dir: string): Record<string, string> {
@@ -249,7 +249,7 @@ describe('board umzug', () => {
         })
       ).toThrow('Strom weg');
       // the card T1's protocol may already be gone from the old place: its project is read from the new one
-      const r = fuehreUmzugAus(board, join(tmp, 'backup', 'zweit.tar'));
+      const r = fuehreUmzugAus(board, join(tmp, 'backup', 'zweit.tar'), { zuordnung: ZUORD });
       expect(r.nichtsZuTun).toBe(false);
       expect(stand(board)).toEqual(soll);
     });
@@ -293,11 +293,68 @@ describe('board umzug', () => {
 
     it('the backup must lie outside the board folder and is never overwritten', () => {
       alteOrdnung();
-      expect(() => fuehreUmzugAus(board, join(board, 'b.tar'))).toThrow(/outside the board folder/);
+      expect(() => fuehreUmzugAus(board, join(board, 'b.tar'), { zuordnung: ZUORD })).toThrow(
+        /outside the board folder/
+      );
       mkdirSync(join(tmp, 'backup'));
       writeFileSync(tarFile, 'da');
-      expect(() => fuehreUmzugAus(board, tarFile)).toThrow(/exists/);
+      expect(() => fuehreUmzugAus(board, tarFile, { zuordnung: ZUORD })).toThrow(/exists/);
       expect(readFileSync(tarFile, 'utf8')).toBe('da');
+    });
+  });
+
+  describe('cards that would silently land in _ohne', () => {
+    /** T2 and T4 have neither a protocol project nor a map entry; T3 is in the map. */
+    const nurT3 = { [T3]: 'landingpage' };
+
+    it('probe reports them separately and stops when more than allowed (default 0)', () => {
+      alteOrdnung();
+      expect(() => planeUmzug(board, { zuordnung: nurT3 })).toThrow(/2 card\(s\).*_ohne/);
+      expect(() => planeUmzug(board, { zuordnung: nurT3, ohneErlaubt: 1 })).toThrow(UmzugStopp);
+      const plan = planeUmzug(board, { zuordnung: nurT3, ohneErlaubt: 2 });
+      expect(plan.nachOhne.keins.sort()).toEqual([T2, T4].sort());
+      expect(plan.nachOhne.zuordnung).toEqual([]);
+      expect(plan.nachOhne.protokoll).toEqual([]);
+      const text = probeText(plan);
+      expect(text).toContain('nachOhne: 2 (aus der Zuordnung ausdrücklich 0, aus dem Protokoll 0, ohne beides 2)');
+      expect(text).toContain(`nachOhne keins: ${[T2, T4].sort().join(', ')}`);
+    });
+
+    it('an explicit _ohne in the map does not count; a protocol _ohne is listed apart', () => {
+      alteOrdnung();
+      const plan = planeUmzug(board, { zuordnung: ZUORD });
+      expect(plan.nachOhne.zuordnung.sort()).toEqual([T2, T4].sort());
+      expect(plan.nachOhne.keins).toEqual([]);
+    });
+
+    it('--echt stops too, before backup, copy or removal; with --ohne-erlaubt 2 it runs through', () => {
+      alteOrdnung();
+      const vorher = stand(board);
+      expect(() => fuehreUmzugAus(board, tarFile, { zuordnung: nurT3 })).toThrow(UmzugStopp);
+      expect(stand(board)).toEqual(vorher);
+      expect(existsSync(tarFile)).toBe(false);
+      const r = fuehreUmzugAus(board, tarFile, { zuordnung: nurT3, ohneErlaubt: 2 });
+      expect(r.kopiert).toBe(9);
+      expect(new BoardStore(board).tasksIn('_ohne').sort()).toEqual([T2].sort());
+    });
+
+    it('the script: exit 1 without the allowance, exit 0 with it, bad value exit 2', () => {
+      alteOrdnung();
+      const zu = join(tmp, 'z.json');
+      writeFileSync(zu, JSON.stringify(nurT3));
+      const run = (...a: string[]) =>
+        spawnSync(process.execPath, ['--import', 'tsx', resolve('scripts/board/umzug-weg-a.mjs'), ...a], {
+          encoding: 'utf8',
+          env: { ...process.env, BOARD_UMZUG_SRC: '1' },
+        });
+      const nein = run('--daten', board, '--probe', '--zuordnung', zu);
+      expect(nein.status).toBe(1);
+      expect(nein.stderr).toContain('_ohne');
+      expect(run('--daten', board, '--echt', '--backup', tarFile, '--zuordnung', zu).status).toBe(1);
+      const ja = run('--daten', board, '--probe', '--zuordnung', zu, '--ohne-erlaubt', '2');
+      expect(ja.status).toBe(0);
+      expect(ja.stdout).toContain('nachOhne keins:');
+      expect(run('--daten', board, '--probe', '--ohne-erlaubt', 'x').status).toBe(2);
     });
   });
 
@@ -329,13 +386,13 @@ describe('board umzug', () => {
 
     it('--probe prints the list and exits 0; a deviation exits 1; a wrong call exits 2', () => {
       alteOrdnung();
-      const p = run('--daten', board, '--probe');
+      const p = run('--daten', board, '--probe', '--ohne-erlaubt', '3');
       expect(p.status).toBe(0);
       expect(p.stdout).toContain(`projekte/neon/karten/${T1}.jsonl`);
       expect(p.stdout).toContain('Summe: 9 Dateien');
       expect(existsSync(join(board, 'projekte'))).toBe(false);
       put(`projekte/neon/karten/${T1}.jsonl`, 'anders');
-      const bad = run('--daten', board, '--probe');
+      const bad = run('--daten', board, '--probe', '--ohne-erlaubt', '3');
       expect(bad.status).toBe(1);
       expect(bad.stderr).toContain('STOPP');
       expect(run('--daten', board).status).toBe(2);
