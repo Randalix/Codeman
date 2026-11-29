@@ -1,0 +1,233 @@
+/**
+ * @fileoverview Plan Board milestone profile "Steckbrief" (downstream, Randalix fork; see
+ * board-ziel-ui.js and src/board/board-ms-info.ts).
+ *
+ * A click on a milestone head on Stufe 2 (or a finished milestone in the "Erledigt" box) opens
+ * the profile as a panel over the map (GET /api/board/projekt/:p/meilenstein/:key): the sentence
+ * for Joe, the current pictures with their parts, the parts cards show under the milestone's part
+ * names ("aus Karte …"), the area's fields in their order (an empty one says "noch offen"), each
+ * with its history to unfold, the concept, the cards that belong here, earlier pictures. Agents
+ * fill it with `codeman agent board meilenstein-info`; Joe only reads. Escape or ✕ closes.
+ * Same rules as board-ui.js: server text only through textContent.
+ *
+ * @mixin Extends CodemanApp.prototype via Object.assign
+ * @dependency board-ui.js (boardEl, boardAge, boardTime, boardTeileEl, BOARD_TEIL_ST),
+ *   board-media-ui.js (boardUrl, _boardOpenLightbox), board-ziel-ui.js (_boardZielGo, boardKurzTitel)
+ * @loadorder after board-ziel-ui.js
+ */
+
+Object.assign(CodemanApp.prototype, {
+  /** Open the profile of milestone `key` of the shown project. */
+  _boardSteckbriefOpen(key) {
+    const b = this._board;
+    b.steckbrief = { key, data: null, error: null };
+    this._renderBoard();
+    this._boardSteckbriefLoad();
+  },
+
+  _boardSteckbriefClose() {
+    const b = this._board;
+    if (!b.steckbrief) return;
+    const key = b.steckbrief.key;
+    b.steckbrief = null;
+    this._renderBoard();
+    document.querySelector(`.pb-msk[data-n="ms-${boardCssEsc(key)}"]`)?.focus?.();
+  },
+
+  /** (Re)load the open profile; a slower answer for another milestone or project is dropped. */
+  async _boardSteckbriefLoad() {
+    const b = this._board;
+    const s = b?.steckbrief;
+    const projekt = this._boardProjekt();
+    if (!s || !projekt) return;
+    const url = `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(s.key)}`;
+    const d = await this._apiJson(url);
+    if (b.steckbrief !== s || projekt !== this._boardProjekt()) return;
+    s.data = d && d.key === s.key ? d : null;
+    s.error = s.data ? null : 'Steckbrief konnte nicht geladen werden.';
+    this._renderBoard();
+  },
+
+  /** The panel (appended by _boardRenderZiel while a profile is open). */
+  _boardSteckbriefEl() {
+    const b = this._board;
+    const s = b.steckbrief;
+    const wrap = boardEl('div', 'pb-sb-w');
+    wrap.onclick = (ev) => {
+      if (ev.target === wrap) this._boardSteckbriefClose();
+    };
+    const p = boardEl('section', 'pb-sb');
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-modal', 'true');
+    p.setAttribute('aria-label', 'Steckbrief');
+    const close = boardEl('button', 'pb-btn pb-sb-zu', '✕');
+    close.type = 'button';
+    close.title = 'Schließen (Esc)';
+    close.setAttribute('aria-label', 'Steckbrief schließen');
+    close.onclick = () => this._boardSteckbriefClose();
+    const d = s.data;
+    const head = boardEl('header', 'pb-sb-kopf');
+    const ms = this._boardZielAllMs(b.karte || { bereiche: [], ohneBereich: { meilensteine: [] } }).find(
+      (x) => x.key === s.key
+    );
+    const area = (b.karte?.bereiche || []).find((x) => x.key === (d?.bereich ?? ms?.bereich));
+    if (area) head.style.setProperty('--zf', boardZielFarbe(area.farbe));
+    head.append(boardEl('small', null, `Steckbrief${area ? ` · ${area.name}` : ''}`));
+    head.append(boardEl('h2', null, d?.name ?? ms?.name ?? s.key));
+    if (d) {
+      head.append(
+        boardEl(
+          'span',
+          `pb-sb-status ${d.status === 'fertig' ? 'fertig' : 'offen'}`,
+          d.status === 'fertig' ? 'fertig' : 'offen'
+        )
+      );
+    }
+    head.append(close);
+    p.append(head);
+    const body = boardEl('div', 'pb-sb-body');
+    p.append(body);
+    wrap.append(p);
+    if (!d) {
+      body.append(boardEl('p', 'pb-note', s.error || 'Lädt den Steckbrief …'));
+      return wrap;
+    }
+    const lightbox = (list, k) => this._boardOpenLightbox?.(list, k);
+    const msSrc = (id) =>
+      boardUrl(
+        `/api/board/projekt/${encodeURIComponent(d.projekt)}/meilenstein/${encodeURIComponent(d.key)}/kopie/${encodeURIComponent(id)}`
+      );
+
+    // The sentence for Joe.
+    if (d.joe) {
+      const j = boardEl('p', 'pb-sb-joe', d.joe.wert);
+      j.append(boardEl('small', null, ` – ${d.joe.autor}, vor ${boardAge(d.joe.ts)}`));
+      body.append(j);
+    }
+
+    // Current pictures with their parts.
+    const media = boardEl('div', 'pb-sb-bilder');
+    if (d.bilder) {
+      media.append(boardTeileEl(`ms:${d.projekt}:${d.key}`, d.bilder.teile, d.bilder.refs, lightbox, msSrc));
+      media.append(boardEl('small', 'pb-sb-her', `Bilder von ${d.bilder.autor}, ${boardTime(d.bilder.ts, true)}`));
+    } else media.append(boardEl('div', 'pb-teil-ohne pb-sb-leer', 'Noch kein Bild vom aktuellen Stand.'));
+    body.append(media);
+
+    // Parts the project's cards show under this milestone's part names.
+    if (d.kartenTeile?.length) {
+      const sec = boardEl('div', 'pb-sb-kt');
+      sec.append(boardEl('h3', null, 'Teile aus Karten'));
+      for (const t of d.kartenTeile) {
+        const row = boardEl('div', 'pb-sb-kteil');
+        const pic = boardEl('span', 'pb-sb-kbild');
+        if (t.bild && t.mime?.startsWith('image/')) {
+          const src = boardUrl(`/api/board/${encodeURIComponent(t.task)}/kopie/${encodeURIComponent(t.bild)}`);
+          const img = boardEl('img');
+          img.alt = t.name;
+          img.setAttribute('loading', 'lazy');
+          img.src = src;
+          img.tabIndex = 0;
+          img.setAttribute('role', 'button');
+          img.title = 'Groß ansehen';
+          img.onclick = () => lightbox([{ kind: 'bild', name: t.name, src }], 0);
+          pic.append(img);
+        } else pic.append(boardEl('span', 'pb-teil-ohne', t.bild ? '▶ Video' : 'kein Bild'));
+        const tx = boardEl('div', 'pb-sb-ktx');
+        const st = BOARD_TEIL_ST[t.zustand] ?? BOARD_TEIL_ST.offen;
+        const line = boardEl('div');
+        line.append(boardEl('b', null, t.name), boardEl('span', `pb-teil-st ${st.cls}`, st.label));
+        tx.append(line);
+        if (t.text) tx.append(boardEl('p', null, t.text));
+        const go = boardEl('button', 'pb-link', `aus Karte „${boardKurzTitel(t.title)}“`);
+        go.type = 'button';
+        go.title = t.title;
+        go.onclick = () => this._boardSteckbriefToCard(t.task, d.bereich);
+        tx.append(go, boardEl('small', null, ` · vor ${boardAge(t.ts)}`));
+        row.append(pic, tx);
+        sec.append(row);
+      }
+      body.append(sec);
+    }
+
+    // Fields in the area's order; an empty one says so.
+    const dl = boardEl('dl', 'pb-sb-felder');
+    for (const f of d.felder) {
+      const dt = boardEl('dt', null, f.label);
+      const dd = boardEl('dd', f.aktuell ? null : 'offen');
+      if (f.aktuell) {
+        dd.append(boardEl('span', 'pb-sb-wert', f.aktuell.wert));
+        if (f.aktuell.uebersteuert) dd.append(boardEl('span', 'pb-sb-mark', 'Fachbegriffe übersteuert'));
+        dd.append(boardEl('small', 'pb-sb-her', `${f.aktuell.autor}, vor ${boardAge(f.aktuell.ts)}`));
+      } else dd.append(boardEl('span', 'pb-sb-wert', 'noch offen'));
+      const older = f.aktuell ? f.verlauf.slice(1) : f.verlauf;
+      if (older.length) dd.append(this._boardSteckbriefVerlauf(older));
+      dl.append(dt, dd);
+    }
+    body.append(dl);
+
+    if (d.konzept) {
+      const k = boardEl('p', 'pb-sb-konzept');
+      k.append(boardEl('b', null, 'Konzept: '), document.createTextNode(d.konzept));
+      body.append(k);
+    }
+
+    // Cards that belong here.
+    const kc = boardEl('div', 'pb-sb-karten');
+    kc.append(boardEl('h3', null, `Karten (${d.karten.length})`));
+    if (!d.karten.length) kc.append(boardEl('p', 'pb-note', 'Noch keine Karte zugeordnet.'));
+    for (const c of d.karten) {
+      const card = (b.list?.cards || []).find((x) => x.task === c.task);
+      const st = this._boardZielSt(card || { category: c.category });
+      const btn = boardEl('button', `pb-sb-karte st-${st}`);
+      btn.type = 'button';
+      btn.title = c.title;
+      btn.append(boardEl('span', 'pb-sb-kt-t', boardKurzTitel(c.title)));
+      btn.append(boardEl('small', null, `${BOARD_ZIEL_ST[st]}${c.warum === 'teil' ? ' · über einen Teil' : ''}`));
+      btn.onclick = () => this._boardSteckbriefToCard(c.task, d.bereich);
+      kc.append(btn);
+    }
+    body.append(kc);
+
+    if (d.joeVerlauf.length > 1 || d.bilderVerlauf.length) {
+      const more = boardEl('details', 'pb-sb-mehr');
+      more.append(boardEl('summary', null, 'Früher'));
+      for (const j of d.joeVerlauf.slice(1)) {
+        const q = boardEl('p', 'pb-sb-joe alt', j.wert);
+        q.append(boardEl('small', null, ` – ${j.autor}, ${boardTime(j.ts, true)}`));
+        more.append(q);
+      }
+      for (const set of d.bilderVerlauf) {
+        more.append(boardEl('small', 'pb-sb-her', `Bilder von ${set.autor}, ${boardTime(set.ts, true)}`));
+        more.append(boardTeileEl(`ms:${d.projekt}:${d.key}:${set.ts}`, set.teile, set.refs, lightbox, msSrc));
+      }
+      body.append(more);
+    }
+    body.append(
+      boardEl(
+        'p',
+        'pb-quelle',
+        `${d.eintraege} Einträge von Agenten (codeman agent board meilenstein-info). Kein Eintrag hier ist Joes Wort.`
+      )
+    );
+    return wrap;
+  },
+
+  /** A field's earlier values, folded. */
+  _boardSteckbriefVerlauf(list) {
+    const det = boardEl('details', 'pb-sb-verlauf');
+    det.append(boardEl('summary', null, `Verlauf (${list.length})`));
+    const ul = boardEl('ul');
+    for (const v of list) {
+      const li = boardEl('li', v.wert ? null : 'leer', v.wert || 'geleert');
+      li.append(boardEl('small', null, ` – ${v.autor}, ${boardTime(v.ts, true)}`));
+      ul.append(li);
+    }
+    det.append(ul);
+    return det;
+  },
+
+  _boardSteckbriefToCard(task, bereich) {
+    this._board.steckbrief = null;
+    this._boardZielGo(3, bereich ?? null, task);
+  },
+});

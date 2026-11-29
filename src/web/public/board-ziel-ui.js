@@ -13,6 +13,7 @@
  *
  * "im Projekt zeigen" (board-fuerdich-ui.js) sets `_board.zielFokus`; the map then opens at the
  * card's area with its tile marked. Keys (outside text fields): Escape or "-" zooms out.
+ * A milestone head opens its profile (Steckbrief, board-steckbrief-ui.js) as a panel.
  * Same rules as board-ui.js: server text only through textContent.
  *
  * @mixin Extends CodemanApp.prototype via Object.assign
@@ -74,6 +75,7 @@ Object.assign(CodemanApp.prototype, {
   /** `mark`: the card whose tile Stufe 2 highlights (and scrolls to); any other move clears it. */
   _boardZielGo(stufe, bereich, task, mark) {
     const b = this._board;
+    b.steckbrief = null;
     b.zielStufe = stufe;
     b.zielMark = mark ?? null;
     if (stufe >= 2) b.zielBereich = bereich ?? null;
@@ -108,6 +110,8 @@ Object.assign(CodemanApp.prototype, {
     const stufe = this._boardZielStufe();
     if (box) box.hidden = stufe === 3;
     if (app) app.hidden = stufe !== 3;
+    // Stufe 3 renders elsewhere: no profile panel left behind in the hidden map.
+    if (stufe === 3) box?.querySelector('.pb-sb-w')?.remove();
     if (stufe === 3 || !box) return false;
     this._renderBoardTop();
     box.replaceChildren();
@@ -118,6 +122,7 @@ Object.assign(CodemanApp.prototype, {
     }
     if (stufe === 1) this._boardZielStufe1(box, m);
     else this._boardZielStufe2(box, m);
+    if (b.steckbrief && this._boardSteckbriefEl) box.append(this._boardSteckbriefEl());
     return true;
   },
 
@@ -326,7 +331,12 @@ Object.assign(CodemanApp.prototype, {
     if (auf) {
       const ul = boardEl('ul');
       for (const ms of fertigeMs) {
-        const li = boardEl('li', 'pb-erl-ms', `◆ ${ms.name}`);
+        const li = boardEl('li', 'pb-erl-ms');
+        const open = boardEl('button', 'pb-link', `◆ ${ms.name}`);
+        open.type = 'button';
+        open.title = 'Steckbrief öffnen';
+        open.onclick = () => this._boardSteckbriefOpen?.(ms.key);
+        li.append(open);
         if (ms.quelle) li.append(boardEl('span', 'pb-quelle', ` ${ms.quelle}`));
         ul.append(li);
       }
@@ -436,9 +446,21 @@ Object.assign(CodemanApp.prototype, {
   _boardZielMsKopf(ms, cards) {
     const sts = ms.karten.map((t) => this._boardZielSt(cards.get(t)));
     const st = ['joe', 'haengt', 'laeuft', 'plan'].find((s) => sts.includes(s)) ?? null;
-    const h = boardEl('div', `pb-msk${st ? ` st-${st}` : ''}`);
+    const h = boardEl('div', `pb-msk${st ? ` st-${st}` : ''}${ms.steckbrief ? ' mit-sb' : ''}`);
     h.dataset.n = `ms-${ms.key}`;
+    // The head opens the milestone's profile (Steckbrief).
+    h.tabIndex = 0;
+    h.setAttribute('role', 'button');
+    h.title = ms.steckbrief ? 'Steckbrief öffnen' : 'Steckbrief öffnen (noch leer)';
+    h.onclick = () => this._boardSteckbriefOpen?.(ms.key);
+    h.onkeydown = (ev) => {
+      if (ev.target === h && (ev.key === 'Enter' || ev.key === ' ')) {
+        ev.preventDefault();
+        h.onclick();
+      }
+    };
     h.append(boardEl('b', null, ms.name));
+    h.append(boardEl('span', 'pb-msk-sb', ms.steckbrief ? 'Steckbrief ›' : 'Steckbrief leer ›'));
     h.append(
       boardEl(
         'span',
@@ -613,6 +635,11 @@ Object.assign(CodemanApp.prototype, {
     const stufe = this._boardZielStufe();
     // An open picture preview takes Escape for itself.
     if (document.getElementById('filePreviewOverlay')?.classList.contains('visible')) return false;
+    // An open profile closes first, and keeps the other keys from acting behind it.
+    if (b.steckbrief) {
+      if (ev.key === 'Escape' || ev.key === '-') this._boardSteckbriefClose();
+      return ['Escape', '-', 'j', 'k', 'a', 'n'].includes(ev.key);
+    }
     if ((ev.key === 'Escape' || ev.key === '-') && stufe > 1) {
       const z = b.task ? b.karte?.zuordnung?.[b.task] : null;
       if (stufe === 3) this._boardZielGo(2, z ? z.bereich : b.zielBereich, null, b.task);

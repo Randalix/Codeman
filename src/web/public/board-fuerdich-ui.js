@@ -67,6 +67,7 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     if (b.view === view) return;
     b.view = view;
+    b.steckbrief = null;
     // The project view opens at its overview each time.
     if (view === 'projekt') {
       b.zielStufe = 1;

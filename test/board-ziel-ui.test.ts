@@ -142,6 +142,74 @@ const karte = {
   },
 };
 
+const sbCalls: string[] = [];
+const wert = (w: string, autor = 'gameplay-w1', ts = '2026-11-29T09:00:00Z', uebersteuert = false) => ({
+  wert: w,
+  ts,
+  autor,
+  uebersteuert,
+});
+/** The profile the server would send for milestone `key`. */
+const steckbrief = (key: string) => ({
+  projekt: 'neon',
+  key,
+  name: `MS ${key}`,
+  bereich: 'welt',
+  status: key === 'alt' ? 'fertig' : 'offen',
+  konzept: key === 'verkehr' ? 'Plans/Verkehr — Konzept' : null,
+  felder: [
+    {
+      key: 'strecke',
+      label: 'Strecke',
+      aktuell: wert('Hafen bis Brücke'),
+      verlauf: [wert('Hafen bis Brücke'), wert('Nur Hafen', 'welt-w2', '2026-11-28T09:00:00Z')],
+    },
+    { key: 'laenge', label: 'Länge und Zeit', aktuell: null, verlauf: [] },
+    { key: 'verkehr', label: 'Verkehr', aktuell: null, verlauf: [wert(''), wert('Dicht', 'welt-w2')] },
+    {
+      key: 'polizei',
+      label: 'Polizei und Heli',
+      aktuell: wert('Zwei Wellen', 'gameplay-w1', '2026-11-29T09:00:00Z', true),
+      verlauf: [wert('Zwei Wellen')],
+    },
+  ],
+  joe: key === 'verkehr' ? wert('Fahr bitte einmal die neue Strecke.') : null,
+  joeVerlauf: key === 'verkehr' ? [wert('Fahr bitte einmal die neue Strecke.')] : [],
+  bilder:
+    key === 'verkehr'
+      ? {
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x/karte.png', kopie: { id: K, mime: 'image/png', size: 8 } }],
+          teile: [],
+          ts: '2026-11-29T09:00:00Z',
+          autor: 'gameplay-w1',
+        }
+      : null,
+  bilderVerlauf: [],
+  kartenTeile:
+    key === 'verkehr'
+      ? [
+          {
+            name: 'L6',
+            zustand: 'knapp',
+            bild: K,
+            text: 'Sperre offen',
+            task: U(3),
+            title: 'Brücke',
+            ts: '2026-11-29T08:00:00Z',
+            mime: 'image/png',
+          },
+        ]
+      : [],
+  karten:
+    key === 'verkehr'
+      ? [
+          { task: U(1), title: LANG, category: 'wait', warum: 'zugeordnet' },
+          { task: U(3), title: 'Brücke', category: 'stuck', warum: 'teil' },
+        ]
+      : [],
+  eintraege: 3,
+});
+
 async function boot(map: typeof karte = karte) {
   const dom = new JSDOM(`<!doctype html><body></body>`, { url: 'http://localhost/', runScripts: 'outside-only' });
   const win = dom.window as any;
@@ -156,6 +224,7 @@ async function boot(map: typeof karte = karte) {
       'board-decision-ui.js',
       'board-fuerdich-ui.js',
       'board-ziel-ui.js',
+      'board-steckbrief-ui.js',
     ]
       .map(read)
       .join('\n')}\nwindow.__App = CodemanApp;`
@@ -166,6 +235,10 @@ async function boot(map: typeof karte = karte) {
     if (url === '/api/board')
       return { tw: { state: 'ok', fetchedAt: 0 }, cards, projekte: [{ key: 'neon', name: 'Neon' }], standard: 'neon' };
     if (url.startsWith('/api/board/projekt/neon/karte')) return map;
+    if (url.startsWith('/api/board/projekt/neon/meilenstein/')) {
+      sbCalls.push(url);
+      return steckbrief(decodeURIComponent(url.split('/').pop()!));
+    }
     return detail(decodeURIComponent(url.split('/').pop()!));
   });
   win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: {} }) }));
@@ -356,5 +429,71 @@ describe('Zielkarte', () => {
     await click('.pb-fuer-link');
     expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('2 Meilensteine');
     expect((doc.querySelector('.pb-tk.fokus') as HTMLElement).dataset.n).toBe(U(1));
+  });
+
+  it('Steckbrief: the head opens the profile; fields in order, "noch offen", history, sentence, pictures, cards', async () => {
+    sbCalls.length = 0;
+    const { doc, toProjekt, click, key } = await boot({
+      ...karte,
+      bereiche: karte.bereiche.map((x) =>
+        x.key === 'welt'
+          ? { ...x, meilensteine: x.meilensteine.map((m) => (m.key === 'verkehr' ? { ...m, steckbrief: true } : m)) }
+          : x
+      ),
+    } as typeof karte);
+    await toProjekt();
+    await click('.pb-ziele [data-n="welt"]');
+    expect(texts(doc, '.pb-msk-sb')).toEqual(['Steckbrief ›', 'Steckbrief leer ›']);
+    await click('.pb-msk[data-n="ms-verkehr"]');
+    expect(sbCalls).toEqual(['/api/board/projekt/neon/meilenstein/verkehr']);
+    const p = doc.querySelector('.pb-sb')!;
+    expect(p.getAttribute('role')).toBe('dialog');
+    expect(p.querySelector('h2')!.textContent).toBe('MS verkehr');
+    expect(texts(doc, '.pb-sb-felder dt')).toEqual(['Strecke', 'Länge und Zeit', 'Verkehr', 'Polizei und Heli']);
+    expect(texts(doc, '.pb-sb-felder dd .pb-sb-wert')).toEqual([
+      'Hafen bis Brücke',
+      'noch offen',
+      'noch offen',
+      'Zwei Wellen',
+    ]);
+    expect(doc.querySelectorAll('.pb-sb-felder dd.offen')).toHaveLength(2);
+    // History: the older values, an emptied one says so.
+    expect(texts(doc, '.pb-sb-verlauf summary')).toEqual(['Verlauf (1)', 'Verlauf (2)']);
+    expect(texts(doc, '.pb-sb-verlauf li.leer')[0]).toContain('geleert');
+    expect(texts(doc, '.pb-sb-mark')).toEqual(['Fachbegriffe übersteuert']);
+    expect(doc.querySelector('.pb-sb-joe')!.textContent).toContain('Fahr bitte einmal die neue Strecke.');
+    expect(doc.querySelector('.pb-sb-konzept')!.textContent).toBe('Konzept: Plans/Verkehr — Konzept');
+    // The milestone's own picture from its own copies; the card part from the card's.
+    expect(doc.querySelector('.pb-sb-bilder img')!.getAttribute('src')).toBe(
+      `/api/board/projekt/neon/meilenstein/verkehr/kopie/${K}`
+    );
+    expect(doc.querySelector('.pb-sb-kteil img')!.getAttribute('src')).toBe(`/api/board/${U(3)}/kopie/${K}`);
+    expect(doc.querySelector('.pb-sb-kteil .pb-link')!.textContent).toBe('aus Karte „Brücke“');
+    expect(texts(doc, '.pb-sb-karte small')).toEqual(['wartet auf dich', 'hängt > 48 h · über einen Teil']);
+    // Escape closes the profile only; the map stays on Stufe 2.
+    await key('Escape');
+    expect(doc.querySelector('.pb-sb')).toBeNull();
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('2 Meilensteine');
+  });
+
+  it('Steckbrief: a card opens Stufe 3; an empty profile says so; a finished milestone opens from Erledigt', async () => {
+    const { doc, toProjekt, click, hidden } = await boot();
+    await toProjekt();
+    await click('.pb-ziele [data-n="welt"]');
+    await click('.pb-msk[data-n="ms-bruecke"]');
+    expect(doc.querySelector('.pb-sb-leer')!.textContent).toBe('Noch kein Bild vom aktuellen Stand.');
+    expect(doc.querySelector('.pb-sb-karten .pb-note')!.textContent).toBe('Noch keine Karte zugeordnet.');
+    await click('.pb-sb-zu');
+    expect(doc.querySelector('.pb-sb')).toBeNull();
+    await click('.pb-erl-h');
+    await click('.pb-erl-ms .pb-link');
+    expect(doc.querySelector('.pb-sb h2')!.textContent).toBe('MS alt');
+    expect(doc.querySelector('.pb-sb-status')!.textContent).toBe('fertig');
+    await click('.pb-sb-zu');
+    await click('.pb-msk[data-n="ms-verkehr"]');
+    await click('.pb-sb-karte');
+    expect(doc.querySelector('.pb-sb')).toBeNull();
+    expect(hidden('pbApp')).toBe(false);
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('3 Schritte');
   });
 });

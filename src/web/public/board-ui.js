@@ -84,9 +84,10 @@ const BOARD_TEIL_AT = new Map();
  * Parts of a request or decision: a big picture, a line for the picked part, a tile per part, and
  * after them every other picture or video of the entry (nothing the agent attached gets hidden).
  * A tap on a tile swaps the big picture; `onOpen(list, k)` opens the lightbox for a big picture.
+ * `srcOf(id)`: where a copy is served (default: the card `task`'s copies; a milestone has its own).
  */
-function boardTeileEl(task, teile, refs, onOpen) {
-  const src = (id) => boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`);
+function boardTeileEl(task, teile, refs, onOpen, srcOf) {
+  const src = srcOf || ((id) => boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`));
   const copies = (refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
   const isVideo = (id) => !!copies.find((r) => r.kopie.id === id)?.kopie.mime.startsWith('video/');
   const teilIds = new Set(teile.map((t) => t.bild).filter(Boolean));
@@ -479,6 +480,7 @@ Object.assign(CodemanApp.prototype, {
     }
     this._boardFuerPick?.();
     this._boardLoadKarte?.(epoch);
+    if (b.steckbrief) this._boardSteckbriefLoad?.();
     await this._loadBoardDetail(epoch);
   },
 
@@ -537,6 +539,7 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     if (!key || key === b.projekt) return;
     b.projekt = key;
+    b.steckbrief = null;
     b.assignAll = false;
     try {
       localStorage.setItem(BOARD_PROJEKT_KEY, key);
