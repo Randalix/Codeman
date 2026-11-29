@@ -309,15 +309,17 @@ describe('board umzug', () => {
 
     it('probe reports them separately and stops when more than allowed (default 0)', () => {
       alteOrdnung();
-      expect(() => planeUmzug(board, { zuordnung: nurT3 })).toThrow(/2 card\(s\).*_ohne/);
-      expect(() => planeUmzug(board, { zuordnung: nurT3, ohneErlaubt: 1 })).toThrow(UmzugStopp);
-      const plan = planeUmzug(board, { zuordnung: nurT3, ohneErlaubt: 2 });
-      expect(plan.nachOhne.keins.sort()).toEqual([T2, T4].sort());
+      expect(() => planeUmzug(board, { zuordnung: nurT3 })).toThrow(/1 card\(s\).*_ohne/);
+      const plan = planeUmzug(board, { zuordnung: nurT3, ohneErlaubt: 1 });
+      expect(plan.nachOhne.keins).toEqual([T2]);
       expect(plan.nachOhne.zuordnung).toEqual([]);
       expect(plan.nachOhne.protokoll).toEqual([]);
+      // K5: T4 is a copies folder without any protocol: apart, never a card, never against the allowance
+      expect(plan.nachOhne.nurKopien).toEqual([T4]);
       const text = probeText(plan);
-      expect(text).toContain('nachOhne: 2 (aus der Zuordnung ausdrücklich 0, aus dem Protokoll 0, ohne beides 2)');
-      expect(text).toContain(`nachOhne keins: ${[T2, T4].sort().join(', ')}`);
+      expect(text).toContain('nachOhne: 1 (aus der Zuordnung ausdrücklich 0, aus dem Protokoll 0, ohne beides 1)');
+      expect(text).toContain(`nachOhne keins: ${T2}`);
+      expect(text).toContain('nachOhne nur Kopien ohne Protokoll: 1');
     });
 
     it('an explicit _ohne in the map does not count; a protocol _ohne is listed apart', () => {
@@ -327,13 +329,13 @@ describe('board umzug', () => {
       expect(plan.nachOhne.keins).toEqual([]);
     });
 
-    it('--echt stops too, before backup, copy or removal; with --ohne-erlaubt 2 it runs through', () => {
+    it('--echt stops too, before backup, copy or removal; with --ohne-erlaubt 1 it runs through', () => {
       alteOrdnung();
       const vorher = stand(board);
       expect(() => fuehreUmzugAus(board, tarFile, { zuordnung: nurT3 })).toThrow(UmzugStopp);
       expect(stand(board)).toEqual(vorher);
       expect(existsSync(tarFile)).toBe(false);
-      const r = fuehreUmzugAus(board, tarFile, { zuordnung: nurT3, ohneErlaubt: 2 });
+      const r = fuehreUmzugAus(board, tarFile, { zuordnung: nurT3, ohneErlaubt: 1 });
       expect(r.kopiert).toBe(9);
       expect(new BoardStore(board).tasksIn('_ohne').sort()).toEqual([T2].sort());
     });
@@ -351,10 +353,40 @@ describe('board umzug', () => {
       expect(nein.status).toBe(1);
       expect(nein.stderr).toContain('_ohne');
       expect(run('--daten', board, '--echt', '--backup', tarFile, '--zuordnung', zu).status).toBe(1);
-      const ja = run('--daten', board, '--probe', '--zuordnung', zu, '--ohne-erlaubt', '2');
+      const ja = run('--daten', board, '--probe', '--zuordnung', zu, '--ohne-erlaubt', '1');
       expect(ja.status).toBe(0);
       expect(ja.stdout).toContain('nachOhne keins:');
       expect(run('--daten', board, '--probe', '--ohne-erlaubt', 'x').status).toBe(2);
+    });
+  });
+
+  describe('leftovers and the backup checksum', () => {
+    it('a *.umzug-tmp from a crash is listed by the probe and removed by a real run', () => {
+      alteOrdnung();
+      put(`projekte/neon/dateien/${T1}/${IMG1}.umzug-tmp`, 'halb');
+      const plan = planeUmzug(board, { zuordnung: ZUORD });
+      expect(plan.tmpReste).toEqual([`projekte/neon/dateien/${T1}/${IMG1}.umzug-tmp`]);
+      expect(probeText(plan)).toContain('umzug-tmp');
+      fuehreUmzugAus(board, tarFile, { zuordnung: ZUORD });
+      expect(Object.keys(stand(board)).some((k) => k.endsWith('.umzug-tmp'))).toBe(false);
+      expect(readFileSync(join(board, `projekte/neon/dateien/${T1}/${IMG1}`), 'utf8')).toBe('bild eins');
+    });
+
+    it('the backup gets a .sha256 file; a changed or checksum-less tar is not restored', () => {
+      alteOrdnung();
+      const r = fuehreUmzugAus(board, tarFile, { zuordnung: ZUORD });
+      const summe = readFileSync(`${tarFile}.sha256`, 'utf8');
+      expect(summe.startsWith(`${r.backupSha256}  board.tar`)).toBe(true);
+      expect(r.backupSha256).toBe(sha256Datei(tarFile));
+      const nachher = stand(board);
+      // flip one byte of the tar
+      const bytes = readFileSync(tarFile);
+      bytes[10] = bytes[10] ^ 0xff;
+      writeFileSync(tarFile, bytes);
+      expect(() => stelleWiederHer(board, tarFile)).toThrow(/sha256 of the backup differs/);
+      expect(stand(board)).toEqual(nachher);
+      rmSync(`${tarFile}.sha256`);
+      expect(() => stelleWiederHer(board, tarFile)).toThrow(/no checksum file/);
     });
   });
 

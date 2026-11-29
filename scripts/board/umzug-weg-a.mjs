@@ -9,7 +9,7 @@
  * --probe     lists every file with target and sha256, writes nothing.
  * --echt      tar backup of the board folder, copy, sha256 check of every copy, and only then
  *             removes the old files. A second run changes nothing.
- * --zurueck   restores the backup; the replaced folder is moved aside, never deleted.
+ * --zurueck   checks the backup against its .sha256 file, then restores it; the replaced folder is moved aside, never deleted.
  * --ohne-erlaubt <n>  how many cards may go to _ohne with neither a protocol project nor a map entry
  *             (default 0; more is STOPP for --probe and --echt; an explicit "_ohne" in the map does not count).
  * --zuordnung JSON file {"<task uuid>": "<project key>"} for cards whose protocol names no
@@ -82,7 +82,7 @@ try {
     console.log(
       r.nichtsZuTun
         ? 'Nichts zu tun: alles ist schon umgezogen.'
-        : `Fertig: ${r.kopiert} kopiert, ${r.geloescht} alte Dateien entfernt, Backup ${opt.backup} (${r.backupEintraege} Einträge).`
+        : `Fertig: ${r.kopiert} kopiert, ${r.geloescht} alte Dateien entfernt, Backup ${opt.backup} (${r.backupEintraege} Einträge, sha256 ${r.backupSha256}, Datei ${opt.backup}.sha256).`
     );
   } else {
     const beiseite = lib.stelleWiederHer(opt.daten, opt.zurueck);

@@ -108,19 +108,33 @@ export function herkunftKurz(k: Pick<KlickEintrag, 'quelle' | 'weg'>): string | 
   return k.weg === 'lokal' ? 'Oberfläche, lokal' : 'Oberfläche, Weg unbekannt';
 }
 
-/** "Heute abgenommen: A, B · nachgebessert: C", an origin in brackets where it is not the plain one. */
-export function formatListe(klicks: KlickEintrag[], titel: (task: string) => string, zusatz: string[] = []): string {
+/** "dd.mm." of a local date, for a list that covers more than one day. */
+export function kurzDatum(d: Date): string {
+  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`;
+}
+
+/**
+ * "Heute abgenommen: A, B · nachgebessert: C", an origin in brackets where it is not the plain one.
+ * `seit` (a caught-up list over several days): "Seit 27.11. abgenommen: …" instead of "Heute".
+ */
+export function formatListe(
+  klicks: KlickEintrag[],
+  titel: (task: string) => string,
+  zusatz: string[] = [],
+  seit?: string
+): string {
   const name = (k: KlickEintrag): string => {
     const t = (titel(k.task) || k.task.slice(0, 8)).replace(/\s+/g, ' ').trim();
     const kurz = t.length > MAX_TITEL ? `${t.slice(0, MAX_TITEL - 1)}…` : t;
     const h = herkunftKurz(k);
     return h ? `${kurz} (${h})` : kurz;
   };
+  const wann = seit ? `Seit ${seit}` : 'Heute';
   const teile: string[] = [];
   const ab = klicks.filter((k) => k.art === 'abnahme').map(name);
   const nb = klicks.filter((k) => k.art === 'nachbessern').map(name);
-  if (ab.length) teile.push(`Heute abgenommen: ${ab.join(', ')}`);
-  if (nb.length) teile.push(`${ab.length ? 'nachgebessert' : 'Heute nachgebessert'}: ${nb.join(', ')}`);
+  if (ab.length) teile.push(`${wann} abgenommen: ${ab.join(', ')}`);
+  if (nb.length) teile.push(`${ab.length ? 'nachgebessert' : `${wann} nachgebessert`}: ${nb.join(', ')}`);
   return [...teile, ...zusatz].join(' · ');
 }
 
@@ -213,7 +227,14 @@ export class Abendliste {
       const z = f(von, due);
       if (z) zusatz.push(z);
     }
-    const text = formatListe(klicks, this.d.titel, zusatz);
+    // More than a day since the last list (the server was down): say so instead of "Heute".
+    const mehrereTage = due.getTime() - von.getTime() > DAY_MS + 60_000;
+    const text = formatListe(
+      klicks,
+      this.d.titel,
+      zusatz,
+      mehrereTage ? kurzDatum(new Date(von.getTime() + 1)) : undefined
+    );
     try {
       void Promise.resolve(this.d.push(ABENDLISTE_EVENT, { text })).catch(() => undefined);
     } catch {

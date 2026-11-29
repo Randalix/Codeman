@@ -77,7 +77,11 @@ export function createAbendliste(
   return new Abendliste({
     store: board.store,
     config: () => loadBoardConfig(),
-    titel: (task) => board.service.cardNow(task)?.card.title ?? '',
+    // Only a title Taskwarrior gave: an agent-set one must not speak in a push for Joe (as in a click's mail).
+    titel: (task) => {
+      const c = board.service.cardNow(task)?.card;
+      return c && !c.twMissing ? c.title : '';
+    },
     koordinatorId: (projekt) => (projekt ? (board.koordinator(projekt)?.id ?? null) : null),
     post: io.post,
     push: io.push,

@@ -49,3 +49,12 @@ export function herkunftText(quelle: 'browser-ui' | 'api', weg: KlickWeg | undef
   if (weg === 'lokal') return { text: 'Oberfläche, lokal (Angabe, kein Beweis)', rot: true };
   return { text: 'Board im Browser (Angabe, kein Beweis)', rot: false };
 }
+
+/**
+ * The rate-limit bucket of a click. Joe's clicks through the domain have a bucket of their own,
+ * so a caller on the machine (who can set the board header but not the proxy's peer address)
+ * can never use up the budget of Joe's approvals.
+ */
+export function klickSchluessel(quelle: 'browser-ui' | 'api', weg: KlickWeg): string {
+  return `klick:${quelle}:${weg}`;
+}
