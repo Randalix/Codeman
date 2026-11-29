@@ -181,11 +181,12 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     // Idempotent as `ntask add`: the same title in the same project and department → that card.
     const same = ownCards(projekt).find((c) => deriveKarte(c.entries)?.kopf.ns === ns);
     if (same) return { success: true, data: { task: same.task, neu: false, ns, projekt } };
+    // The general budget first: a refusal there must not spend one of the 10 new cards per hour.
+    if (!deps.take(w.from ?? 'browser')) return limited(reply);
     if (!deps.takeNeu(w.from ?? 'browser')) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many new cards from this session (10 per hour)');
     }
-    if (!deps.take(w.from ?? 'browser')) return limited(reply);
     const task = randomUUID();
     try {
       deps.store.append({ task, station: 'karte', text: kopf.titel, autor: w.autor, projekt, karte: kopf });

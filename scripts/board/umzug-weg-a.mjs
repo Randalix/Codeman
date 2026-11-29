@@ -82,7 +82,7 @@ try {
     console.log(
       r.nichtsZuTun
         ? 'Nichts zu tun: alles ist schon umgezogen.'
-        : `Fertig: ${r.kopiert} kopiert, ${r.geloescht} alte Dateien entfernt, Backup ${opt.backup} (${r.backupEintraege} Einträge, sha256 ${r.backupSha256}, Datei ${opt.backup}.sha256).`
+        : `Fertig: ${r.kopiert} kopiert, ${r.geloescht} alte Dateien entfernt, Backup ${opt.backup} (${r.backupEintraege} Einträge, Datei ${opt.backup}.sha256).\ntar-sha256: ${r.backupSha256}`
     );
   } else {
     const beiseite = lib.stelleWiederHer(opt.daten, opt.zurueck);
