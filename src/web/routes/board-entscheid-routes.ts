@@ -97,7 +97,11 @@ export function registerBoardEntscheidRoutes(
       reply.code(404);
       return createErrorResponse(ApiErrorCode.NOT_FOUND, `no project ${projekt}`);
     }
-    const ref = String((req.query as { ref?: unknown } | null)?.ref ?? '').trim();
+    // Keys and uuids are lower case; a wiki path keeps its case (Review K7).
+    const roh = String((req.query as { ref?: unknown } | null)?.ref ?? '').trim();
+    const i = roh.indexOf(':');
+    const art = roh.slice(0, i).toLowerCase();
+    const ref = art === 'wiki' ? `${art}${roh.slice(i)}` : roh.toLowerCase();
     if (!INDEX_REF_RE.test(ref) || ref.includes('..')) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'ref: wie ms:lv-06, karte:<uuid> oder bereich:level');

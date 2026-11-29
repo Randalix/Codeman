@@ -12,11 +12,10 @@
  *
  * Nothing is copied: the index only points at the files. It is rebuilt whenever one of its
  * files changed (fingerprint over size and mtime), so every write shows on the next read.
- * `projekte/<p>/index.json` is only a cache against slow starts: delete it and the same index
- * is built again.
+ * It lives in memory only (Review K1: no index.json; an old one is ignored).
  */
 
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { dataPath } from '../config/instance.js';
@@ -38,7 +37,7 @@ export interface IndexEintrag {
   task?: string;
   /** Where it comes from: the decision's quelle (tw:<uuid>, wiki:…), or the click's origin. */
   quelle?: string;
-  /** decision: session · import · extraktor; click: joe; relation: its herkunft. */
+  /** decision: session · import · extraktor; click: joe (board UI) or api (local caller); relation: its herkunft. */
   herkunft: string;
   /** Recorded automatically (import, extractor): never Joe's click. */
   automatisch: boolean;
@@ -69,10 +68,6 @@ export class BoardIndex {
     private readonly root: string = dataPath('board')
   ) {}
 
-  private cacheFile(projekt: string): string {
-    return join(projektDir(this.root, projekt), 'index.json');
-  }
-
   /** Size and mtime of every file the index reads, as one hash. */
   private fingerprint(projekt: string): string {
     const h = createHash('sha256');
@@ -92,33 +87,16 @@ export class BoardIndex {
     return h.digest('hex');
   }
 
-  /** The project's index, current with its files (memory, else index.json, else built). */
+  /**
+   * The project's index, current with its files: memory, else built. Never read from disk: a file
+   * there could carry made-up Joe clicks (Review K1); building is cheap enough.
+   */
   private get(projekt: string): ProjektIndex {
     const fp = this.fingerprint(projekt);
     const hit = this.mem.get(projekt);
     if (hit?.fp === fp) return hit;
-    const file = this.cacheFile(projekt);
-    if (existsSync(file)) {
-      try {
-        const c = JSON.parse(readFileSync(file, 'utf8')) as ProjektIndex;
-        if (c?.v === 1 && c.fp === fp && c.bezug && typeof c.bezug === 'object') {
-          this.mem.set(projekt, c);
-          return c;
-        }
-      } catch {
-        /* a broken cache is rebuilt */
-      }
-    }
     const built = this.build(projekt, fp);
     this.mem.set(projekt, built);
-    try {
-      mkdirSync(projektDir(this.root, projekt), { recursive: true });
-      const tmp = `${file}.tmp`;
-      writeFileSync(tmp, JSON.stringify(built));
-      renameSync(tmp, file);
-    } catch {
-      /* the cache is optional */
-    }
     return built;
   }
 
@@ -204,6 +182,11 @@ function latestMs(entries: readonly BoardEntry[]): string | null {
   return null;
 }
 
+/** joe for a click from the board UI (and old ones from before the origin was recorded); api for a local caller (Review K7). */
+function klickHerkunft(e: BoardEntry): 'joe' | 'api' {
+  return e.klick?.quelle === 'api' ? 'api' : 'joe';
+}
+
 /** Joe's clicks and answers in a card protocol; null for everything else. */
 function cardEintrag(e: BoardEntry): IndexEintrag | null {
   if (e.station === 'abnahme' || e.station === 'nachbessern') {
@@ -213,7 +196,7 @@ function cardEintrag(e: BoardEntry): IndexEintrag | null {
       ts: e.ts,
       text: e.text,
       task: e.task,
-      herkunft: 'joe',
+      herkunft: klickHerkunft(e),
       automatisch: false,
       unterart: e.station,
       ...(e.klick ? { quelle: [e.klick.quelle, e.klick.weg].filter(Boolean).join(' · ') } : {}),
@@ -226,7 +209,7 @@ function cardEintrag(e: BoardEntry): IndexEintrag | null {
       ts: e.ts,
       text: e.wahl.text,
       task: e.task,
-      herkunft: 'joe',
+      herkunft: klickHerkunft(e),
       automatisch: false,
       ...(e.klick ? { quelle: [e.klick.quelle, e.klick.weg].filter(Boolean).join(' · ') } : {}),
     };

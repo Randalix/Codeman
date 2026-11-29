@@ -292,14 +292,19 @@ Object.assign(CodemanApp.prototype, {
 function boardIndexHerkunft(e) {
   if (e.art === 'klick') {
     const was = e.unterart === 'nachbessern' ? 'Nachbessern' : 'Abnahme';
-    const schwach = /api|lokal/.test(e.quelle || '');
+    const schwach = e.herkunft === 'api' || /api|lokal/.test(e.quelle || '');
     return {
       cls: 'joe',
       label: `${was}, Board-Klick von Joe${e.quelle ? ` (${e.quelle})` : ''}`,
       warn: schwach ? 'nicht über die Oberfläche' : null,
     };
   }
-  if (e.art === 'board-entscheidung') return { cls: 'joe', label: 'Joes Antwort an der Karte', warn: null };
+  if (e.art === 'board-entscheidung')
+    return {
+      cls: 'joe',
+      label: 'Joes Antwort an der Karte',
+      warn: e.herkunft === 'api' ? 'nicht über die Oberfläche' : null,
+    };
   if (e.art === 'beziehung')
     return {
       cls: e.automatisch ? 'auto' : 'sess',

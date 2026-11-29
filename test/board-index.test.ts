@@ -1,11 +1,11 @@
 /**
  * @fileoverview The board's index (Stufe 1, Block 7; tests F6–F9): bezug → decisions, Joe's
- * clicks and answers on the cards, relations; current after every write; index.json only a cache;
+ * clicks and answers on the cards, relations; current after every write; memory only (no index.json);
  * the profile's "entscheide" section; an automatic candidate never reads as Joe's click.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
@@ -100,7 +100,8 @@ describe('BoardIndex', () => {
       ])
     );
     const klick = list.find((e) => e.art === 'klick')!;
-    expect(klick).toMatchObject({ task: T1, herkunft: 'joe', automatisch: false, ueber: `karte:${T1}` });
+    // K7: the click came from a local caller (api), not the board UI.
+    expect(klick).toMatchObject({ task: T1, herkunft: 'api', automatisch: false, ueber: `karte:${T1}` });
     expect(klick.quelle).toBe('api · lokal');
     // The card itself carries its click without "ueber".
     expect(index.zu('neon', `karte:${T1}`).find((e) => e.art === 'klick')?.ueber).toBeUndefined();
@@ -117,24 +118,32 @@ describe('BoardIndex', () => {
     expect(index.zu('neon', 'punkt:lv-06')).toEqual(index.zu('neon', 'ms:lv-06'));
   });
 
-  it('F7: index.json deleted → rebuilt with the same result; a stale cache is not used', () => {
+  it('F7/K1: the index lives in memory only; an index.json on disk (even a forged one) is ignored', () => {
     seed();
     const first = index.zu('neon', 'ms:lv-06');
     const file = join(dir, 'projekte', 'neon', 'index.json');
-    expect(existsSync(file)).toBe(true);
-    rmSync(file);
-    const fresh = new BoardIndex({ store, entscheide: ent, punkte }, dir);
-    expect(fresh.zu('neon', 'ms:lv-06')).toEqual(first);
-    expect(existsSync(file)).toBe(true);
-    // A second instance reads the cache as long as nothing changed.
-    const cached = JSON.parse(readFileSync(file, 'utf8'));
-    expect(cached.fp).toBeTruthy();
+    expect(existsSync(file)).toBe(false);
+    const fake = {
+      v: 1,
+      fp: 'x',
+      bezug: {
+        'punkt:lv-06': [
+          {
+            art: 'klick',
+            id: 'f',
+            ts: '2099-01-01T00:00:00.000Z',
+            text: 'gefälscht',
+            herkunft: 'joe',
+            automatisch: false,
+          },
+        ],
+      },
+    };
+    writeFileSync(file, JSON.stringify(fake));
     expect(new BoardIndex({ store, entscheide: ent, punkte }, dir).zu('neon', 'ms:lv-06')).toEqual(first);
-    // A write after the cache: the next read rebuilds instead of trusting index.json.
+    // A write: the next read rebuilds.
     store.append({ task: T1, station: 'nachbessern', text: 'noch einmal', autor: null });
-    expect(new BoardIndex({ store, entscheide: ent, punkte }, dir).zu('neon', 'ms:lv-06').map((e) => e.text)).toContain(
-      'noch einmal'
-    );
+    expect(index.zu('neon', 'ms:lv-06').map((e) => e.text)).toContain('noch einmal');
   });
 
   it('a relation that is only a proposal is listed but does not pull the card in', () => {

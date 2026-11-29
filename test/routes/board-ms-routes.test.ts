@@ -189,6 +189,9 @@ describe('milestone profiles (routes)', () => {
     const r = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/index?ref=ms:lv-06' });
     expect(r.statusCode).toBe(200);
     expect(r.json().data).toMatchObject({ ref: 'ms:lv-06', gesamt: 1 });
+    // K7: upper case finds the same (keys are lower case).
+    const gross = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/index?ref=MS:LV-06' });
+    expect(gross.json().data).toMatchObject({ ref: 'ms:lv-06', gesamt: 1 });
     expect((await app.inject({ method: 'GET', url: '/api/board/projekt/neon/index?ref=../x' })).statusCode).toBe(400);
     expect((await app.inject({ method: 'GET', url: '/api/board/projekt/gibtsnicht/index?ref=ms:a' })).statusCode).toBe(
       404

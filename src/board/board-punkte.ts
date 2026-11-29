@@ -26,12 +26,13 @@
  * it has, the one it gets and its parent's (Review W3).
  */
 
-import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dataPath } from '../config/instance.js';
 import { projektDir } from './board-paths.js';
 import { BoardInputError } from './board-store.js';
+import { appendJsonl } from './board-jsonl.js';
 import type { BoardProject } from './board-projects.js';
 
 export const PUNKT_ARTEN = ['meilenstein', 'unterpunkt', 'stelle', 'punkt'] as const;
@@ -143,8 +144,7 @@ class JsonlFile<T> {
   }
 
   append(row: T): void {
-    mkdirSync(dirname(this.file), { recursive: true });
-    appendFileSync(this.file, `${JSON.stringify(row)}\n`);
+    appendJsonl(this.file, row);
     this.slot = null;
   }
 }

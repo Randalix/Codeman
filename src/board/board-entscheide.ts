@@ -18,11 +18,12 @@
  * the existing entry, never a second one.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dataPath } from '../config/instance.js';
 import { projektDir } from './board-paths.js';
+import { appendJsonl } from './board-jsonl.js';
 import { BoardInputError } from './board-store.js';
 
 export const ENTSCHEID_ARTEN = ['entscheidung', 'vorgabe', 'streichung'] as const;
@@ -266,8 +267,7 @@ export class EntscheidStore {
     };
     const file = this.fileOf(projekt);
     try {
-      mkdirSync(projektDir(this.root, projekt), { recursive: true, mode: 0o700 });
-      appendFileSync(file, `${JSON.stringify(e)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
+      appendJsonl(file, e);
     } catch (err) {
       throw new BoardInputError(`entscheide.jsonl not writable: ${String(err)}`, 'full');
     }
