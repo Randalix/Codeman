@@ -673,6 +673,7 @@ export class BoardStore {
   private idx(): Map<string, string> {
     if (this.index) return this.index;
     const map = new Map<string, string>();
+    const protocolIn = new Map<string, string>();
     let projekte: string[] = [];
     try {
       projekte = readdirSync(projekteRoot(this.root)).filter((n) => PROJEKT_DIR_RE.test(n));
@@ -692,6 +693,15 @@ export class BoardStore {
           const task = sub === 'karten' ? (n.endsWith('.jsonl') ? n.slice(0, -'.jsonl'.length) : '') : n;
           if (!UUID_RE.test(task)) continue;
           // A protocol file decides over a stray copies folder.
+          if (sub === 'karten') {
+            const other = protocolIn.get(task);
+            // One card in two project folders: never pick one silently (a second writer, the import, made it).
+            if (other)
+              throw new Error(
+                `[board] card ${task} has a protocol in two project folders (${other} and ${p}): stop and fix by hand`
+              );
+            protocolIn.set(task, p);
+          }
           if (sub === 'karten' || !map.has(task)) map.set(task, p);
         }
       }

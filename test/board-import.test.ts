@@ -4,7 +4,16 @@
  * candidates file and a probe that writes nothing (board/board-import.ts, src/board-import.ts).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoardStore } from '../src/board/board-store.js';
@@ -20,7 +29,7 @@ import {
   twToIso,
   type ImportTask,
 } from '../src/board/board-import.js';
-import { parseArgs, runImport } from '../src/board-import.js';
+import { parseArgs, runImport, serverProblem } from '../src/board-import.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -302,7 +311,15 @@ describe('decision candidates', () => {
     expect(tags.every((k) => k.zitat === 'joe_ok (Tag in Taskwarrior)' && k.zitat_typ === 'tag')).toBe(true);
     expect(tags.every((k) => !k.belegt && k.unklar && k.unklar_grund === 'nur Tag joe_ok, kein Wortlaut')).toBe(true);
     expect(tags.every((k) => k.datum !== null)).toBe(true);
-    expect(p.kandidaten.filter((k) => k.marker === 'joe').every((k) => k.belegt && !k.unklar)).toBe(true);
+    const exakt = p.kandidaten.find((k) => k.id === 'tw-11111111-1')!;
+    expect(exakt.belegt).toBe(true);
+    // "Joe 09.11. passt" is not the wrapper's `joe:` prefix: a suggestion, not Joe's word
+    const lose = p.kandidaten.find((k) => k.zitat.startsWith('Joe 09.11.'))!;
+    expect(lose).toMatchObject({
+      belegt: false,
+      unklar: true,
+      unklar_grund: 'Präfix nicht exakt "joe:", kann Agententext sein',
+    });
     expect(p.kandidaten.some((k) => k.zitat.startsWith('Joe 09.11.'))).toBe(true);
     // none of it reaches the board
     applyPlan(p, store);
@@ -310,7 +327,65 @@ describe('decision candidates', () => {
   });
 });
 
+describe('departments (W4), double ns (K8), index stop (B2)', () => {
+  it('an unknown or missing department goes to _ohne and is reported', () => {
+    const ts = parse(
+      task({ uuid: A, project: 'neon.verkehr' }),
+      task({ uuid: B, project: 'neon.gp', description: 'x' }),
+      task({ uuid: C, project: 'neon', description: 'y' })
+    );
+    const p = planImport(ts, store, { jetzt: NOW, abteilungen: ['verkehr'] });
+    expect(p.karten.map((c) => [c.task, c.projekt]).sort()).toEqual([
+      [A, 'neon'],
+      [B, '_ohne'],
+      [C, '_ohne'],
+    ]);
+    expect(p.unbekannteAbteilungen).toEqual({ gp: 1 });
+    expect(p.ordner).toEqual({ neon: 1, _ohne: 2 });
+    expect(p.nichtAbbildbar.some((n) => n.feld === 'abt' && n.uuid === B)).toBe(true);
+    applyPlan(p, store);
+    expect(store.projektOf(B)).toBe('_ohne');
+    expect(store.projektOf(A)).toBe('neon');
+  });
+
+  it('two tasks with one title and project share an ns: reported, both imported', () => {
+    const ts = parse(task({ uuid: A, description: 'Gleich' }), task({ uuid: B, description: 'Gleich' }));
+    const p = planImport(ts, store, { jetzt: NOW });
+    expect(p.karten).toHaveLength(2);
+    expect(p.doppelteNs).toEqual([{ ns: nsHash('Gleich', 'neon.verkehr'), uuids: [A, B] }]);
+  });
+
+  it('the store stops on a card with a protocol in two project folders', () => {
+    const line = JSON.stringify({
+      v: 1,
+      id: 'e1',
+      ts: NOW,
+      task: A,
+      station: 'notiz',
+      text: 'x',
+      refs: [],
+      autor: null,
+    });
+    for (const p of ['neon', '_ohne']) {
+      mkdirSync(join(dir, 'board', 'projekte', p, 'karten'), { recursive: true });
+      writeFileSync(join(dir, 'board', 'projekte', p, 'karten', `${A}.jsonl`), `${line}\n`);
+    }
+    expect(() => new BoardStore(join(dir, 'board')).tasks()).toThrow(/two project folders/);
+  });
+});
+
 describe('command line', () => {
+  it('a real run needs the service declared stopped and refuses a live pid file', () => {
+    const base = { modus: 'echt' as const, daten: join(dir, 'd'), tw: FIXTURE, out: join(dir, 'o') };
+    expect(serverProblem(base)).toMatch(/--server-gestoppt/);
+    expect(() => runImport(base)).toThrow(/--server-gestoppt/);
+    expect(serverProblem({ ...base, serverGestoppt: true })).toBeNull();
+    mkdirSync(base.daten, { recursive: true });
+    writeFileSync(join(base.daten, 'web.pid'), String(process.pid));
+    expect(serverProblem({ ...base, serverGestoppt: true })).toMatch(/running process/);
+    expect(serverProblem({ ...base, modus: 'probe' })).toBeNull();
+  });
+
   const out = () => join(dir, 'out');
   const snapshot = (root: string): string[] => {
     const acc: string[] = [];
@@ -344,7 +419,7 @@ describe('command line', () => {
 
   it('--echt writes the cards, then a second --echt adds nothing', () => {
     const daten = join(dir, 'daten');
-    const args = { modus: 'echt' as const, daten, tw: FIXTURE, out: out() };
+    const args = { modus: 'echt' as const, daten, tw: FIXTURE, out: out(), serverGestoppt: true };
     const r1 = runImport(args, () => new Date(NOW));
     expect(r1.geschrieben).toMatchObject({ karten: 3, fehler: [] });
     expect(r1.nachher).toEqual({ zuSchreiben: { neu: 0, ergaenzt: 0, vervollstaendigt: 0, schon: 3 }, konflikte: 0 });
@@ -361,6 +436,10 @@ describe('command line', () => {
     });
     expect(parseArgs(['--probe', '--echt', '--daten', '/d', '--tw', '/t'])).toHaveProperty('error');
     expect(parseArgs(['--daten', '/d', '--tw', '/t'])).toHaveProperty('error');
+    expect(parseArgs(['--echt', '--daten', '/d', '--tw', '/t', '--server-gestoppt', '--port', '3000'])).toMatchObject({
+      serverGestoppt: true,
+      port: 3000,
+    });
     expect(parseArgs(['--probe', '--daten'])).toHaveProperty('error');
   });
 });

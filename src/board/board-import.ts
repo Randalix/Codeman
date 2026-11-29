@@ -197,7 +197,9 @@ export function neonAbt(project: string): { abt: string | null; rest?: string } 
 
 const OWNER_RE = /^owner[\s:=]+([\w.@-]+)\s*$/i;
 const NS_ANN_RE = /^ns:\s*([0-9a-f]{8})\s*$/i;
+/** Anything that starts with "joe" is a candidate; only the wrapper's exact `joe:` prefix is Joe's word. */
 const JOE_RE = /^joe(?![\p{L}\p{N}_])/iu;
+const JOE_EXAKT_RE = /^joe:\s/;
 
 export interface PlannedLine {
   input: AppendInput;
@@ -205,6 +207,10 @@ export interface PlannedLine {
 }
 export interface PlannedCard {
   task: string;
+  /** The card's ns (K8: several tasks with one ns are reported). */
+  ns: string;
+  /** Project folder of a first write: `neon`, or `_ohne` for no or an unknown department. */
+  projekt: string;
   abt: string | null;
   offen: boolean;
   /** `neu`: whole card; `ergaenzt`: an old protocol without a head gets the rest; `vervollstaendigt`: a card of an earlier, interrupted run gets its missing lines. */
@@ -244,6 +250,12 @@ export interface ImportPlan {
   nichtAbbildbar: NichtAbbildbar[];
   kandidaten: Kandidat[];
   meilensteine: { uuid: string; titel: string; abt: string | null; status: string }[];
+  /** Same ns for several tasks of this import (same title and project): all are imported, none is merged. */
+  doppelteNs: { ns: string; uuids: string[] }[];
+  /** Cards per project folder the import writes to (`_ohne`: no or unknown department). */
+  ordner: Record<string, number>;
+  /** Department keys the import found that board.json does not know (key → tasks). */
+  unbekannteAbteilungen: Record<string, number>;
   /** Tasks the filter let through, per department: [open, done]. */
   jeAbteilung: Record<string, { offen: number; erledigt: number }>;
   /** Input tasks the filter dropped (other projects, deleted, recurring). */
@@ -257,6 +269,8 @@ export interface PlanOptions {
   jetzt: string;
   /** Now, to tell a wait date still ahead from one that has passed. */
   nowMs?: number;
+  /** The departments board.json names for project `neon`; a card of any other goes to `_ohne`. Absent: no check. */
+  abteilungen?: readonly string[];
 }
 
 const oneLine = (s: string) => s.replace(/[\r\n\t]+/g, ' ').trim();
@@ -273,6 +287,9 @@ export function planImport(tasks: readonly ImportTask[], store: BoardStore, opts
     nichtAbbildbar: [],
     kandidaten: [],
     meilensteine: [],
+    doppelteNs: [],
+    ordner: {},
+    unbekannteAbteilungen: {},
     jeAbteilung: {},
     verworfen: { fremdesProjekt: 0, geloescht: 0, andererStatus: 0 },
     ungenutzteFelder: {},
@@ -321,6 +338,10 @@ export function planImport(tasks: readonly ImportTask[], store: BoardStore, opts
     if (k?.ns) nsOwner.set(k.ns, id);
   }
 
+  const nsSeen = new Map<string, string[]>();
+  const addNs = (ns: string, uuid: string) => nsSeen.set(ns, [...(nsSeen.get(ns) ?? []), uuid]);
+  const zaehleOrdner = (ordner: string) => (plan.ordner[ordner] = (plan.ordner[ordner] ?? 0) + 1);
+
   for (const { t, abt } of cards) {
     const offen = t.status !== 'completed';
     const key = abt ?? '(ohne)';
@@ -336,23 +357,30 @@ export function planImport(tasks: readonly ImportTask[], store: BoardStore, opts
     const existing = store.read(t.uuid);
     const head = existing.find((e) => e.station === 'karte' && e.karte);
     if (head) {
-      if ((head.karte as { tw?: string }).tw !== t.uuid) {
+      const hk = head.karte as { tw?: string; ns?: string };
+      if (hk.ns) addNs(hk.ns, t.uuid);
+      if (hk.tw !== t.uuid) {
         plan.konflikte.push({ uuid: t.uuid, grund: 'the uuid has a board head that is not from this import' });
         continue;
       }
       // An earlier run may have stopped after the head: add what the plan expects and the card lacks.
       const full = card(t, abt, offen, inImport, opts, nsOwner, plan);
       const missing = full ? missingLines(full.lines, existing) : [];
-      if (full && missing.length) plan.karten.push({ ...full, art: 'vervollstaendigt', lines: missing });
-      else plan.schon++;
+      if (full && missing.length) {
+        plan.karten.push({ ...full, art: 'vervollstaendigt', lines: missing });
+        zaehleOrdner(store.projektOf(t.uuid) ?? full.projekt);
+      } else plan.schon++;
       continue;
     }
     const nn = card(t, abt, offen, inImport, opts, nsOwner, plan);
     if (nn) {
       nn.art = existing.length ? 'ergaenzt' : 'neu';
       plan.karten.push(nn);
+      addNs(nn.ns, t.uuid);
+      zaehleOrdner(store.projektOf(t.uuid) ?? nn.projekt);
     }
   }
+  for (const [ns, uuids] of nsSeen) if (uuids.length > 1) plan.doppelteNs.push({ ns, uuids });
   return plan;
 }
 
@@ -417,7 +445,12 @@ function card(
 
   const entryIso = twToIso(t.entry) ?? twToIso(t.modified) ?? opts.jetzt;
   const endIso = twToIso(t.end) ?? twToIso(t.modified) ?? entryIso;
-  const projekt = 'neon';
+  const bekannt = abt !== null && (!opts.abteilungen || opts.abteilungen.includes(abt));
+  if (abt !== null && !bekannt) {
+    nota('abt', `department "${abt}" is not in board.json, card goes to _ohne`);
+    plan.unbekannteAbteilungen[abt] = (plan.unbekannteAbteilungen[abt] ?? 0) + 1;
+  }
+  const projekt = bekannt ? 'neon' : '_ohne';
   const mk = (ts: string, input: Omit<AppendInput, 'task' | 'autor' | 'text'> & { text?: string }): PlannedLine => ({
     ts,
     input: { task: t.uuid, autor: IMPORT_AUTOR, text: '', projekt, ...input },
@@ -443,7 +476,7 @@ function card(
       const text = noteText(a.description);
       if (text) lines.push(mk(noteTs(a), { station: 'kommentar', text }));
     }
-    return { task: t.uuid, abt, offen, art: 'neu', lines };
+    return { task: t.uuid, ns, projekt, abt, offen, art: 'neu', lines };
   }
 
   lines.push(mk(entryIso, { station: 'karte', karte: kopf, text: 'Import aus Taskwarrior' }));
@@ -495,30 +528,41 @@ function card(
   if (needs.length)
     lines.push(mk(entryIso, { station: 'braucht', braucht: { add: needs }, text: `braucht ${needs.length} Karte(n)` }));
 
-  return { task: t.uuid, abt, offen, art: 'neu', lines };
+  return { task: t.uuid, ns, projekt, abt, offen, art: 'neu', lines };
 }
 
 function collectKandidaten(t: ImportTask, out: Kandidat[]): void {
   const base = `tw-${t.uuid.slice(0, 8)}`;
   let n = 0;
-  const mk = (zitat: string, iso: string | null, marker: 'joe' | 'joe_ok', typ: 'annotation' | 'tag'): Kandidat => ({
-    id: `${base}-${++n}`,
-    quelle: `tw:${t.uuid}`,
-    quelle_typ: 'tw',
-    zitat,
-    datum: iso ? iso.slice(0, 10) : null,
-    zeit: iso,
-    art_vorschlag: 'entscheidung',
-    marker,
-    // The tag carries no words of Joe's: a suggestion only (never belegt), whatever the date.
-    belegt: typ === 'annotation',
-    unklar: typ === 'tag' || iso === null,
-    unklar_grund:
-      typ === 'tag' ? 'nur Tag joe_ok, kein Wortlaut' : iso === null ? 'kein Datum an der Annotation' : null,
-    vorschlag_bezug: [`karte:${t.uuid}`],
-    kontext: t.description,
-    zitat_typ: typ,
-  });
+  const mk = (zitat: string, iso: string | null, marker: 'joe' | 'joe_ok', typ: 'annotation' | 'tag'): Kandidat => {
+    // Only the wrapper's exact `joe:` prefix is Joe's word; a looser "Joe …" may be an agent's prose,
+    // and the tag has no wording at all: both are suggestions only (never belegt).
+    const exakt = typ === 'annotation' && JOE_EXAKT_RE.test(zitat);
+    const grund =
+      typ === 'tag'
+        ? 'nur Tag joe_ok, kein Wortlaut'
+        : !exakt
+          ? 'Präfix nicht exakt "joe:", kann Agententext sein'
+          : iso === null
+            ? 'kein Datum an der Annotation'
+            : null;
+    return {
+      id: `${base}-${++n}`,
+      quelle: `tw:${t.uuid}`,
+      quelle_typ: 'tw',
+      zitat,
+      datum: iso ? iso.slice(0, 10) : null,
+      zeit: iso,
+      art_vorschlag: 'entscheidung',
+      marker,
+      belegt: exakt,
+      unklar: grund !== null,
+      unklar_grund: grund,
+      vorschlag_bezug: [`karte:${t.uuid}`],
+      kontext: t.description,
+      zitat_typ: typ,
+    };
+  };
   for (const a of t.annotations)
     if (JOE_RE.test(a.description.trim())) out.push(mk(a.description, twToIso(a.entry), 'joe', 'annotation'));
   if (t.tags.includes('joe_ok')) {
@@ -574,6 +618,9 @@ export interface ImportBericht {
   verworfen: ImportPlan['verworfen'];
   kandidaten: { anzahl: number; datei: string | null };
   meilensteine: ImportPlan['meilensteine'];
+  doppelteNs: ImportPlan['doppelteNs'];
+  ordner: ImportPlan['ordner'];
+  unbekannteAbteilungen: ImportPlan['unbekannteAbteilungen'];
   geschrieben?: ApplyResult;
   /** Echt run: a second plan over the store afterwards; `zuSchreiben` should read 0 there. */
   nachher?: { zuSchreiben: ImportBericht['zuSchreiben']; konflikte: number };
@@ -609,6 +656,9 @@ export function bericht(
     verworfen: plan.verworfen,
     kandidaten: { anzahl: plan.kandidaten.length, datei: kandidatenDatei },
     meilensteine: plan.meilensteine,
+    doppelteNs: plan.doppelteNs,
+    ordner: plan.ordner,
+    unbekannteAbteilungen: plan.unbekannteAbteilungen,
   };
 }
 

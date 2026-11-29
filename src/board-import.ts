@@ -8,9 +8,12 @@
  * (default `<data-dir>/board-import/`). Backups are the caller's job.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 import { BoardStore } from './board/board-store.js';
+import { loadBoardConfig } from './board/tw-source.js';
+import { loadProjects } from './board/board-projects.js';
 import {
   applyPlan,
   bericht,
@@ -25,6 +28,10 @@ export interface CliArgs {
   daten: string;
   tw: string;
   out: string;
+  /** The caller asserts the Codeman service is stopped (required for --echt). */
+  serverGestoppt?: boolean;
+  /** A port to probe: --echt refuses while something answers there. */
+  port?: number;
 }
 
 export function parseArgs(argv: readonly string[]): CliArgs | { error: string } {
@@ -32,11 +39,18 @@ export function parseArgs(argv: readonly string[]): CliArgs | { error: string } 
   let daten = '';
   let tw = '';
   let out = '';
+  let serverGestoppt = false;
+  let port: number | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--probe' || a === '--echt') {
       if (modus && modus !== a.slice(2)) return { error: '--probe and --echt exclude each other' };
       modus = a.slice(2) as 'probe' | 'echt';
+    } else if (a === '--server-gestoppt') serverGestoppt = true;
+    else if (a === '--port') {
+      const v = Number(argv[++i]);
+      if (!Number.isInteger(v) || v < 1 || v > 65535) return { error: '--port needs a port number' };
+      port = v;
     } else if (a === '--daten' || a === '--tw' || a === '--out') {
       const v = argv[++i];
       if (!v || v.startsWith('--')) return { error: `${a} needs a value` };
@@ -49,17 +63,55 @@ export function parseArgs(argv: readonly string[]): CliArgs | { error: string } 
   if (!daten) return { error: '--daten <data-dir> is required' };
   if (!tw) return { error: '--tw <answers file> is required' };
   daten = resolve(daten);
-  return { modus, daten, tw: resolve(tw), out: out ? resolve(out) : join(daten, 'board-import') };
+  return { modus, daten, tw: resolve(tw), out: out ? resolve(out) : join(daten, 'board-import'), serverGestoppt, port };
+}
+
+/** Why a real run must not start now, or null: the service is not declared stopped, or its pid file names a live process. */
+export function serverProblem(args: CliArgs): string | null {
+  if (args.modus !== 'echt') return null;
+  if (!args.serverGestoppt)
+    return 'the server keeps its card index in memory: stop it first, then pass --server-gestoppt (restart it after the import)';
+  const pidFile = join(args.daten, 'web.pid');
+  if (existsSync(pidFile)) {
+    const pid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
+    if (Number.isInteger(pid) && pid > 1) {
+      try {
+        process.kill(pid, 0);
+        return `${pidFile} names the running process ${pid}: stop the server first`;
+      } catch {
+        /* not running */
+      }
+    }
+  }
+  return null;
+}
+
+/** True when something accepts a connection on 127.0.0.1:port. */
+export function portAntwortet(port: number, timeoutMs = 1500): Promise<boolean> {
+  return new Promise((done) => {
+    const s = connect({ port, host: '127.0.0.1' });
+    const end = (v: boolean) => {
+      s.destroy();
+      done(v);
+    };
+    s.setTimeout(timeoutMs, () => end(false));
+    s.once('connect', () => end(true));
+    s.once('error', () => end(false));
+  });
 }
 
 /** Run one import; returns the report (also written to `<out>/import-bericht-<modus>.json`). */
 export function runImport(args: CliArgs, now: () => Date = () => new Date()): ImportBericht {
+  const problem = serverProblem(args);
+  if (problem) throw new Error(problem);
   const text = readFileSync(args.tw, 'utf8');
   const src = parseImportFile(text);
   const store = new BoardStore(join(args.daten, 'board'));
   const jetzt = now().toISOString();
   const quelle = { antworten: src.antworten, aufgaben: src.tasks.length, fehler: src.fehler };
-  const plan = planImport(src.tasks, store, { jetzt });
+  const neon = loadProjects(loadBoardConfig(join(args.daten, 'board.json'))).list.find((p) => p.key === 'neon');
+  const opts = { jetzt, abteilungen: neon?.abteilungen };
+  const plan = planImport(src.tasks, store, opts);
 
   mkdirSync(args.out, { recursive: true });
   const kFile = join(args.out, 'kandidaten-tw.jsonl');
@@ -67,7 +119,7 @@ export function runImport(args: CliArgs, now: () => Date = () => new Date()): Im
   const rep = bericht(args.modus, plan, quelle, plan.kandidaten.length ? kFile : null, jetzt);
   if (args.modus === 'echt') {
     rep.geschrieben = applyPlan(plan, store);
-    const after = planImport(src.tasks, new BoardStore(join(args.daten, 'board')), { jetzt });
+    const after = planImport(src.tasks, new BoardStore(join(args.daten, 'board')), opts);
     const b = bericht('echt', after, quelle, null, jetzt);
     rep.nachher = { zuSchreiben: b.zuSchreiben, konflikte: after.konflikte.length };
   }
@@ -75,13 +127,15 @@ export function runImport(args: CliArgs, now: () => Date = () => new Date()): Im
   return rep;
 }
 
-function main(): number {
+async function main(): Promise<number> {
   const a = parseArgs(process.argv.slice(2));
   if ('error' in a) {
     console.error(`board-import: ${a.error}`);
     return 2;
   }
   try {
+    if (a.modus === 'echt' && a.port && (await portAntwortet(a.port)))
+      throw new Error(`something answers on port ${a.port}: stop the server first`);
     const r = runImport(a);
     console.log(
       `${r.modus}: ${r.summe.offen} offen, ${r.summe.erledigt} erledigt; neu ${r.zuSchreiben.neu}, ergaenzt ${r.zuSchreiben.ergaenzt}, schon ${r.zuSchreiben.schon}; ` +
@@ -99,4 +153,5 @@ function main(): number {
 }
 
 import { fileURLToPath } from 'node:url';
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+  void main().then((c) => (process.exitCode = c));
