@@ -391,6 +391,19 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
     path: `/api/board/${encodeURIComponent(o.task)}/eintrag`,
     body,
   });
+  if (!res.json?.success) {
+    // The entry failed: take back the copies made for it, so they never count against the card.
+    for (const r of fileRefs) {
+      const k = r.kopie as { id: string } | undefined;
+      if (!k) continue;
+      await deps
+        .request(deps.ctx, {
+          method: 'DELETE',
+          path: `/api/board/${encodeURIComponent(o.task)}/kopie/${encodeURIComponent(k.id)}`,
+        })
+        .catch(() => null);
+    }
+  }
   if (res.status === 404 && res.json?.errorCode === 'NOT_FOUND') {
     return failWith(
       deps,

@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
 import { remindOverdue } from '../../src/web/routes/board-plan-routes.js';
+import { multipartFile } from '../../src/cli-agent-board.js';
 import { BoardStore } from '../../src/board/board-store.js';
 import { BoardService } from '../../src/board/board-service.js';
 import { TwSource } from '../../src/board/tw-source.js';
@@ -235,6 +236,38 @@ describe('board plan phase', () => {
     ).toBe(403);
     const card = (await h.app.inject({ method: 'GET', url: `/api/board/${id}` })).json().data.card;
     expect(card.owner).toMatchObject({ name: 'ui-w1', session: { id: OTHER } });
+  });
+
+  it('a copy made on the draft still shows on the accepted task card; the card limit counts both', async () => {
+    const id = await draft();
+    await h.app.inject({ method: 'POST', url: `/api/board/${id}/zuweisen`, headers: asUi, payload: { an: OTHER } });
+    const m = multipartFile('l6.png', 'image/png', PNG);
+    const up = await h.app.inject({
+      method: 'POST',
+      url: `/api/board/${id}/kopie`,
+      payload: m.body,
+      headers: { ...asAgent(OTHER), 'content-type': m.contentType },
+    });
+    const kopie = up.json().data.kopie;
+    const e = await h.app.inject({
+      method: 'POST',
+      url: `/api/board/${id}/eintrag`,
+      headers: asAgent(OTHER),
+      payload: { station: 'befund', text: 'Ampel', refs: [{ art: 'datei', host: 'h', pfad: '/w/l6.png', kopie }] },
+    });
+    expect(e.statusCode).toBe(200);
+    await h.app.inject({
+      method: 'POST',
+      url: `/api/board/${id}/annahme`,
+      headers: asAgent(OTHER),
+      payload: { tw: TWNEW },
+    });
+    h.twTasks.push({ uuid: TWNEW, description: 'Ampel', project: 'neon.welt', tags: ['problem'], owner: 'ui-w1' });
+    await h.app.inject({ method: 'GET', url: '/api/board' });
+    const get = await h.app.inject({ method: 'GET', url: `/api/board/${TWNEW}/kopie/${kopie.id}` });
+    expect(get.statusCode).toBe(200);
+    expect(get.rawPayload.equals(PNG)).toBe(true);
+    expect(h.deps.service.fileTasks(TWNEW)).toEqual([TWNEW, id]);
   });
 
   it('accept: only the assignee or the coordinator, once; then the task card carries the draft', async () => {

@@ -117,6 +117,33 @@ describe('agent board write', () => {
       expect(x.out).toEqual(['ok beleg #4 (3f2a91c0) – 1 Bild(er) im Board gespeichert']);
     });
 
+    it('a refused entry takes its copies back', async () => {
+      const calls: RequestOptions[] = [];
+      const d: AgentDeps = {
+        ctx: { apiUrl: 'http://localhost:1', selfId: 'aaaaaaaa-1111-4111-8111-111111111111' },
+        json: false,
+        now: () => 0,
+        io: { out: () => {}, err: () => {} },
+        request: async (_ctx, o) => {
+          calls.push(o);
+          if (o.path.endsWith('/kopie'))
+            return { status: 200, text: '', json: { success: true, data: { kopie: KOPIE } } as never };
+          if (o.method === 'DELETE') return { status: 200, text: '', json: { success: true, data: {} } as never };
+          return {
+            status: 429,
+            text: '',
+            json: { success: false, errorCode: 'RATE_LIMITED', error: 'too many' } as never,
+          };
+        },
+      };
+      expect(await agentBoardWrite(d, { ...base, dateien: ['l6.png'] })).toBe(BOARD_EXIT.rateLimited);
+      expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+        'POST /api/board/3f2a/kopie',
+        'POST /api/board/3f2a/eintrag',
+        `DELETE /api/board/3f2a/kopie/${KOPIE.id}`,
+      ]);
+    });
+
     it('a full card stores only the reference and says so in one line', async () => {
       const x = routed({ status: 409, json: { success: false, error: 'card limit 50 MB reached' } });
       expect(await agentBoardWrite(x.d, { ...base, dateien: ['l6.png'] })).toBe(0);

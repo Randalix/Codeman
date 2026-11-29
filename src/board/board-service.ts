@@ -193,6 +193,12 @@ export class BoardService {
     return this.entriesOf(task, this.links(this.tw.peek())).entries;
   }
 
+  /** The protocols whose files a card shows: the task's own, and its accepted draft's. */
+  fileTasks(task: string): string[] {
+    const draft = this.links(this.tw.peek()).get(task);
+    return draft ? [task, draft] : [task];
+  }
+
   /** Taskwarrior was read once (owners known), or is not set up at all; until then nothing routes by owner. */
   twKnown(): boolean {
     const snap = this.tw.peek();

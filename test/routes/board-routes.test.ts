@@ -468,6 +468,31 @@ describe('board copies of station files (kopie)', () => {
     expect(bad.statusCode).toBe(400);
   });
 
+  it('a copy is named once, with its stored type; a failed entry lets the session take it back', async () => {
+    const kopie = (await upload(PNG)).json().data.kopie;
+    const name = (k: unknown) =>
+      h.app.inject({
+        method: 'POST',
+        url: `/api/board/${T1}/eintrag`,
+        headers: asAgent,
+        payload: { station: 'befund', text: 'x', refs: [{ art: 'datei', host: 'h', pfad: '/w/a.png', kopie: k }] },
+      });
+    expect((await name({ ...kopie, mime: 'video/mp4' })).statusCode).toBe(400);
+    expect((await name(kopie)).statusCode).toBe(200);
+    expect((await name(kopie)).statusCode).toBe(400);
+    // Named: no take-back.
+    const del = (id: string) =>
+      h.app.inject({ method: 'DELETE', url: `/api/board/${T1}/kopie/${id}`, headers: asAgent });
+    expect((await del(kopie.id)).statusCode).toBe(404);
+    // Not named: the uploader takes it back, the file is gone, a browser cannot.
+    const loose = (await upload(PNG)).json().data.kopie;
+    expect(
+      (await h.app.inject({ method: 'DELETE', url: `/api/board/${T1}/kopie/${loose.id}`, headers: asUi })).statusCode
+    ).toBe(404);
+    expect((await del(loose.id)).statusCode).toBe(200);
+    expect(readdirSync(join(h.dir, 'files', T1))).toEqual([kopie.id]);
+  });
+
   it('a card over 50 MB takes no more copies (409)', async () => {
     mkdirSync(join(h.dir, 'files', T1), { recursive: true });
     const fd = openSync(join(h.dir, 'files', T1, 'c0c0c0c0-1111-4222-8333-444455556666'), 'w');

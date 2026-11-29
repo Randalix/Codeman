@@ -125,6 +125,14 @@ export function clickOrigin(req: FastifyRequest): 'browser-ui' | 'api' {
 
 export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & EventPort, deps: BoardRouteDeps): void {
   const limiter = deps.limiter ?? new BoardRateLimiter();
+  /**
+   * Copies uploaded but not yet named by an entry (id → who, which card, type, size). The CLI
+   * names them right after the upload, or deletes them when its entry fails; the map only bounds
+   * its own size (an hour), it never deletes a file.
+   */
+  const pendingKopien = new Map<string, { task: string; from: string; mime: string; size: number; at: number }>();
+  /** Bytes a card holds: its own files and its accepted draft's (plan attachments included). */
+  const cardBytes = (task: string) => deps.service.fileTasks(task).reduce((n, t) => n + deps.store.filesBytes(t), 0);
   // The calling session: resolved like a spawn's parent, with the session's own owner so an
   // owned session (multi-user) resolves too; canAccessOwned still guards foreign ones.
   const caller = (req: FastifyRequest): string | undefined => {
@@ -180,24 +188,32 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(e.code);
       return e.body;
     }
+    // A copy must be one this session uploaded for this card (POST /kopie), named once, with the
+    // type and size the upload stored: no plan attachment and no other file passes as a copy.
+    const named: string[] = [];
+    for (const ref of body.refs ?? []) {
+      const k = (ref as { kopie?: { id?: unknown; mime?: unknown; size?: unknown } } | null)?.kopie;
+      if (k === undefined) continue;
+      const p = typeof k?.id === 'string' ? pendingKopien.get(k.id) : undefined;
+      if (
+        !p ||
+        p.task !== r.task ||
+        p.from !== from ||
+        p.mime !== k.mime ||
+        p.size !== k.size ||
+        named.includes(k.id as string)
+      ) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          'ref kopie is not a copy this session uploaded for this card'
+        );
+      }
+      named.push(k.id as string);
+    }
     if (!limiter.take(from)) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
-    }
-    // A copy must be one this card's store holds (uploaded before through /kopie).
-    for (const ref of body.refs ?? []) {
-      const k = (ref as { kopie?: { id?: unknown } } | null)?.kopie;
-      if (k === undefined) continue;
-      let ok = false;
-      try {
-        ok = typeof k?.id === 'string' && existsSync(deps.store.anhangPath(r.task, k.id));
-      } catch {
-        ok = false;
-      }
-      if (!ok) {
-        reply.code(400);
-        return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'ref kopie is not stored for this card');
-      }
     }
     const session = ctx.sessions.get(from);
     const remote = session?.remote;
@@ -214,6 +230,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           ...(remote?.hostId ? { host: remote.hostId } : {}),
         },
       });
+      for (const id of named) pendingKopien.delete(id);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
       return { success: true, data: { id: entry.id, nr, task: r.task, station: entry.station } };
     } catch (err) {
@@ -289,7 +306,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return e.body;
     }
     const declared = Number(req.headers['content-length'] ?? 0);
-    const used = deps.store.filesBytes(r.task);
+    const used = cardBytes(r.task);
     if (used + Math.min(Number.isFinite(declared) ? declared : 0, MAX_ANHANG_BYTES) > MAX_KARTE_BYTES) {
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'card limit 50 MB reached');
@@ -351,12 +368,35 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       );
     }
     // Concurrent uploads may have filled the card meanwhile: the stored total decides.
-    if (deps.store.filesBytes(r.task) > MAX_KARTE_BYTES) {
+    if (cardBytes(r.task) > MAX_KARTE_BYTES) {
       rmSync(path, { force: true });
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'card limit 50 MB reached');
     }
+    const now = Date.now();
+    for (const [k, v] of pendingKopien) if (now - v.at > 3_600_000) pendingKopien.delete(k);
+    pendingKopien.set(id, { task: r.task, from, mime, size, at: now });
     return { success: true, data: { task: r.task, kopie: { id, mime, size } } };
+  });
+
+  // The CLI takes back a copy whose entry failed (text refused, rate limit, …): only its own,
+  // only one no entry names yet, so a later `--datei` does not hit a card limit of dead files.
+  app.delete('/api/board/:task/kopie/:id', async (req, reply) => {
+    const { task: typed, id } = req.params as { task: string; id: string };
+    const from = caller(req);
+    const p = pendingKopien.get(id);
+    const r = deps.service.resolve(typed, await deps.service.snapshot());
+    if (!from || !p || p.from !== from || !('task' in r) || p.task !== r.task) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such pending copy of this session');
+    }
+    pendingKopien.delete(id);
+    try {
+      rmSync(deps.store.anhangPath(p.task, id), { force: true });
+    } catch {
+      /* the id passed the upload's own check; nothing else to remove */
+    }
+    return { success: true, data: { task: p.task, id } };
   });
 
   // A copy's bytes: only one an entry of this card refers to, with that entry's type.
@@ -369,14 +409,15 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(e.code);
       return e.body;
     }
-    const kopie = deps.store
-      .read(r.task)
-      .flatMap((e) => e.refs ?? [])
-      .map((x) => (x.art === 'datei' ? x.kopie : undefined))
-      .find((k) => k?.id === id);
+    // The card's entries with an accepted draft's merged in: a copy made on the draft still shows.
+    const own = deps.service
+      .entriesFor(r.task)
+      .find((e) => (e.refs ?? []).some((x) => x.art === 'datei' && x.kopie?.id === id));
+    const ref = own?.refs.find((x) => x.art === 'datei' && x.kopie?.id === id);
+    const kopie = ref?.art === 'datei' ? ref.kopie : undefined;
     let path = '';
     try {
-      path = kopie ? deps.store.anhangPath(r.task, kopie.id) : '';
+      path = own && kopie ? deps.store.anhangPath(own.task, kopie.id) : '';
     } catch {
       path = '';
     }

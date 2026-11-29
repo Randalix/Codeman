@@ -77,8 +77,8 @@ Object.assign(CodemanApp.prototype, {
   _boardOpenKopie(n, ref) {
     const d = this._boardCurrent?.();
     if (!d) return;
-    const nodes = this._boardTimelineNodes ? this._boardTimelineNodes(d) : d.flow.nodes;
-    const all = this._boardCardMedia(nodes, d.card.task);
+    // The detail pane shows the whole flow (not the timeline's cut): search all its pictures.
+    const all = this._boardCardMedia(d.flow.nodes, d.card.task);
     const at = all.findIndex((m) => m.nid === n.id && m.src.endsWith(`/kopie/${encodeURIComponent(ref.kopie.id)}`));
     this._boardOpenLightbox(all, Math.max(0, at));
   },
