@@ -76,6 +76,7 @@ import { sessionWaits } from '../session-wait-registry.js';
 import type { InboxNudger } from '../inbox-nudger.js';
 import { registerBoardPlanRoutes } from './board-plan-routes.js';
 import { registerBoardCommentRoutes } from './board-comment-routes.js';
+import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
 import type { MsInfoStore } from '../../board/board-ms-info.js';
 
@@ -1116,6 +1117,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   registerBoardPlanRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
   registerBoardCommentRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
+  registerBoardKarteRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
   if (deps.msInfo)
     registerBoardMsRoutes(app, ctx, { ...deps, msInfo: deps.msInfo, take: (key) => limiter.take(key), caller });
 }

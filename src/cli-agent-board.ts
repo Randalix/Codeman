@@ -29,7 +29,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
-import { describeFailure, type AgentDeps } from './cli-agent.js';
+import { describeFailure, type AgentDeps, type RequestOptions } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
 import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS, MAX_JOE_SATZ_CHARS } from './board/joe-text.js';
 
@@ -691,6 +691,178 @@ export async function agentBoardTitel(deps: AgentDeps, task: string, text: strin
   return BOARD_EXIT.ok;
 }
 
+/** ntask's error kinds (board-exit-codes.md): the shim maps them to its exit codes. */
+export type BoardFehlerArt = 'eingabe' | 'verweigert' | 'unbekannt' | 'rate' | 'intern';
+
+export function artFor(status: number): BoardFehlerArt {
+  if (status === 400) return 'eingabe';
+  if (status === 403 || status === 409) return 'verweigert';
+  if (status === 404) return 'unbekannt';
+  if (status === 429) return 'rate';
+  return 'intern';
+}
+
+const ART_CODE: Record<BoardFehlerArt, number> = {
+  eingabe: BOARD_EXIT.refused,
+  verweigert: BOARD_EXIT.refused,
+  unbekannt: BOARD_EXIT.unknown,
+  rate: BOARD_EXIT.rateLimited,
+  intern: BOARD_EXIT.error,
+};
+
+/** A failure in ntask's envelope ({fehler, art}) with --json, else one red line; returns the exit code. */
+function ntaskFail(deps: AgentDeps, message: string, art: BoardFehlerArt): number {
+  if (deps.json) deps.io.out(JSON.stringify({ fehler: message, art }));
+  else deps.io.err(palette.err(`${GLYPH.fail} ${message}`));
+  return ART_CODE[art];
+}
+
+/** One request whose failure goes out in ntask's envelope; the data, or the exit code. */
+async function ntaskCall<T>(deps: AgentDeps, opts: RequestOptions): Promise<{ data: T } | { code: number }> {
+  let res: Awaited<ReturnType<AgentDeps['request']>>;
+  try {
+    res = await deps.request(deps.ctx, opts);
+  } catch (err) {
+    return { code: ntaskFail(deps, `Codeman nicht erreichbar: ${String((err as Error)?.message ?? err)}`, 'intern') };
+  }
+  if (!res.json?.success) return { code: ntaskFail(deps, describeFailure(res), artFor(res.status)) };
+  return { data: res.json.data as T };
+}
+
+interface NtaskView {
+  uuid: string;
+  description: string;
+  project: string;
+  status: string;
+  board_status: string;
+  board_grund?: string;
+  zustaendig?: string;
+  tags?: string[];
+  depends: string[];
+}
+
+function ntaskLine(t: NtaskView): string {
+  return `${t.uuid.slice(0, 8)}  ${t.board_status.padEnd(7)} ${t.project.padEnd(16)} ${(t.zustaendig ?? '-').padEnd(14)} ${t.description}${t.board_grund ? ` (${t.board_grund})` : ''}`;
+}
+
+/** The card again after a write, as ntask's `show` answers. */
+async function ntaskShow(deps: AgentDeps, task: string, said: string): Promise<number> {
+  const r = await ntaskCall<NtaskView>(deps, {
+    method: 'GET',
+    path: `/api/board/aufgaben/${encodeURIComponent(task)}`,
+  });
+  if ('code' in r) return r.code;
+  if (deps.json) deps.io.out(JSON.stringify({ ok: true, ergebnis: r.data }));
+  else out(deps, `ok ${said}: ${ntaskLine(r.data)}`);
+  return BOARD_EXIT.ok;
+}
+
+const KEY_LIKE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/** `board neu`: a new card in the caller's department; the same title there again returns that card. */
+export async function agentBoardNeu(
+  deps: AgentDeps,
+  o: { titel: string; abt: string; projekt?: string; meilenstein?: string; tags?: string[]; braucht?: string[] }
+): Promise<number> {
+  const titel = o.titel.replace(/\s+/g, ' ').trim();
+  if (!titel || titel.length > 200) return ntaskFail(deps, 'titel: 1-200 Zeichen', 'eingabe');
+  if (!KEY_LIKE.test(o.abt)) return ntaskFail(deps, `--abt ${o.abt}: eine Abteilung, z.B. welt`, 'eingabe');
+  if (o.projekt !== undefined && !KEY_LIKE.test(o.projekt)) return ntaskFail(deps, `--projekt ${o.projekt}`, 'eingabe');
+  const body: Record<string, unknown> = { titel, abt: o.abt, art: 'task' };
+  if (o.projekt) body.projekt = o.projekt;
+  if (o.meilenstein) body.meilenstein = o.meilenstein;
+  if (o.tags?.length) body.tags = o.tags;
+  if (o.braucht?.length) body.braucht = o.braucht;
+  const r = await ntaskCall<{ task: string; neu: boolean }>(deps, { method: 'POST', path: '/api/board/karte', body });
+  if ('code' in r) return r.code;
+  return ntaskShow(deps, r.data.task, r.data.neu ? 'neue Karte' : 'gibt es schon');
+}
+
+/** `board start|warten|fertig|parken`: a status line (start also makes the caller the owner). */
+export async function agentBoardStatus(
+  deps: AgentDeps,
+  task: string,
+  wert: 'aktiv' | 'wartet' | 'fertig' | 'geparkt',
+  o: { grund?: string; ohneChips?: string } = {}
+): Promise<number> {
+  const body: Record<string, unknown> = { wert };
+  if (o.grund !== undefined) body.grund = o.grund.trim();
+  if (o.ohneChips !== undefined) body.ohneChips = o.ohneChips.trim();
+  if ((wert === 'wartet' || wert === 'geparkt') && !o.grund?.trim())
+    return ntaskFail(deps, `${wert === 'wartet' ? 'warten' : 'parken'} braucht einen Grund`, 'eingabe');
+  const r = await ntaskCall<{ task: string }>(deps, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(task)}/status`,
+    body,
+  });
+  if ('code' in r) return r.code;
+  return ntaskShow(deps, r.data.task, wert);
+}
+
+/** `board braucht <task> <andere>… [--weg <andere>…]` */
+export async function agentBoardBraucht(deps: AgentDeps, task: string, add: string[], del: string[]): Promise<number> {
+  if (!add.length && !del.length) return ntaskFail(deps, 'braucht: mindestens eine Karte', 'eingabe');
+  const r = await ntaskCall<{ task: string }>(deps, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(task)}/braucht`,
+    body: { ...(add.length ? { add } : {}), ...(del.length ? { del } : {}) },
+  });
+  if ('code' in r) return r.code;
+  return ntaskShow(deps, r.data.task, 'braucht');
+}
+
+/** `board liste`: cards in ntask's shape, filtered like the wrapper's `list`. */
+export async function agentBoardListe(
+  deps: AgentDeps,
+  o: {
+    abt?: string;
+    status?: string;
+    tag?: string;
+    projekt?: string;
+    limit?: string;
+    offset?: string;
+    seitTage?: string;
+  }
+): Promise<number> {
+  const q = new URLSearchParams();
+  for (const [k, v] of [
+    ['abt', o.abt],
+    ['status', o.status],
+    ['tag', o.tag],
+    ['projekt', o.projekt],
+    ['limit', o.limit],
+    ['offset', o.offset],
+    ['seit_tage', o.seitTage],
+  ] as const) {
+    if (v !== undefined) q.set(k, v);
+  }
+  const lim = o.limit === undefined ? 50 : Number(o.limit);
+  if (!Number.isInteger(lim) || lim < 1 || lim > 200) return ntaskFail(deps, '--limit: 1-200', 'eingabe');
+  const r = await ntaskCall<NtaskView[]>(deps, { method: 'GET', path: `/api/board/aufgaben${q.size ? `?${q}` : ''}` });
+  if ('code' in r) return r.code;
+  if (deps.json) deps.io.out(JSON.stringify({ ok: true, ergebnis: r.data }));
+  else if (!r.data.length) out(deps, 'keine Karten');
+  else for (const t of r.data) deps.io.out(ntaskLine(t));
+  return BOARD_EXIT.ok;
+}
+
+/** `board zeige <task>`: one card in ntask's shape. */
+export async function agentBoardZeige(deps: AgentDeps, task: string): Promise<number> {
+  const r = await ntaskCall<NtaskView & { annotations: { description: string }[] }>(deps, {
+    method: 'GET',
+    path: `/api/board/aufgaben/${encodeURIComponent(task)}`,
+  });
+  if ('code' in r) return r.code;
+  if (deps.json) deps.io.out(JSON.stringify({ ok: true, ergebnis: r.data }));
+  else {
+    deps.io.out(ntaskLine(r.data));
+    if (r.data.tags?.length) deps.io.out(`  tags: ${r.data.tags.join(' ')}`);
+    if (r.data.depends.length) deps.io.out(`  braucht: ${r.data.depends.map((d) => d.slice(0, 8)).join(' ')}`);
+    for (const a of r.data.annotations) deps.io.out(`  · ${a.description}`);
+  }
+  return BOARD_EXIT.ok;
+}
+
 /** Move a card to another project folder (coordinator of the target, or Joe in the board). */
 export async function agentBoardProjekt(deps: AgentDeps, task: string, nach: string): Promise<number> {
   const n = nach.trim();
@@ -1174,7 +1346,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), meilenstein (card → project milestone), projekt (move a card to another project), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), meilenstein (card → project milestone), projekt (move a card to another project), neu/start/warten/fertig/parken/braucht/liste/zeige (board cards, ntask JSON), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -1193,7 +1365,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, projekt, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, neu, start, warten, fertig, parken, braucht, liste, zeige, projekt, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -1417,6 +1589,111 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .action((task: string, words: string[], opts: { json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardTitel(deps, task, words.join(' ')))
     );
+
+  board
+    .command('neu <titel...>')
+    .description(
+      'A new card in your department (Stufe 1, instead of ntask add). The same title in the same project and department again returns that card (ntask ns)'
+    )
+    .requiredOption('--abt <abt>', 'Department, e.g. welt')
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--meilenstein <key>', 'Open milestone of the project, e.g. lv-06')
+    .option('--tag <tag>', 'Tag (repeatable)', (v: string, p: string[] = []) => [...p, v])
+    .option('--braucht <task>', 'Card this one waits for, full uuid (repeatable)', (v: string, p: string[] = []) => [
+      ...p,
+      v,
+    ])
+    .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
+    .action(
+      (
+        words: string[],
+        opts: {
+          abt: string;
+          projekt?: string;
+          meilenstein?: string;
+          tag?: string[];
+          braucht?: string[];
+          json?: boolean;
+        }
+      ) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardNeu(deps, {
+            titel: words.join(' '),
+            abt: opts.abt,
+            projekt: opts.projekt,
+            meilenstein: opts.meilenstein,
+            tags: opts.tag,
+            braucht: opts.braucht,
+          })
+        )
+    );
+
+  for (const [verb, wert, needsGrund, desc] of [
+    ['start', 'aktiv', false, 'Start the card: status aktiv, you become its owner'],
+    ['warten', 'wartet', true, 'The card waits: status wartet with a reason'],
+    [
+      'fertig',
+      'fertig',
+      false,
+      'Done: status fertig; needs the chips plan impl tests commit review wiki, or --ohne-chips <grund>',
+    ],
+    ['parken', 'geparkt', true, 'Park the card: status geparkt with a reason'],
+  ] as const) {
+    const c = board
+      .command(needsGrund ? `${verb} <task> <grund...>` : `${verb} <task>`)
+      .description(desc)
+      .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}');
+    if (verb === 'fertig') c.option('--ohne-chips <grund>', 'Done without all chips, with the reason');
+    c.action((task: string, a2: unknown, a3: unknown) => {
+      const opts = (needsGrund ? a3 : a2) as { json?: boolean; ohneChips?: string };
+      const grund = needsGrund ? (a2 as string[]).join(' ') : undefined;
+      return run(Boolean(opts.json), (deps) =>
+        agentBoardStatus(deps, task, wert, {
+          ...(grund ? { grund } : {}),
+          ...(opts.ohneChips ? { ohneChips: opts.ohneChips } : {}),
+        })
+      );
+    });
+  }
+
+  board
+    .command('braucht <task> [andere...]')
+    .description('Cards this one waits for (full uuids); --weg removes one')
+    .option('--weg <task>', 'No longer needed (repeatable)', (v: string, p: string[] = []) => [...p, v])
+    .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
+    .action((task: string, andere: string[], opts: { weg?: string[]; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardBraucht(deps, task, andere ?? [], opts.weg ?? []))
+    );
+
+  board
+    .command('liste')
+    .description("Board cards in ntask's task shape, filtered like ntask list")
+    .option('--abt <abt>', 'Department')
+    .option('--status <status>', 'pending, completed, neu, aktiv, wartet, fertig, geparkt')
+    .option('--tag <tag>', 'Tag')
+    .option('--projekt <projekt>', 'Project')
+    .option('--limit <n>', '1-200 (default 50)')
+    .option('--offset <n>', 'Skip n')
+    .option('--seit-tage <n>', 'Finished within n days (1-30)')
+    .option('--json', 'ntask envelope: {ok, ergebnis: [...]} or {fehler, art}')
+    .action(
+      (opts: {
+        abt?: string;
+        status?: string;
+        tag?: string;
+        projekt?: string;
+        limit?: string;
+        offset?: string;
+        seitTage?: string;
+        json?: boolean;
+      }) => run(Boolean(opts.json), (deps) => agentBoardListe(deps, opts))
+    );
+
+  board
+    .command('zeige <task>')
+    .description("One board card in ntask's task shape (annotations, tags, braucht)")
+    .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
+    .action((task: string, opts: { json?: boolean }) => run(Boolean(opts.json), (deps) => agentBoardZeige(deps, task)));
 
   board
     .command('projekt <task> <projekt>')

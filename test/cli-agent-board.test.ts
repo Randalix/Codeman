@@ -16,6 +16,12 @@ import {
   multipartFile,
   agentBoardTitel,
   agentBoardProjekt,
+  agentBoardNeu,
+  agentBoardStatus,
+  agentBoardBraucht,
+  agentBoardListe,
+  agentBoardZeige,
+  artFor,
   agentBoardAbnahme,
   agentBoardEntscheidung,
   agentBoardMeilenstein,
@@ -339,6 +345,14 @@ describe('agent board commands', () => {
       'entscheidung',
       'meilenstein',
       'titel',
+      'neu',
+      'start',
+      'warten',
+      'fertig',
+      'parken',
+      'braucht',
+      'liste',
+      'zeige',
       'projekt',
       'annehmen',
       'ursache',
@@ -1013,5 +1027,135 @@ describe('agent board meilenstein-info', () => {
       '--trotzdem',
       '--json',
     ]);
+  });
+});
+
+/** Replies in order (a write then its show). */
+function seq(...replies: { status?: number; json: unknown }[]) {
+  const x = deps(replies[0]);
+  let i = 0;
+  x.d.request = async (_ctx, o) => {
+    x.calls.push(o);
+    const r = replies[Math.min(i++, replies.length - 1)];
+    return { status: r.status ?? 200, text: '', json: r.json as never };
+  };
+  return x;
+}
+
+const SHOWN = {
+  uuid: T1,
+  description: 'Neue Strecke L6',
+  project: 'neon.welt',
+  status: 'pending',
+  board_status: 'aktiv',
+  zustaendig: 'welt-w2',
+  depends: [],
+  annotations: [{ entry: '20261129T100000Z', description: 'ns: 1a2b3c4d' }],
+};
+
+describe('agent board cards (Stufe 1, ntask shape)', () => {
+  it('neu: POST karte then GET the card; --json answers {ok, ergebnis}', async () => {
+    const x = seq(
+      { json: { success: true, data: { task: T1, neu: true, ns: '1a2b3c4d' } } },
+      { json: { success: true, data: SHOWN } }
+    );
+    x.d.json = true;
+    expect(
+      await agentBoardNeu(x.d, { titel: ' Neue  Strecke L6 ', abt: 'welt', tags: ['agent'], meilenstein: 'lv-06' })
+    ).toBe(0);
+    expect(x.calls[0]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/karte',
+      body: { titel: 'Neue Strecke L6', abt: 'welt', art: 'task', tags: ['agent'], meilenstein: 'lv-06' },
+    });
+    expect(x.calls[1]).toMatchObject({ method: 'GET', path: `/api/board/aufgaben/${T1}` });
+    expect(JSON.parse(x.out[0])).toEqual({ ok: true, ergebnis: SHOWN });
+  });
+
+  it('neu: local refusals go out as {fehler, art: eingabe} before any request', async () => {
+    const x = seq({ json: {} });
+    x.d.json = true;
+    expect(await agentBoardNeu(x.d, { titel: '', abt: 'welt' })).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardNeu(x.d, { titel: 'x', abt: 'Welt!' })).toBe(BOARD_EXIT.refused);
+    expect(x.calls).toHaveLength(0);
+    expect(JSON.parse(x.out[0])).toMatchObject({ art: 'eingabe' });
+  });
+
+  it('server errors map to art and exit code: 400 eingabe, 403/409 verweigert, 404 unbekannt, 429 rate, 500 intern', async () => {
+    expect([400, 403, 409, 404, 429, 500].map(artFor)).toEqual([
+      'eingabe',
+      'verweigert',
+      'verweigert',
+      'unbekannt',
+      'rate',
+      'intern',
+    ]);
+    for (const [status, art, code] of [
+      [404, 'unbekannt', BOARD_EXIT.unknown],
+      [409, 'verweigert', BOARD_EXIT.refused],
+      [429, 'rate', BOARD_EXIT.rateLimited],
+      [500, 'intern', BOARD_EXIT.error],
+    ] as const) {
+      const x = seq({ status, json: { success: false, error: 'nein' } });
+      x.d.json = true;
+      expect(await agentBoardStatus(x.d, '3f2a', 'aktiv')).toBe(code);
+      expect(JSON.parse(x.out[0])).toMatchObject({ art });
+    }
+    const down = seq({ json: {} });
+    down.d.json = true;
+    down.d.request = async () => {
+      throw new Error('ECONNREFUSED');
+    };
+    expect(await agentBoardZeige(down.d, '3f2a')).toBe(BOARD_EXIT.error);
+    expect(JSON.parse(down.out[0])).toMatchObject({ art: 'intern' });
+  });
+
+  it('status: warten/parken need a reason locally; fertig passes --ohne-chips; text answers one line', async () => {
+    const x = seq({ json: { success: true, data: { task: T1 } } }, { json: { success: true, data: SHOWN } });
+    expect(await agentBoardStatus(x.d, '3f2a', 'wartet')).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardStatus(x.d, '3f2a', 'geparkt', { grund: '  ' })).toBe(BOARD_EXIT.refused);
+    expect(x.calls).toHaveLength(0);
+    expect(await agentBoardStatus(x.d, '3f2a', 'fertig', { ohneChips: 'nur Doku' })).toBe(0);
+    expect(x.calls[0]).toMatchObject({
+      path: '/api/board/3f2a/status',
+      body: { wert: 'fertig', ohneChips: 'nur Doku' },
+    });
+    expect(x.out[0]).toContain('ok fertig: 3f2a91c0  aktiv');
+  });
+
+  it('braucht: add and --weg in one POST; nothing given is refused', async () => {
+    const x = seq({ json: { success: true, data: { task: T1 } } }, { json: { success: true, data: SHOWN } });
+    expect(await agentBoardBraucht(x.d, '3f2a', [], [])).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardBraucht(x.d, '3f2a', [T1], ['8c41d2e7-2222-4222-8222-000000000002'])).toBe(0);
+    expect(x.calls[0].body).toEqual({ add: [T1], del: ['8c41d2e7-2222-4222-8222-000000000002'] });
+  });
+
+  it('liste: filters become the query; --limit over 200 refused locally; empty list says so', async () => {
+    const x = seq({ json: { success: true, data: [SHOWN] } });
+    x.d.json = true;
+    expect(await agentBoardListe(x.d, { abt: 'welt', status: 'pending', seitTage: '7', limit: '10' })).toBe(0);
+    expect(x.calls[0].path).toBe('/api/board/aufgaben?abt=welt&status=pending&limit=10&seit_tage=7');
+    expect(JSON.parse(x.out[0]).ergebnis).toHaveLength(1);
+    expect(await agentBoardListe(x.d, { limit: '201' })).toBe(BOARD_EXIT.refused);
+    const e = seq({ json: { success: true, data: [] } });
+    expect(await agentBoardListe(e.d, {})).toBe(0);
+    expect(e.out).toEqual(['keine Karten']);
+  });
+
+  it('the verbs are registered with --json', () => {
+    const program = new Command();
+    registerBoardCommands(program.command('agent'));
+    const board = program.commands[0].commands.find((c) => c.name() === 'board')!;
+    for (const v of ['neu', 'start', 'warten', 'fertig', 'parken', 'braucht', 'liste', 'zeige']) {
+      const c = board.commands.find((x) => x.name() === v);
+      expect(c, v).toBeDefined();
+      expect(
+        c!.options.some((o) => o.long === '--json'),
+        v
+      ).toBe(true);
+    }
+    expect(board.commands.find((x) => x.name() === 'fertig')!.options.some((o) => o.long === '--ohne-chips')).toBe(
+      true
+    );
   });
 });

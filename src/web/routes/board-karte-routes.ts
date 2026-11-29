@@ -1,0 +1,297 @@
+/**
+ * @fileoverview Cards the board owns (Stufe 1, "Board = Wahrheit"; downstream, Randalix fork):
+ *
+ *   POST /api/board/karte                 a new card {titel, abt, projekt?, art?, meilenstein?, tags?, braucht?}
+ *   POST /api/board/:task/status          {wert, grund?, ohneChips?}   (aktiv also makes the caller the owner)
+ *   POST /api/board/:task/braucht         {add?, del?}
+ *   POST /api/board/:task/tags            {add?, del?}
+ *   POST /api/board/:task/zustaendig      {session}
+ *   GET  /api/board/aufgaben              cards in ntask's task shape (board-ntask.ts), filtered
+ *   GET  /api/board/aufgaben/:task        one card in that shape
+ *
+ * Writers: a Codeman session (the CLI) or the board UI. Who may write which card is checked in
+ * board-rechte.ts (department rules). A new card with the same ns (ntask's idempotency key) in the
+ * same project is not created twice: the existing one comes back with `neu: false`.
+ */
+
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { ApiErrorCode, createErrorResponse } from '../../types.js';
+import type { EventPort, SessionPort } from '../ports/index.js';
+import { UUID_RE, type BoardAuthor, type BoardEntry } from '../../board/board-store.js';
+import { deriveKarte, normalizeKopf, STATUS_WERTE, TAG_RE, type StatusWert } from '../../board/board-karte.js';
+import { NTASK_MAX_LIMIT, nsHash, ntaskProjekt, toNtask, type NtaskTask } from '../../board/board-ntask.js';
+import { OHNE } from '../../board/board-paths.js';
+import { BOARD_UPDATED_EVENT, clickOrigin, resolveError, storeError, type BoardRouteDeps } from './board-routes.js';
+
+type Deps = BoardRouteDeps & {
+  take: (key: string) => boolean;
+  caller: (req: FastifyRequest) => string | undefined;
+};
+
+export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort & EventPort, deps: Deps): void {
+  /** The writer: a resolved session (its author) or the board UI (null); else the refusal sent. */
+  const writer = (
+    req: FastifyRequest,
+    reply: FastifyReply
+  ): { from: string | null; autor: BoardAuthor | null } | null => {
+    const from = deps.caller(req);
+    if (from) {
+      const s = ctx.sessions.get(from);
+      return {
+        from,
+        autor: {
+          session: from,
+          name: s?.name ?? from.slice(0, 8),
+          ...(s?.remote?.hostId ? { host: s.remote.hostId } : {}),
+        },
+      };
+    }
+    if (clickOrigin(req) === 'browser-ui') return { from: null, autor: null };
+    reply.code(403);
+    return null;
+  };
+  const forbidden = () =>
+    createErrorResponse(
+      ApiErrorCode.FORBIDDEN,
+      'board cards are written by a Codeman session (codeman agent board) or the board'
+    );
+  const limited = (reply: FastifyReply) => {
+    reply.code(429);
+    return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+  };
+  const bad = (reply: FastifyReply, msg: string) => {
+    reply.code(400);
+    return createErrorResponse(ApiErrorCode.INVALID_INPUT, msg);
+  };
+
+  /** A card the board owns, by a typed id; else the reply. */
+  const ownCard = async (typed: string, reply: FastifyReply): Promise<{ task: string } | { error: unknown }> => {
+    const r = await deps.service.resolveForWrite(typed);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return { error: e.body };
+    }
+    return { task: r.task };
+  };
+
+  /** Cards with a board head in a project folder, with their entries. */
+  const ownCards = (projekt?: string): { task: string; projekt: string; entries: BoardEntry[] }[] =>
+    deps.store
+      .tasks()
+      .map((task) => ({ task, projekt: deps.store.projektOf(task) ?? OHNE, entries: deps.store.read(task) }))
+      .filter((c) => (!projekt || c.projekt === projekt) && c.entries.some((e) => e.station === 'karte'));
+
+  app.post('/api/board/karte', async (req, reply) => {
+    const w = writer(req, reply);
+    if (!w) return forbidden();
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const ps = deps.service.projects();
+    const projekt = b.projekt === undefined ? ps.standard : b.projekt;
+    const p = ps.list.find((x) => x.key === projekt);
+    if (typeof projekt !== 'string' || !p)
+      return bad(reply, `projekt must be a project of board.json (${ps.list.map((x) => x.key).join(', ')})`);
+    if (typeof b.abt !== 'string' || (p.abteilungen.length && !p.abteilungen.includes(b.abt)))
+      return bad(
+        reply,
+        `abt must be a department of ${projekt}${p.abteilungen.length ? ` (${p.abteilungen.join(', ')})` : ''}`
+      );
+    const art = b.art ?? (w.from ? 'task' : 'plan');
+    const titel = typeof b.titel === 'string' ? b.titel.trim() : b.titel;
+    const ns = typeof titel === 'string' ? nsHash(titel, ntaskProjekt(projekt, b.abt)) : undefined;
+    const kopf = normalizeKopf({ titel, abt: b.abt, art, ns, tags: b.tags });
+    if ('error' in kopf) return bad(reply, kopf.error);
+    if (kopf.nurLesen) return bad(reply, 'nurLesen comes only from the import');
+    let meilenstein: string | undefined;
+    if (b.meilenstein !== undefined) {
+      if (
+        typeof b.meilenstein !== 'string' ||
+        !p.meilensteine.some((m) => m.key === b.meilenstein && m.status === 'offen')
+      )
+        return bad(reply, `meilenstein must be an open milestone of ${projekt}`);
+      meilenstein = b.meilenstein;
+    }
+    const braucht = b.braucht === undefined ? [] : b.braucht;
+    if (!Array.isArray(braucht) || !braucht.every((t) => typeof t === 'string' && UUID_RE.test(t)))
+      return bad(reply, 'braucht: full card uuids');
+    const known = deps.service.knownIds();
+    const unknown = (braucht as string[]).filter((t) => !known.has(t));
+    if (unknown.length) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `braucht: unknown card ${unknown.join(', ')}`);
+    }
+    // Idempotent as `ntask add`: the same title in the same project and department → that card.
+    const same = ownCards(projekt).find((c) => deriveKarte(c.entries)?.kopf.ns === ns);
+    if (same) return { success: true, data: { task: same.task, neu: false, ns } };
+    if (!deps.take(w.from ?? 'browser')) return limited(reply);
+    const task = randomUUID();
+    try {
+      deps.store.append({ task, station: 'karte', text: kopf.titel, autor: w.autor, projekt, karte: kopf });
+      if (meilenstein)
+        deps.store.append({
+          task,
+          station: 'meilenstein',
+          text: meilenstein,
+          autor: w.autor,
+          meilenstein: { key: meilenstein },
+        });
+      if ((braucht as string[]).length)
+        deps.store.append({ task, station: 'braucht', text: 'braucht', autor: w.autor, braucht: { add: braucht } });
+    } catch (err) {
+      return storeError(err, reply);
+    }
+    ctx.broadcast(BOARD_UPDATED_EVENT, { task });
+    return { success: true, data: { task, neu: true, ns } };
+  });
+
+  app.post('/api/board/:task/status', async (req, reply) => {
+    const w = writer(req, reply);
+    if (!w) return forbidden();
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof b.wert !== 'string' || !(STATUS_WERTE as readonly string[]).includes(b.wert))
+      return bad(reply, `wert: ${STATUS_WERTE.join(', ')}`);
+    const c = await ownCard((req.params as { task: string }).task, reply);
+    if ('error' in c) return c.error;
+    if (!deps.take(w.from ?? 'browser')) return limited(reply);
+    const status: { wert: StatusWert; grund?: unknown; ohneChips?: unknown } = { wert: b.wert as StatusWert };
+    if (b.grund !== undefined) status.grund = b.grund;
+    if (b.ohneChips !== undefined) status.ohneChips = b.ohneChips;
+    try {
+      const z = deriveKarte(deps.store.read(c.task));
+      // `start`: the caller takes the card.
+      if (status.wert === 'aktiv' && w.autor && z && z.zustaendig?.session !== w.autor.session) {
+        deps.store.append({
+          task: c.task,
+          station: 'zustaendig',
+          text: w.autor.name,
+          autor: w.autor,
+          zustaendig: { session: w.autor.session, name: w.autor.name },
+        });
+      }
+      const { entry } = deps.store.append({
+        task: c.task,
+        station: 'status',
+        text: status.wert,
+        autor: w.autor,
+        status,
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: c.task });
+      return { success: true, data: { task: c.task, status: entry.status } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  for (const what of ['braucht', 'tags'] as const) {
+    app.post(`/api/board/:task/${what}`, async (req, reply) => {
+      const w = writer(req, reply);
+      if (!w) return forbidden();
+      const b = (req.body ?? {}) as { add?: unknown; del?: unknown };
+      const c = await ownCard((req.params as { task: string }).task, reply);
+      if ('error' in c) return c.error;
+      if (what === 'braucht' && Array.isArray(b.add)) {
+        const known = deps.service.knownIds();
+        const unknown = b.add.filter((t) => typeof t === 'string' && UUID_RE.test(t) && !known.has(t));
+        if (unknown.length) {
+          reply.code(404);
+          return createErrorResponse(ApiErrorCode.NOT_FOUND, `braucht: unknown card ${unknown.join(', ')}`);
+        }
+      }
+      if (!deps.take(w.from ?? 'browser')) return limited(reply);
+      try {
+        deps.store.append({
+          task: c.task,
+          station: what,
+          text: what,
+          autor: w.autor,
+          [what]: { add: b.add, del: b.del },
+        });
+        const z = deriveKarte(deps.store.read(c.task));
+        ctx.broadcast(BOARD_UPDATED_EVENT, { task: c.task });
+        return { success: true, data: { task: c.task, [what]: what === 'braucht' ? z?.braucht : z?.tags } };
+      } catch (err) {
+        return storeError(err, reply);
+      }
+    });
+  }
+
+  app.post('/api/board/:task/zustaendig', async (req, reply) => {
+    const w = writer(req, reply);
+    if (!w) return forbidden();
+    const raw = (req.body as { session?: unknown } | null)?.session;
+    const hits =
+      typeof raw === 'string' && raw.length >= 8
+        ? [...ctx.sessions.values()].filter((s) => s.id === raw || s.id.startsWith(raw))
+        : [];
+    if (hits.length !== 1) return bad(reply, 'session: an 8-character session id of exactly one live session');
+    const c = await ownCard((req.params as { task: string }).task, reply);
+    if ('error' in c) return c.error;
+    if (!deps.take(w.from ?? 'browser')) return limited(reply);
+    try {
+      const s = hits[0];
+      deps.store.append({
+        task: c.task,
+        station: 'zustaendig',
+        text: s.name,
+        autor: w.autor,
+        zustaendig: { session: s.id, name: s.name },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: c.task });
+      return { success: true, data: { task: c.task, zustaendig: { session: s.id, name: s.name } } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  app.get('/api/board/aufgaben', async (req, reply) => {
+    const q = req.query as Record<string, string | undefined>;
+    const limit = q.limit === undefined ? 50 : Number(q.limit);
+    const offset = q.offset === undefined ? 0 : Number(q.offset);
+    const seit = q.seit_tage === undefined ? null : Number(q.seit_tage);
+    if (!Number.isInteger(limit) || limit < 1 || limit > NTASK_MAX_LIMIT)
+      return bad(reply, `limit: 1-${NTASK_MAX_LIMIT}`);
+    if (!Number.isInteger(offset) || offset < 0) return bad(reply, 'offset: 0 or more');
+    if (seit !== null && (!Number.isInteger(seit) || seit < 1 || seit > 30)) return bad(reply, 'seit_tage: 1-30');
+    if (q.tag !== undefined && !TAG_RE.test(q.tag)) return bad(reply, 'tag: a-z, 0-9, _ -');
+    const ps = deps.service.projects();
+    if (q.projekt !== undefined && q.projekt !== OHNE && !ps.list.some((p) => p.key === q.projekt))
+      return bad(reply, 'projekt: a project of board.json');
+    const status = q.status;
+    if (status !== undefined && !['pending', 'completed', ...STATUS_WERTE].includes(status))
+      return bad(reply, `status: pending, completed, ${STATUS_WERTE.join(', ')}`);
+    const cutoff = seit === null ? null : Date.now() - seit * 86_400_000;
+    const list: (NtaskTask & { _k: string })[] = [];
+    for (const c of ownCards(q.projekt)) {
+      const t = toNtask(c.task, c.projekt, c.entries);
+      if (!t) continue;
+      if (q.abt !== undefined && t.project !== ntaskProjekt(c.projekt, q.abt)) continue;
+      if (status === 'pending' || status === 'completed' ? t.status !== status : status && t.board_status !== status)
+        continue;
+      if (q.tag !== undefined && !t.tags?.includes(q.tag)) continue;
+      if (cutoff !== null) {
+        const end = deriveKarte(c.entries)?.fertigTs;
+        if (!end || Date.parse(end) < cutoff) continue;
+      }
+      list.push({ ...t, _k: c.entries.find((e) => e.station === 'karte')!.ts });
+    }
+    // Oldest head first (full ISO time, then uuid), as the wrapper lists by entry.
+    list.sort((a, b) => (a._k < b._k ? -1 : a._k > b._k ? 1 : a.uuid < b.uuid ? -1 : 1));
+    return { success: true, data: list.slice(offset, offset + limit).map(({ _k, ...t }): NtaskTask => t) };
+  });
+
+  app.get('/api/board/aufgaben/:task', async (req, reply) => {
+    const r = await deps.service.resolveForWrite((req.params as { task: string }).task);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    const t = toNtask(r.task, deps.store.projektOf(r.task) ?? OHNE, deps.store.read(r.task));
+    if (!t) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, 'card is still a Taskwarrior card (no board head yet)');
+    }
+    return { success: true, data: t };
+  });
+}
