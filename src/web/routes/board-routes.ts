@@ -95,6 +95,15 @@ export function resolveError(r: Exclude<ResolveResult, { task: string }>): { cod
       body: createErrorResponse(ApiErrorCode.CONFLICT, `ambiguous task prefix: ${(r.matches ?? []).join(', ')}`),
     };
   }
+  if (r.error === 'unavailable') {
+    return {
+      code: 503,
+      body: createErrorResponse(
+        ApiErrorCode.OPERATION_FAILED,
+        'Taskwarrior not reachable: an unknown task id cannot be checked now, try again shortly'
+      ),
+    };
+  }
   return { code: 404, body: createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such task or plan') };
 }
 
@@ -163,8 +172,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'titel must be a string');
     }
-    const snap = await deps.service.snapshot();
-    const r = deps.service.resolve(typed, snap, { allowNew: true });
+    const r = await deps.service.resolveForWrite(typed);
     if (!('task' in r)) {
       const e = resolveError(r);
       reply.code(e.code);
@@ -225,8 +233,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'expected multipart/form-data with field "datei"');
     }
-    const snap = await deps.service.snapshot();
-    const r = deps.service.resolve(typed, snap, { allowNew: true });
+    const r = await deps.service.resolveForWrite(typed);
     if (!('task' in r)) {
       const e = resolveError(r);
       reply.code(e.code);

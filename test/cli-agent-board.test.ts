@@ -137,6 +137,14 @@ describe('agent board write', () => {
     });
   });
 
+  it('an unknown task: exit 3 and a plain German line, no card', async () => {
+    const x = deps({ status: 404, json: { success: false, errorCode: 'NOT_FOUND', error: 'no such task or plan' } });
+    expect(await agentBoardWrite(x.d, { verb: 'notiz', task: '9777d3e4-ffff-0000-0000-000000000000', text: 'x' })).toBe(
+      BOARD_EXIT.unknown
+    );
+    expect(x.err[0]).toContain('Task nicht gefunden: 9777d3e4-ffff-0000-0000-000000000000');
+  });
+
   it('multipartFile keeps quotes and line breaks out of the header', () => {
     const m = multipartFile('a"b\r\nc.png', 'image/png', Buffer.from('x'));
     expect(m.body.toString('latin1')).toContain('filename="a_b__c.png"');

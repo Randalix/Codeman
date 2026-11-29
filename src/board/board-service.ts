@@ -92,7 +92,9 @@ export interface BoardDetail {
   kommentare: BoardKommentar[];
 }
 
-export type ResolveResult = { task: string } | { error: 'none' | 'ambiguous' | 'invalid'; matches?: string[] };
+export type ResolveResult =
+  | { task: string }
+  | { error: 'none' | 'ambiguous' | 'invalid' | 'unavailable'; matches?: string[] };
 
 const CATEGORY_ORDER: Record<Category, number> = { wait: 0, plan: 1, stuck: 2, run: 3, ok: 4 };
 
@@ -233,6 +235,24 @@ export class BoardService {
   }
 
   /** A typed task id (full uuid or a unique prefix of 4+ hex) against the known problems. */
+  /**
+   * The task an agent writes to. A full uuid neither the board nor the cached list knows gets
+   * one fresh Taskwarrior read; still unknown → 'none' (no card from a typo or a test id), an
+   * unreachable Taskwarrior → 'unavailable'. Only without a configured Taskwarrior does a new
+   * uuid open a protocol-only card (the board would be unusable there otherwise).
+   */
+  async resolveForWrite(typed: string): Promise<ResolveResult> {
+    const r = this.resolve(typed, await this.tw.get());
+    const key = typed.trim().toLowerCase();
+    if ('task' in r || r.error !== 'none' || !UUID_RE.test(key)) return r;
+    const fresh = await this.tw.refresh();
+    const again = this.resolve(typed, fresh);
+    if ('task' in again) return again;
+    if (fresh.state === 'unconfigured') return { task: key };
+    if (fresh.state !== 'ok') return { error: 'unavailable' };
+    return again;
+  }
+
   resolve(typed: string, snap: TwSnapshot, options: { allowNew?: boolean } = {}): ResolveResult {
     const key = typed.trim().toLowerCase();
     if (!/^[0-9a-f-]{4,36}$/.test(key)) return { error: 'invalid' };

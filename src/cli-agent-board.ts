@@ -373,6 +373,13 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
     path: `/api/board/${encodeURIComponent(o.task)}/eintrag`,
     body,
   });
+  if (res.status === 404 && res.json?.errorCode === 'NOT_FOUND') {
+    return failWith(
+      deps,
+      `Task nicht gefunden: ${o.task} – weder im Board noch in Taskwarrior (Tag problem). Erst über deinen Wrapper anlegen oder board annehmen.`,
+      BOARD_EXIT.unknown
+    );
+  }
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
   const d = res.json.data as { nr: number; task: string; station: string };
   const kopien = refs.filter((r) => r.kopie).length;

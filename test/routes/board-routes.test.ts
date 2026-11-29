@@ -33,6 +33,11 @@ interface Harness {
   store: BoardStore;
   dir: string;
   nudges: string[];
+  tw: TwSource;
+  service: BoardService;
+  twTasks: Record<string, unknown>[];
+  twFail: { on: boolean };
+  clock: { t: number };
 }
 
 async function createHarness(limiter?: BoardRateLimiter): Promise<Harness> {
@@ -43,16 +48,18 @@ async function createHarness(limiter?: BoardRateLimiter): Promise<Harness> {
   const s = ctx.sessions.get(AGENT) as unknown as { name: string };
   s.name = 'welt-w2';
   const store = new BoardStore(dir);
+  const twTasks: Record<string, unknown>[] = [
+    { uuid: T1, description: 'Kegel-Ringe', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' },
+  ];
+  const twFail = { on: false };
+  const clock = { t: Date.parse('2026-11-29T10:00:00Z') };
   const tw = new TwSource({
     loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
-    exec: async () => ({
-      code: 0,
-      stdout: JSON.stringify({
-        ok: true,
-        ergebnis: [{ uuid: T1, description: 'Kegel-Ringe', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' }],
-      }),
-      stderr: '',
-    }),
+    now: () => clock.t,
+    exec: async () =>
+      twFail.on
+        ? { code: 255, stdout: '', stderr: 'ssh: connect timed out' }
+        : { code: 0, stdout: JSON.stringify({ ok: true, ergebnis: twTasks }), stderr: '' },
   });
   const service = new BoardService(store, tw, () => [...ctx.sessions.values()].map((x) => sessionView(x as never)));
   const nudges: string[] = [];
@@ -72,7 +79,7 @@ async function createHarness(limiter?: BoardRateLimiter): Promise<Harness> {
   });
   installRouteErrorHandler(app);
   await app.ready();
-  return { app, ctx, store, dir, nudges };
+  return { app, ctx, store, dir, nudges, tw, service, twTasks, twFail, clock };
 }
 
 const asAgent = { 'x-codeman-parent-session': AGENT };
@@ -132,9 +139,34 @@ describe('board routes', () => {
     expect(h.ctx.broadcast).toHaveBeenCalledWith('board:updated', { task: T1 });
   });
 
-  it('entry: a full unknown uuid opens a protocol-only problem, a prefix does not', async () => {
-    expect((await entry('ursache', 'neu', undefined, T2)).statusCode).toBe(200);
+  it('entry: an unknown full uuid opens no card (fresh Taskwarrior read first), a prefix neither', async () => {
+    await h.service.snapshot();
+    h.clock.t += 6_000;
+    const before = h.tw.reads;
+    const r = await entry('notiz', 'x', undefined, '9777d3e4-ffff-0000-0000-000000000000');
+    expect(r.statusCode).toBe(404);
+    expect(h.tw.reads).toBe(before + 1);
+    expect(h.store.tasks()).not.toContain('9777d3e4-ffff-0000-0000-000000000000');
     expect((await entry('ursache', 'neu', undefined, 'abcd1234')).statusCode).toBe(404);
+    // A second try within 5 s does not hit Taskwarrior again.
+    await entry('notiz', 'x', undefined, '9777d3e4-ffff-0000-0000-000000000000');
+    expect(h.tw.reads).toBe(before + 1);
+  });
+
+  it('entry: a task Taskwarrior lists only since the last read is found by the fresh read', async () => {
+    await h.service.snapshot();
+    h.twTasks.push({ uuid: T2, description: 'Neu', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' });
+    h.clock.t += 6_000;
+    expect((await entry('ursache', 'neu', undefined, T2)).statusCode).toBe(200);
+  });
+
+  it('entry: an unreachable Taskwarrior answers 503 instead of opening a card', async () => {
+    await h.service.snapshot();
+    h.twFail.on = true;
+    h.clock.t += 6_000;
+    const r = await entry('notiz', 'x', undefined, T2);
+    expect(r.statusCode).toBe(503);
+    expect(h.store.tasks()).not.toContain(T2);
   });
 
   it('click: refused from an agent session', async () => {

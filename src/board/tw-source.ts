@@ -212,6 +212,19 @@ export class TwSource {
     return this.inFlight;
   }
 
+  /**
+   * A read past the TTL (a write names a uuid the cached list does not know yet): at most one
+   * per `minGapMs`, shared with a read already running.
+   */
+  async refresh(minGapMs = 5_000): Promise<TwSnapshot> {
+    if (this.inFlight) return this.inFlight;
+    if (this.lastAttemptAt !== null && this.now() - this.lastAttemptAt < minGapMs) return this.last;
+    this.inFlight = this.read().finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
+
   /** What is known right now, without reading. */
   peek(): TwSnapshot {
     return this.last;
