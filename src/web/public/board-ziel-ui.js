@@ -242,7 +242,16 @@ Object.assign(CodemanApp.prototype, {
     el.style.setProperty('--zf', boardZielFarbe(x.farbe));
     el.onclick = () => this._boardZielGo(2, x.key);
     const pic = boardEl('span', 'pb-bereich-bild');
-    const [t, k] = String(x.bild || '').split('/');
+    let [t, k] = String(x.bild || '').split('/');
+    if (!(t && k)) {
+      // No picture set for the area: the newest picture of one of its cards stands in.
+      const pick = Object.entries(m.zuordnung)
+        .filter(([, v]) => v.bereich === x.key)
+        .map(([task]) => cards.get(task))
+        .filter((c) => c?.vorschau?.mime?.startsWith('image/'))
+        .sort((a, c) => (c.lastActivity ?? '').localeCompare(a.lastActivity ?? ''))[0];
+      if (pick) [t, k] = [pick.task, pick.vorschau.kopie];
+    }
     if (t && k) {
       const img = boardEl('img');
       img.alt = '';

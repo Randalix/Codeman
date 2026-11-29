@@ -319,6 +319,23 @@ describe('Zielkarte', () => {
     expect(app._board.task).toBe(U(3));
   });
 
+  it('an area without its own picture shows the newest card picture of the area; a set picture wins', async () => {
+    const { doc, toProjekt } = await boot();
+    await toProjekt();
+    const src = (k: string) => doc.querySelector(`.pb-ziele [data-n="${k}"] .pb-bereich-bild img`)?.getAttribute('src');
+    expect(src('welt')).toContain(`/api/board/${U(1)}/kopie/${K}`);
+    expect(src('release')).toBeUndefined();
+    const own = {
+      ...karte,
+      bereiche: karte.bereiche.map((a) => (a.key === 'welt' ? { ...a, bild: `${U(7)}/${K}` } : a)),
+    };
+    const b2 = await boot(own as typeof karte);
+    await b2.toProjekt();
+    expect(b2.doc.querySelector('.pb-ziele [data-n="welt"] .pb-bereich-bild img')!.getAttribute('src')).toContain(
+      `/api/board/${U(7)}/kopie/${K}`
+    );
+  });
+
   it('areas that build on each other in a circle still render, each once', async () => {
     const ring = {
       ...karte,
