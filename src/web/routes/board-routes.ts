@@ -80,6 +80,8 @@ import { registerBoardCommentRoutes } from './board-comment-routes.js';
 import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
+import { registerBoardPunkteRoutes } from './board-punkte-routes.js';
+import type { PunktStore } from '../../board/board-punkte.js';
 import type { EntscheidStore } from '../../board/board-entscheide.js';
 import type { MsInfoStore } from '../../board/board-ms-info.js';
 
@@ -101,6 +103,8 @@ export interface BoardRouteDeps {
   msInfo?: MsInfoStore;
   /** Joe's recorded decisions per project; their routes exist only when given. */
   entscheide?: EntscheidStore;
+  /** Points and relations per project; their routes exist only when given. */
+  punkte?: PunktStore;
 }
 
 export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
@@ -1157,6 +1161,13 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     registerBoardEntscheidRoutes(app, ctx, {
       ...deps,
       entscheide: deps.entscheide,
+      take: (key) => limiter.take(key),
+      caller,
+    });
+  if (deps.punkte)
+    registerBoardPunkteRoutes(app, ctx, {
+      ...deps,
+      punkte: deps.punkte,
       take: (key) => limiter.take(key),
       caller,
     });

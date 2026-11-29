@@ -33,6 +33,7 @@ import { describeFailure, type AgentDeps, type RequestOptions } from './cli-agen
 import { GLYPH, palette } from './cli-style.js';
 import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS, MAX_JOE_SATZ_CHARS } from './board/joe-text.js';
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
+import { normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
 export const BOARD_EXIT = { ok: 0, error: 1, unknown: 3, refused: 4, rateLimited: 5 } as const;
@@ -772,9 +773,18 @@ export async function agentBoardNeu(
     braucht?: string[];
     plan?: string;
     next?: string;
+    /** `[art=]ref`, e.g. punkt:lv-06 or kommt_vorbei_an=stelle:zone-z3 (default art bezieht_sich_auf). */
+    bezug?: string[];
   }
 ): Promise<number> {
   const titel = o.titel.replace(/\s+/g, ' ').trim();
+  const bezuege: { art: string; nach: string }[] = [];
+  for (const raw of o.bezug ?? []) {
+    const m = /^([a-z][a-z0-9_]{0,31})=(.+)$/.exec(raw.trim());
+    const nach = normRef(m ? m[2] : raw, true);
+    if ('error' in nach) return ntaskFail(deps, `--bezug ${nach.error}`, 'eingabe');
+    bezuege.push({ art: m ? m[1] : 'bezieht_sich_auf', nach: nach.ref });
+  }
   if (!titel || titel.length > 200) return ntaskFail(deps, 'titel: 1-200 Zeichen', 'eingabe');
   if (!KEY_LIKE.test(o.abt)) return ntaskFail(deps, `--abt ${o.abt}: eine Abteilung, z.B. welt`, 'eingabe');
   if (o.projekt !== undefined && !KEY_LIKE.test(o.projekt)) return ntaskFail(deps, `--projekt ${o.projekt}`, 'eingabe');
@@ -785,8 +795,26 @@ export async function agentBoardNeu(
   if (o.braucht?.length) body.braucht = o.braucht;
   if (o.plan !== undefined) body.plan = o.plan.trim();
   if (o.next !== undefined) body.next = o.next.replace(/\s+/g, ' ').trim();
-  const r = await ntaskCall<{ task: string; neu: boolean }>(deps, { method: 'POST', path: '/api/board/karte', body });
+  const r = await ntaskCall<{ task: string; neu: boolean; projekt?: string }>(deps, {
+    method: 'POST',
+    path: '/api/board/karte',
+    body,
+  });
   if ('code' in r) return r.code;
+  if (bezuege.length) {
+    // The card's project: the one given, else what the board put it in.
+    const projekt = o.projekt ?? r.data.projekt;
+    const pr = await projektOrStandard(deps, projekt);
+    if ('code' in pr) return pr.code;
+    for (const b of bezuege) {
+      const x = await ntaskCall<unknown>(deps, {
+        method: 'POST',
+        path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/beziehung`,
+        body: { von: `karte:${r.data.task}`, art: b.art, nach: b.nach },
+      });
+      if ('code' in x) return x.code;
+    }
+  }
   return ntaskShow(deps, r.data.task, r.data.neu ? 'neue Karte' : 'gibt es schon');
 }
 
@@ -895,6 +923,100 @@ export async function agentBoardEntscheid(deps: AgentDeps, o: BoardEntscheidOpti
   return BOARD_EXIT.ok;
 }
 
+/** `board punkt`: set a point of the project (Joe, the coordinator, the area's lead). */
+export async function agentBoardPunkt(
+  deps: AgentDeps,
+  o: {
+    key: string;
+    name: string;
+    projekt?: string;
+    art?: string;
+    bereich?: string;
+    eltern?: string;
+    zustand?: string;
+    ort?: string;
+    quelle?: string;
+  }
+): Promise<number> {
+  const key = o.key.trim().toLowerCase();
+  if (!PUNKT_KEY_RE.test(key)) return failWith(deps, `${o.key}: a-z, 0-9, . _ -, z.B. lv-06-hafen`, BOARD_EXIT.refused);
+  if (o.art !== undefined && !PUNKT_ARTEN.includes(o.art as never))
+    return failWith(deps, `--art: ${PUNKT_ARTEN.join(', ')}`, BOARD_EXIT.refused);
+  const body: Record<string, unknown> = { key, name: o.name.replace(/\s+/g, ' ').trim() };
+  for (const k of ['art', 'bereich', 'eltern', 'zustand', 'quelle'] as const) if (o[k] !== undefined) body[k] = o[k];
+  if (o.ort !== undefined) {
+    const [x, y, karte] = o.ort.split(',').map((v) => v.trim());
+    if (!karte || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y)))
+      return failWith(deps, '--ort x,y,karte, z.B. -509,454.5,nk_konzept', BOARD_EXIT.refused);
+    body.ort = { x: Number(x), y: Number(y), karte };
+  }
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const r = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/punkt`,
+    body,
+  });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  const d = r.json.data as { punkt: Punkt; neu: boolean };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else
+    deps.io.out(
+      `${GLYPH.ok} ${d.neu ? 'Punkt angelegt' : 'Punkt aktualisiert'}: ${d.punkt.key} „${d.punkt.name}“ (${pr.projekt}${d.punkt.bereich ? `, ${d.punkt.bereich}` : ''}${d.punkt.zustand ? `, ${d.punkt.zustand}` : ''})`
+    );
+  return BOARD_EXIT.ok;
+}
+
+/** `board beziehung <von> <art> <nach>`: set a relation, or take it back (`--weg`). */
+export async function agentBoardBeziehung(
+  deps: AgentDeps,
+  o: { von: string; art: string; nach: string; projekt?: string; warum?: string; quelle?: string; weg?: boolean }
+): Promise<number> {
+  const von = normRef(o.von, false);
+  if ('error' in von) return failWith(deps, `von: ${von.error}`, BOARD_EXIT.refused);
+  const nach = normRef(o.nach, true);
+  if ('error' in nach) return failWith(deps, `nach: ${nach.error}`, BOARD_EXIT.refused);
+  if (o.warum !== undefined && o.warum.trim().length > 300)
+    return failWith(deps, '--warum: höchstens 300 Zeichen', BOARD_EXIT.refused);
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const base = `/api/board/projekt/${encodeURIComponent(pr.projekt)}`;
+  if (o.weg) {
+    const l = await deps.request(deps.ctx, {
+      method: 'GET',
+      path: `${base}/beziehungen?ref=${encodeURIComponent(von.ref)}`,
+    });
+    if (!l.json?.success) return failWith(deps, describeFailure(l), codeFor(l.status));
+    const hit = (l.json.data as { beziehungen: Beziehung[] }).beziehungen.find(
+      (b) => b.von === von.ref && b.nach === nach.ref && b.art === o.art
+    );
+    if (!hit) return failWith(deps, `keine Beziehung ${von.ref} ${o.art} ${nach.ref}`, BOARD_EXIT.unknown);
+    const d = await deps.request(deps.ctx, {
+      method: 'DELETE',
+      path: `${base}/beziehung/${encodeURIComponent(hit.id)}`,
+    });
+    if (!d.json?.success) return failWith(deps, describeFailure(d), codeFor(d.status));
+    if (deps.json) deps.io.out(JSON.stringify(d.json.data));
+    else deps.io.out(`${GLYPH.ok} weg: ${von.ref} ${o.art} ${nach.ref}`);
+    return BOARD_EXIT.ok;
+  }
+  const body: Record<string, unknown> = { von: von.ref, art: o.art, nach: nach.ref };
+  if (o.warum?.trim()) body.warum = o.warum.trim();
+  if (o.quelle?.trim()) body.quelle = o.quelle.trim();
+  const r = await deps.request(deps.ctx, { method: 'POST', path: `${base}/beziehung`, body });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  const d = r.json.data as { beziehung: Beziehung; neu: boolean; bestaetigt?: boolean };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else {
+    const wie = d.bestaetigt ? 'bestätigt' : d.neu ? 'gesetzt' : 'gab es schon';
+    const vorschlag = d.beziehung.herkunft === 'vorschlag' && !d.beziehung.bestaetigt;
+    deps.io.out(
+      `${GLYPH.ok} ${wie}: ${d.beziehung.von} ${d.beziehung.art} ${d.beziehung.nach}${vorschlag ? ' (Vorschlag: gilt, sobald die Leitung des Bereichs bestätigt)' : ''}`
+    );
+  }
+  return BOARD_EXIT.ok;
+}
+
 /** `board start|warten|fertig|parken`: a status line (start also makes the caller the owner). */
 export async function agentBoardStatus(
   deps: AgentDeps,
@@ -961,6 +1083,7 @@ export async function agentBoardListe(
     limit?: string;
     offset?: string;
     seitTage?: string;
+    bezug?: string;
   }
 ): Promise<number> {
   const q = new URLSearchParams();
@@ -972,6 +1095,7 @@ export async function agentBoardListe(
     ['limit', o.limit],
     ['offset', o.offset],
     ['seit_tage', o.seitTage],
+    ['bezug', o.bezug],
   ] as const) {
     if (v !== undefined) q.set(k, v);
   }
@@ -1744,6 +1868,11 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     ])
     .option('--plan <pfad>', 'Plan document (annotation "plan: …", as ntask add --plan)')
     .option('--next <text>', 'Next step (annotation "next: …", at most 300 characters)')
+    .option(
+      '--bezug <[art=]ref>',
+      'What the card is about (repeatable): punkt:lv-06, kommt_vorbei_an=stelle:zone-z3, wiki:<pfad> (default art bezieht_sich_auf)',
+      (v: string, p: string[] = []) => [...p, v]
+    )
     .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
     .action(
       (
@@ -1756,11 +1885,13 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           braucht?: string[];
           plan?: string;
           next?: string;
+          bezug?: string[];
           json?: boolean;
         }
       ) =>
         run(Boolean(opts.json), (deps) =>
           agentBoardNeu(deps, {
+            bezug: opts.bezug,
             titel: words.join(' '),
             abt: opts.abt,
             projekt: opts.projekt,
@@ -1803,6 +1934,55 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         trocken?: boolean;
         json?: boolean;
       }) => run(Boolean(opts.json), (deps) => agentBoardEntscheid(deps, opts))
+    );
+
+  board
+    .command('punkt <key> <name...>')
+    .description(
+      "Set a point of the project: a sub-point (--eltern), a place on the map (--art stelle --ort), … Joe, the coordinator and the area's lead (board.json leitung) set points; the same key again updates it (e.g. --zustand)"
+    )
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--art <art>', `${PUNKT_ARTEN.join(' | ')} (default punkt)`)
+    .option('--bereich <key>', "Area of the project map, e.g. level (a sub-point takes its parent's)")
+    .option('--eltern <key>', 'Parent point: this one is its sub-point')
+    .option('--zustand <text>', 'Short state, at most 40 characters, e.g. behoben')
+    .option('--ort <x,y,karte>', 'Place on the map, e.g. -509,454.5,nk_konzept')
+    .option('--quelle <text>', 'Where it comes from (file, report)')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (
+        key: string,
+        words: string[],
+        opts: {
+          projekt?: string;
+          art?: string;
+          bereich?: string;
+          eltern?: string;
+          zustand?: string;
+          ort?: string;
+          quelle?: string;
+          json?: boolean;
+        }
+      ) => run(Boolean(opts.json), (deps) => agentBoardPunkt(deps, { key, name: words.join(' '), ...opts }))
+    );
+
+  board
+    .command('beziehung <von> <art> <nach>')
+    .description(
+      "Relate two things: punkt:<key>, karte:<uuid>, entscheid:<id>, bereich:<key>; the target may be wiki:<pfad>. Kinds: bezieht_sich_auf, kommt_vorbei_an, fuehrt_durch, faehrt_ueber, liegt_in, haengt_ab_von, entscheidung_zu (board.json may add). From your card it counts at once; between other things it is a proposal until the area's lead confirms"
+    )
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--warum <text>', 'Why, one sentence (at most 300 characters)')
+    .option('--quelle <text>', 'Where it comes from')
+    .option('--weg', 'Take this relation back')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (
+        von: string,
+        art: string,
+        nach: string,
+        opts: { projekt?: string; warum?: string; quelle?: string; weg?: boolean; json?: boolean }
+      ) => run(Boolean(opts.json), (deps) => agentBoardBeziehung(deps, { von, art, nach, ...opts }))
     );
 
   for (const [verb, wert, needsGrund, desc] of [
@@ -1865,6 +2045,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--limit <n>', '1-200 (default 50)')
     .option('--offset <n>', 'Skip n')
     .option('--seit-tage <n>', 'Finished within n days (1-30)')
+    .option('--bezug <ref>', 'Cards related to it: punkt:lv-06, bereich:level, entscheid:<id>, wiki:<pfad>')
     .option('--json', 'ntask envelope: {ok, ergebnis: [...]} or {fehler, art}')
     .action(
       (opts: {
@@ -1875,6 +2056,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         limit?: string;
         offset?: string;
         seitTage?: string;
+        bezug?: string;
         json?: boolean;
       }) => run(Boolean(opts.json), (deps) => agentBoardListe(deps, opts))
     );

@@ -29,6 +29,8 @@ import {
   agentBoardMeilenstein,
   agentBoardMeilensteinInfo,
   agentBoardEntscheid,
+  agentBoardPunkt,
+  agentBoardBeziehung,
   parseTeile,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
@@ -350,6 +352,8 @@ describe('agent board commands', () => {
       'titel',
       'neu',
       'entscheid',
+      'punkt',
+      'beziehung',
       'start',
       'stop',
       'warten',
@@ -1324,5 +1328,108 @@ describe('agent board entscheid (Stufe 1, Block 6)', () => {
     expect(r.schonDa).toEqual([{ zeile: 1, id: 'ex-1' }]);
     expect(r.abgelehnt.map((a: { zeile: number }) => a.zeile)).toEqual([3, 5]);
     expect(r.trocken).toBe(true);
+  });
+});
+
+describe('agent board punkt / beziehung / --bezug (Stufe 1, Block 6b)', () => {
+  const T = '3f2a91c0-1111-4111-8111-000000000009';
+  it('neu --bezug: the card, then one relation per bezug from karte:<uuid>', async () => {
+    const x = seq(
+      { json: { success: true, data: { task: T, neu: true, projekt: 'neon' } } },
+      { json: { success: true, data: {} } },
+      { json: { success: true, data: {} } },
+      { json: { success: true, data: { ...SHOWN, uuid: T } } }
+    );
+    const code = await agentBoardNeu(x.d, {
+      titel: 'Kran',
+      abt: 'welt',
+      bezug: ['ms:lv-06', 'kommt_vorbei_an=stelle:zone-z3'],
+    });
+    expect(code).toBe(BOARD_EXIT.ok);
+    expect(x.calls[1]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/projekt/neon/beziehung',
+      body: { von: `karte:${T}`, art: 'bezieht_sich_auf', nach: 'punkt:lv-06' },
+    });
+    expect(x.calls[2]).toMatchObject({ body: { art: 'kommt_vorbei_an', nach: 'punkt:zone-z3' } });
+  });
+
+  it('neu --bezug with a bad reference is refused before the card is made', async () => {
+    const x = deps({ json: { success: true } });
+    expect(await agentBoardNeu(x.d, { titel: 'Kran', abt: 'welt', bezug: ['level:6'] })).not.toBe(BOARD_EXIT.ok);
+    expect(x.calls).toHaveLength(0);
+  });
+
+  it('punkt: --ort x,y,karte and the body; a bad key is refused locally', async () => {
+    const x = deps({
+      json: { success: true, data: { punkt: { key: 'zone-z3', name: 'Z3', bereich: null, zustand: null }, neu: true } },
+    });
+    expect(
+      await agentBoardPunkt(x.d, {
+        key: 'zone-z3',
+        name: ' Z3  Hafen ',
+        projekt: 'neon',
+        art: 'stelle',
+        ort: '-509,454.5,nk_konzept',
+      })
+    ).toBe(BOARD_EXIT.ok);
+    expect(x.calls[0]).toMatchObject({
+      path: '/api/board/projekt/neon/punkt',
+      body: { key: 'zone-z3', name: 'Z3 Hafen', art: 'stelle', ort: { x: -509, y: 454.5, karte: 'nk_konzept' } },
+    });
+    const y = deps({ json: { success: true } });
+    expect(await agentBoardPunkt(y.d, { key: 'Böse Taste', name: 'x', projekt: 'neon' })).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardPunkt(y.d, { key: 'ok', name: 'x', projekt: 'neon', ort: '1,2' })).toBe(BOARD_EXIT.refused);
+    expect(y.calls).toHaveLength(0);
+  });
+
+  it('beziehung --weg: finds the relation by von/art/nach and deletes it', async () => {
+    const x = seq(
+      {
+        json: {
+          success: true,
+          data: {
+            beziehungen: [
+              { id: 'r1', von: 'punkt:lv-06', art: 'liegt_in', nach: 'bereich:level' },
+              { id: 'r2', von: 'punkt:lv-06', art: 'haengt_ab_von', nach: 'punkt:auto-1' },
+            ],
+          },
+        },
+      },
+      { json: { success: true, data: { weg: 'r2' } } }
+    );
+    const code = await agentBoardBeziehung(x.d, {
+      von: 'ms:lv-06',
+      art: 'haengt_ab_von',
+      nach: 'punkt:auto-1',
+      projekt: 'neon',
+      weg: true,
+    });
+    expect(code).toBe(BOARD_EXIT.ok);
+    expect(x.calls[0].path).toBe('/api/board/projekt/neon/beziehungen?ref=punkt%3Alv-06');
+    expect(x.calls[1]).toMatchObject({ method: 'DELETE', path: '/api/board/projekt/neon/beziehung/r2' });
+  });
+
+  it('beziehung: a proposal says so; liste --bezug passes the filter', async () => {
+    const x = deps({
+      json: {
+        success: true,
+        data: {
+          neu: true,
+          beziehung: {
+            von: 'punkt:a',
+            art: 'liegt_in',
+            nach: 'bereich:level',
+            herkunft: 'vorschlag',
+            bestaetigt: null,
+          },
+        },
+      },
+    });
+    await agentBoardBeziehung(x.d, { von: 'punkt:a', art: 'liegt_in', nach: 'bereich:level', projekt: 'neon' });
+    expect(x.out[0]).toContain('Vorschlag');
+    const l = deps({ json: { success: true, data: [] } });
+    await agentBoardListe(l.d, { bezug: 'ms:lv-06' });
+    expect(l.calls[0].path).toBe('/api/board/aufgaben?bezug=ms%3Alv-06');
   });
 });

@@ -9,6 +9,8 @@
  *     dateien/<task>/<id>                 copies and plan attachments of a card
  *     meilensteine/<key>.jsonl, <key>.files/<id>   milestone profiles (Steckbrief)
  *     entscheide.jsonl                    recorded decisions with bezug[]
+ *     punkte.jsonl                        points (sub-points, places) beside board.json's milestones
+ *     beziehungen.jsonl                   relations between points, cards, decisions, areas
  *     index.json                          cache, rebuildable
  *   <data>/board/projekte/_ohne/          cards whose project is unclear, until someone moves them
  *

@@ -129,7 +129,7 @@ describe('board cards (routes)', () => {
     expect(store.projektOf(a.task)).toBe('neon');
     expect(store.read(a.task).map((e) => e.station)).toEqual(['karte', 'meilenstein', 'braucht']);
     const again = await neu('neue strecke l6');
-    expect(again).toEqual({ task: a.task, neu: false, ns: a.ns });
+    expect(again).toEqual({ task: a.task, neu: false, ns: a.ns, projekt: 'neon' });
     const s = (await show(a.task)).data;
     expect(s).toMatchObject({
       uuid: a.task,

@@ -37,6 +37,41 @@ export interface BoardProject {
   bereiche: BoardBereich[];
   meilensteine: BoardMeilenstein[];
   releasePfad: string[];
+  /** Kinds of relations (`bezugsarten`): the 7 standard ones, plus those board.json adds. */
+  bezugsarten: Bezugsart[];
+}
+
+export interface Bezugsart {
+  key: string;
+  name: string;
+}
+
+/** The standard relation kinds (Mockup v3, BK ok 29.11.); board.json may add more or rename. */
+export const BEZUGSARTEN: readonly Bezugsart[] = [
+  { key: 'bezieht_sich_auf', name: 'bezieht sich auf' },
+  { key: 'kommt_vorbei_an', name: 'kommt vorbei an' },
+  { key: 'fuehrt_durch', name: 'führt durch' },
+  { key: 'faehrt_ueber', name: 'fährt über' },
+  { key: 'liegt_in', name: 'liegt in' },
+  { key: 'haengt_ab_von', name: 'hängt ab von' },
+  { key: 'entscheidung_zu', name: 'Entscheidung zu' },
+];
+
+const ART_KEY_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+/** The standard kinds plus board.json's `bezugsarten` ([{key, name}]; a known key renames it). */
+export function loadBezugsarten(raw: unknown): Bezugsart[] {
+  const out = BEZUGSARTEN.map((a) => ({ ...a }));
+  for (const r of Array.isArray(raw) ? raw.slice(0, 20) : []) {
+    const o = (r ?? {}) as Record<string, unknown>;
+    const key = str(o.key);
+    if (!key || !ART_KEY_RE.test(key)) continue;
+    const name = oneLine(o.name, 40) ?? key.replace(/_/g, ' ');
+    const have = out.find((a) => a.key === key);
+    if (have) have.name = name;
+    else out.push({ key, name });
+  }
+  return out;
 }
 
 /** Where a fact on the project map comes from: read somewhere (abgelesen) or inferred (abgeleitet). */
@@ -58,6 +93,8 @@ export interface BoardBereich extends BoardQuelle {
   bautAuf: ({ nach: string } & BoardQuelle)[];
   /** The fields its milestones' profiles take (`steckbrief_felder`); null = the level set. */
   steckbriefFelder: MsFeldDef[] | null;
+  /** The area's lead (`leitung`: session name or id prefix): sets points and relations here directly. */
+  leitung: string | null;
 }
 
 export interface BoardMeilenstein extends BoardQuelle {
@@ -105,7 +142,7 @@ function quelleOf(v: Record<string, unknown>): BoardQuelle {
 /** Areas and milestones from one project's board.json entry; whatever does not fit is left out. */
 export function loadProjectMap(
   p: Record<string, unknown>
-): Pick<BoardProject, 'bereiche' | 'meilensteine' | 'releasePfad'> {
+): Pick<BoardProject, 'bereiche' | 'meilensteine' | 'releasePfad' | 'bezugsarten'> {
   const bereiche: BoardBereich[] = [];
   for (const raw of Array.isArray(p.bereiche) ? p.bereiche.slice(0, 30) : []) {
     if (!raw || typeof raw !== 'object') continue;
@@ -124,6 +161,7 @@ export function loadProjectMap(
       abteilungen: strList(b.abteilungen),
       bautAuf: [],
       steckbriefFelder: feldDefs(b.steckbrief_felder),
+      leitung: oneLine(b.leitung, 64),
       ...quelleOf(b),
     });
   }
@@ -166,7 +204,12 @@ export function loadProjectMap(
     });
   }
   const releasePfad = strList(p.release_pfad).filter((k) => meilensteine.some((m) => m.key === k));
-  return { bereiche, meilensteine, releasePfad: [...new Set(releasePfad)] };
+  return {
+    bereiche,
+    meilensteine,
+    releasePfad: [...new Set(releasePfad)],
+    bezugsarten: loadBezugsarten(p.bezugsarten),
+  };
 }
 
 export interface BoardProjects {
@@ -297,6 +340,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
       bereiche: [],
       meilensteine: [],
       releasePfad: [],
+      bezugsarten: loadBezugsarten(null),
     });
   }
   const want = str(cfg?.standard);

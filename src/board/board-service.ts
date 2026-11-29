@@ -187,6 +187,22 @@ export class BoardService {
     return p?.koordinator ? matchOwner(p.koordinator, this.sessions()) : null;
   }
 
+  /** Whether a session is the lead (`leitung`) of an area of a project. */
+  istLeitung(projekt: string, bereich: string | null, sessionId: string): boolean {
+    if (!bereich) return false;
+    const b = this.projects()
+      .list.find((x) => x.key === projekt)
+      ?.bereiche.find((x) => x.key === bereich);
+    return !!b?.leitung && matchOwner(b.leitung, this.sessions())?.id === sessionId;
+  }
+
+  /** A card's project and milestone (the newest `board meilenstein`), or null for an unknown card. */
+  async karteOrt(task: string): Promise<{ projekt: string; meilenstein: string | null } | null> {
+    const { cards } = await this.allCards();
+    const c = cards.find((x) => x.task === task);
+    return c ? { projekt: c.projekt, meilenstein: c.meilensteinEintrag?.key ?? null } : null;
+  }
+
   /** cc for an assignment: the project's gf, else its coordinator, else nobody. */
   gfOf(projekt: string | null | undefined): BoardSessionView | null {
     const p = this.projects().list.find((x) => x.key === projekt);

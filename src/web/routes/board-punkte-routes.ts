@@ -1,0 +1,233 @@
+/**
+ * @fileoverview Points and relations of a project (downstream, Randalix fork; see board-punkte.ts).
+ *
+ *   GET    /api/board/projekt/:projekt/punkte                      {punkte, bezugsarten}
+ *   POST   /api/board/projekt/:projekt/punkt                       {key, name, art?, bereich?, eltern?, ort?, zustand?, quelle?}
+ *   GET    /api/board/projekt/:projekt/beziehungen?ref=punkt:lv-06 {beziehungen} (with ref: those touching it)
+ *   POST   /api/board/projekt/:projekt/beziehung                   {von, art, nach, warum?, quelle?}
+ *   POST   /api/board/projekt/:projekt/beziehung/:id/bestaetigen
+ *   DELETE /api/board/projekt/:projekt/beziehung/:id
+ *
+ * Joe writes from the board UI; sessions with `codeman agent board punkt|beziehung`. Rights and
+ * herkunft per role: see board-punkte.ts.
+ */
+
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { ApiErrorCode, createErrorResponse } from '../../types.js';
+import type { EventPort, SessionPort } from '../ports/index.js';
+import { KEY_RE, type BoardProject } from '../../board/board-projects.js';
+import { UUID_RE } from '../../board/board-store.js';
+import type { EntscheidStore } from '../../board/board-entscheide.js';
+import {
+  bereichVonPunkt,
+  herkunftFuer,
+  normalizePunkt,
+  normRef,
+  startPunkte,
+  type BoardAutor,
+  type PunktStore,
+  type Punkt,
+  type Rolle,
+} from '../../board/board-punkte.js';
+import { BOARD_UPDATED_EVENT, clickOrigin, storeError, type BoardRouteDeps } from './board-routes.js';
+
+export function registerBoardPunkteRoutes(
+  app: FastifyInstance,
+  ctx: SessionPort & EventPort,
+  deps: BoardRouteDeps & {
+    punkte: PunktStore;
+    entscheide?: EntscheidStore;
+    take: (key: string) => boolean;
+    caller: (req: FastifyRequest) => string | undefined;
+  }
+): void {
+  const base = '/api/board/projekt/:projekt';
+  const projectOf = (projekt: string): BoardProject | null =>
+    (KEY_RE.test(projekt) && deps.service.projects().list.find((p) => p.key === projekt)) || null;
+  const punkteOf = (p: BoardProject): Punkt[] => deps.punkte.punkte(p.key, startPunkte(p));
+
+  const fail = (reply: FastifyReply, code: number, err: ApiErrorCode, msg: string) => {
+    reply.code(code);
+    return createErrorResponse(err, msg);
+  };
+
+  /** Who is writing: Joe from the UI, else a session (null: neither → 403). */
+  const wer = (req: FastifyRequest): { joe: true } | { session: string; autor: BoardAutor } | null => {
+    const from = deps.caller(req);
+    if (from) {
+      const s = ctx.sessions.get(from) as { name?: string } | undefined;
+      return { session: from, autor: { session: from, name: s?.name || from.slice(0, 8) } };
+    }
+    return clickOrigin(req) === 'browser-ui' ? { joe: true } : null;
+  };
+
+  /** The role of a writer for things in these areas (coordinator anywhere, lead in its own area). */
+  const rolleIn = (p: BoardProject, w: NonNullable<ReturnType<typeof wer>>, bereiche: (string | null)[]): Rolle => {
+    if ('joe' in w) return 'joe';
+    if (deps.service.koordinatorOf(p.key)?.id === w.session) return 'koordinator';
+    if (bereiche.some((b) => deps.service.istLeitung(p.key, b, w.session))) return 'leitung';
+    return 'agent';
+  };
+
+  /** The area a reference lies in (a card: its milestone's), or null. */
+  const bereichVon = async (p: BoardProject, ref: string, punkte: Punkt[]): Promise<string | null> => {
+    const [art, key] = [ref.slice(0, ref.indexOf(':')), ref.slice(ref.indexOf(':') + 1)];
+    if (art === 'bereich') return key;
+    if (art === 'punkt') return bereichVonPunkt(key, punkte);
+    if (art === 'karte') {
+      const o = await deps.service.karteOrt(key);
+      return o?.projekt === p.key && o.meilenstein ? bereichVonPunkt(o.meilenstein, punkte) : null;
+    }
+    return null;
+  };
+
+  /** Whether a reference names something of this project (wiki: only by form). */
+  const gibtEs = (p: BoardProject, ref: string, punkte: Punkt[]): string | null => {
+    const i = ref.indexOf(':');
+    const [art, key] = [ref.slice(0, i), ref.slice(i + 1)];
+    if (art === 'punkt' && !punkte.some((x) => x.key === key)) return `Punkt ${key} gibt es im Projekt nicht`;
+    if (art === 'bereich' && !p.bereiche.some((b) => b.key === key)) return `Bereich ${key} gibt es im Projekt nicht`;
+    if (art === 'karte' && !UUID_RE.test(key)) return `karte:${key}: die volle uuid angeben`;
+    if (art === 'entscheid' && !deps.entscheide?.read(p.key).some((e) => e.id === key))
+      return `Entscheid ${key} gibt es im Projekt nicht`;
+    return null;
+  };
+
+  const sessionLimit = (w: NonNullable<ReturnType<typeof wer>>) => 'joe' in w || deps.take(w.session);
+
+  app.get(`${base}/punkte`, async (req, reply) => {
+    const p = projectOf((req.params as { projekt: string }).projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    return { success: true, data: { punkte: punkteOf(p), bezugsarten: p.bezugsarten } };
+  });
+
+  app.post(`${base}/punkt`, async (req, reply) => {
+    const w = wer(req);
+    if (!w) return fail(reply, 403, ApiErrorCode.FORBIDDEN, 'points are set from the board or by a Codeman session');
+    const p = projectOf((req.params as { projekt: string }).projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    const punkte = punkteOf(p);
+    const n = normalizePunkt((req.body ?? {}) as Record<string, unknown>, {
+      bereiche: p.bereiche.map((b) => b.key),
+      punkte,
+    });
+    if ('error' in n) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, n.error);
+    const rolle = rolleIn(p, w, [n.bereich]);
+    if (rolle === 'agent')
+      return fail(
+        reply,
+        403,
+        ApiErrorCode.FORBIDDEN,
+        n.bereich
+          ? `Punkte im Bereich ${n.bereich} setzen Joe, der Koordinator und die Leitung des Bereichs`
+          : 'Punkte ohne Bereich setzen Joe und der Koordinator'
+      );
+    if (!sessionLimit(w)) return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
+    try {
+      const r = deps.punkte.setPunkt(p.key, n, 'joe' in w ? null : w.autor, startPunkte(p));
+      ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, punkt: n.key });
+      return { success: true, data: r };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  app.get(`${base}/beziehungen`, async (req, reply) => {
+    const p = projectOf((req.params as { projekt: string }).projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    const q = (req.query ?? {}) as { ref?: string };
+    if (q.ref) {
+      const r = normRef(q.ref, true);
+      if ('error' in r) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, r.error);
+      return { success: true, data: { beziehungen: deps.punkte.beziehungenZu(p.key, r.ref) } };
+    }
+    return { success: true, data: { beziehungen: deps.punkte.beziehungen(p.key) } };
+  });
+
+  app.post(`${base}/beziehung`, async (req, reply) => {
+    const w = wer(req);
+    if (!w) return fail(reply, 403, ApiErrorCode.FORBIDDEN, 'relations are set from the board or by a Codeman session');
+    const p = projectOf((req.params as { projekt: string }).projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const von = normRef(b.von, false);
+    if ('error' in von) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, `von: ${von.error}`);
+    const nach = normRef(b.nach, true);
+    if ('error' in nach) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, `nach: ${nach.error}`);
+    const art = typeof b.art === 'string' ? b.art.trim() : '';
+    if (!p.bezugsarten.some((a) => a.key === art))
+      return fail(reply, 400, ApiErrorCode.INVALID_INPUT, `art: ${p.bezugsarten.map((a) => a.key).join(', ')}`);
+    const punkte = punkteOf(p);
+    for (const r of [von.ref, nach.ref]) {
+      const miss = gibtEs(p, r, punkte);
+      if (miss) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, miss);
+    }
+    const warum = typeof b.warum === 'string' && b.warum.trim() ? b.warum.replace(/\s+/g, ' ').trim() : null;
+    if (warum && warum.length > 300)
+      return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'warum: höchstens 300 Zeichen');
+    const quelle = typeof b.quelle === 'string' && b.quelle.trim() ? b.quelle.trim().slice(0, 300) : null;
+    const bereiche = [await bereichVon(p, von.ref, punkte), await bereichVon(p, nach.ref, punkte)];
+    const rolle = rolleIn(p, w, bereiche);
+    if (!sessionLimit(w)) return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
+    try {
+      const r = deps.punkte.addBeziehung(
+        p.key,
+        { von: von.ref, nach: nach.ref, art, herkunft: herkunftFuer(rolle, von.ref), quelle, warum },
+        'joe' in w ? null : w.autor
+      );
+      if (r.neu || r.bestaetigt) ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, beziehung: r.beziehung.id });
+      return { success: true, data: r };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  /** A relation by id and the writer's role for it; or the reply already sent. */
+  const eigene = async (req: FastifyRequest, reply: FastifyReply) => {
+    const w = wer(req);
+    if (!w) return { out: fail(reply, 403, ApiErrorCode.FORBIDDEN, 'from the board or by a Codeman session') };
+    const { projekt, id } = req.params as { projekt: string; id: string };
+    const p = projectOf(projekt);
+    if (!p) return { out: fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project') };
+    const b = deps.punkte.beziehungen(p.key).find((x) => x.id === id);
+    if (!b) return { out: fail(reply, 404, ApiErrorCode.NOT_FOUND, `Beziehung ${id} gibt es nicht (mehr)`) };
+    const punkte = punkteOf(p);
+    const rolle = rolleIn(p, w, [await bereichVon(p, b.von, punkte), await bereichVon(p, b.nach, punkte)]);
+    return { w, p, b, rolle };
+  };
+
+  app.post(`${base}/beziehung/:id/bestaetigen`, async (req, reply) => {
+    const e = await eigene(req, reply);
+    if ('out' in e) return e.out;
+    if (e.rolle === 'agent')
+      return fail(
+        reply,
+        403,
+        ApiErrorCode.FORBIDDEN,
+        'bestätigen dürfen Joe, der Koordinator und die Leitung des Bereichs'
+      );
+    if (!sessionLimit(e.w))
+      return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
+    const r = deps.punkte.bestaetigen(e.p.key, e.b.id, 'joe' in e.w ? null : e.w.autor);
+    ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: e.p.key, beziehung: r.id });
+    return { success: true, data: { beziehung: r } };
+  });
+
+  app.delete(`${base}/beziehung/:id`, async (req, reply) => {
+    const e = await eigene(req, reply);
+    if ('out' in e) return e.out;
+    const selbst = !('joe' in e.w) && e.b.autor?.session === e.w.session;
+    if (e.rolle === 'agent' && !selbst)
+      return fail(
+        reply,
+        403,
+        ApiErrorCode.FORBIDDEN,
+        'weg nehmen dürfen Joe, der Koordinator, die Leitung des Bereichs und wer sie geschrieben hat'
+      );
+    if (!sessionLimit(e.w))
+      return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
+    deps.punkte.loeschen(e.p.key, e.b.id, 'joe' in e.w ? null : e.w.autor);
+    ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: e.p.key, beziehung: e.b.id });
+    return { success: true, data: { weg: e.b.id } };
+  });
+}

@@ -25,6 +25,7 @@ import { deriveKarte, normalizeKopf, STATUS_WERTE, TAG_RE, type StatusWert } fro
 import { NTASK_MAX_LIMIT, nsHash, ntaskProjekt, toNtask, type NtaskTask } from '../../board/board-ntask.js';
 import { OHNE } from '../../board/board-paths.js';
 import { abteilungOf } from '../../board/board-projects.js';
+import { gilt, normRef } from '../../board/board-punkte.js';
 import { BOARD_UPDATED_EVENT, clickOrigin, resolveError, storeError, type BoardRouteDeps } from './board-routes.js';
 
 type Deps = BoardRouteDeps & {
@@ -179,7 +180,7 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     }
     // Idempotent as `ntask add`: the same title in the same project and department → that card.
     const same = ownCards(projekt).find((c) => deriveKarte(c.entries)?.kopf.ns === ns);
-    if (same) return { success: true, data: { task: same.task, neu: false, ns } };
+    if (same) return { success: true, data: { task: same.task, neu: false, ns, projekt } };
     if (!deps.takeNeu(w.from ?? 'browser')) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many new cards from this session (10 per hour)');
@@ -203,7 +204,7 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       return storeError(err, reply);
     }
     ctx.broadcast(BOARD_UPDATED_EVENT, { task });
-    return { success: true, data: { task, neu: true, ns } };
+    return { success: true, data: { task, neu: true, ns, projekt } };
   });
 
   app.post('/api/board/:task/status', async (req, reply) => {
@@ -337,6 +338,21 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     if (status !== undefined && !['pending', 'completed', ...STATUS_WERTE].includes(status))
       return bad(reply, `status: pending, completed, ${STATUS_WERTE.join(', ')}`);
     const cutoff = seit === null ? null : Date.now() - seit * 86_400_000;
+    // bezug: cards with a relation to it in force, or (for a point) whose milestone it is.
+    let bezug: { ref: string; karten: Set<string> } | null = null;
+    if (q.bezug !== undefined) {
+      const r = normRef(q.bezug, true);
+      if ('error' in r) return bad(reply, `bezug: ${r.error}`);
+      const karten = new Set<string>();
+      for (const p of ps.list) {
+        if (q.projekt !== undefined && q.projekt !== p.key) continue;
+        for (const b of deps.punkte?.beziehungenZu(p.key, r.ref) ?? []) {
+          if (!gilt(b)) continue;
+          for (const x of [b.von, b.nach]) if (x.startsWith('karte:') && x !== r.ref) karten.add(x.slice(6));
+        }
+      }
+      bezug = { ref: r.ref, karten };
+    }
     const list: (NtaskTask & { _k: string })[] = [];
     for (const c of ownCards(q.projekt)) {
       const t = toNtask(c.task, c.projekt, c.entries);
@@ -345,6 +361,12 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       if (status === 'pending' || status === 'completed' ? t.status !== status : status && t.board_status !== status)
         continue;
       if (q.tag !== undefined && !t.tags?.includes(q.tag)) continue;
+      if (bezug && !bezug.karten.has(c.task)) {
+        const ms = bezug.ref.startsWith('punkt:')
+          ? c.entries.filter((e) => e.station === 'meilenstein').at(-1)?.text
+          : undefined;
+        if (ms !== bezug.ref.slice(6)) continue;
+      }
       if (cutoff !== null) {
         const end = deriveKarte(c.entries)?.fertigTs;
         if (!end || Date.parse(end) < cutoff) continue;
