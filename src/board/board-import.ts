@@ -220,7 +220,7 @@ export interface Kandidat {
   zeit: string | null;
   art_vorschlag: 'entscheidung';
   marker: 'joe' | 'joe_ok';
-  belegt: true;
+  belegt: boolean;
   unklar: boolean;
   unklar_grund: string | null;
   vorschlag_bezug: string[];
@@ -510,9 +510,11 @@ function collectKandidaten(t: ImportTask, out: Kandidat[]): void {
     zeit: iso,
     art_vorschlag: 'entscheidung',
     marker,
-    belegt: true,
-    unklar: iso === null,
-    unklar_grund: iso === null ? 'kein Datum an der Annotation' : null,
+    // The tag carries no words of Joe's: a suggestion only (never belegt), whatever the date.
+    belegt: typ === 'annotation',
+    unklar: typ === 'tag' || iso === null,
+    unklar_grund:
+      typ === 'tag' ? 'nur Tag joe_ok, kein Wortlaut' : iso === null ? 'kein Datum an der Annotation' : null,
     vorschlag_bezug: [`karte:${t.uuid}`],
     kontext: t.description,
     zitat_typ: typ,
@@ -520,8 +522,10 @@ function collectKandidaten(t: ImportTask, out: Kandidat[]): void {
   for (const a of t.annotations)
     if (JOE_RE.test(a.description.trim())) out.push(mk(a.description, twToIso(a.entry), 'joe', 'annotation'));
   if (t.tags.includes('joe_ok')) {
-    // The tag has no text of its own: the task's title is the quote, its last change the date.
-    out.push(mk(t.description, twToIso(t.modified) ?? twToIso(t.end) ?? twToIso(t.entry), 'joe_ok', 'tag'));
+    // The tag has no wording: the quote is a fixed note, never the task title; the date is its last change.
+    out.push(
+      mk('joe_ok (Tag in Taskwarrior)', twToIso(t.modified) ?? twToIso(t.end) ?? twToIso(t.entry), 'joe_ok', 'tag')
+    );
   }
 }
 

@@ -299,6 +299,10 @@ describe('decision candidates', () => {
     });
     const tags = p.kandidaten.filter((k) => k.marker === 'joe_ok');
     expect(tags.map((k) => k.quelle).sort()).toEqual([`tw:${A}`, `tw:${C}`]);
+    expect(tags.every((k) => k.zitat === 'joe_ok (Tag in Taskwarrior)' && k.zitat_typ === 'tag')).toBe(true);
+    expect(tags.every((k) => !k.belegt && k.unklar && k.unklar_grund === 'nur Tag joe_ok, kein Wortlaut')).toBe(true);
+    expect(tags.every((k) => k.datum !== null)).toBe(true);
+    expect(p.kandidaten.filter((k) => k.marker === 'joe').every((k) => k.belegt && !k.unklar)).toBe(true);
     expect(p.kandidaten.some((k) => k.zitat.startsWith('Joe 09.11.'))).toBe(true);
     // none of it reaches the board
     applyPlan(p, store);
