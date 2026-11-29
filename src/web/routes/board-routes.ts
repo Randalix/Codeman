@@ -78,6 +78,8 @@ import { registerBoardPlanRoutes } from './board-plan-routes.js';
 import { registerBoardCommentRoutes } from './board-comment-routes.js';
 import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
+import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
+import type { EntscheidStore } from '../../board/board-entscheide.js';
 import type { MsInfoStore } from '../../board/board-ms-info.js';
 
 export const BOARD_UPDATED_EVENT = 'board:updated';
@@ -96,6 +98,8 @@ export interface BoardRouteDeps {
   gf?: (projekt?: string | null) => BoardSessionView | null;
   /** Milestone profiles (Steckbrief); their routes exist only when given. */
   msInfo?: MsInfoStore;
+  /** Joe's recorded decisions per project; their routes exist only when given. */
+  entscheide?: EntscheidStore;
 }
 
 export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
@@ -1142,6 +1146,13 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   });
   if (deps.msInfo)
     registerBoardMsRoutes(app, ctx, { ...deps, msInfo: deps.msInfo, take: (key) => limiter.take(key), caller });
+  if (deps.entscheide)
+    registerBoardEntscheidRoutes(app, ctx, {
+      ...deps,
+      entscheide: deps.entscheide,
+      take: (key) => limiter.take(key),
+      caller,
+    });
 }
 
 export interface PostResult {

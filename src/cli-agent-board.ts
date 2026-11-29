@@ -32,6 +32,7 @@ import type { Command } from 'commander';
 import { describeFailure, type AgentDeps, type RequestOptions } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
 import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS, MAX_JOE_SATZ_CHARS } from './board/joe-text.js';
+import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
 export const BOARD_EXIT = { ok: 0, error: 1, unknown: 3, refused: 4, rateLimited: 5 } as const;
@@ -787,6 +788,111 @@ export async function agentBoardNeu(
   const r = await ntaskCall<{ task: string; neu: boolean }>(deps, { method: 'POST', path: '/api/board/karte', body });
   if ('code' in r) return r.code;
   return ntaskShow(deps, r.data.task, r.data.neu ? 'neue Karte' : 'gibt es schon');
+}
+
+export interface BoardEntscheidOptions {
+  projekt?: string;
+  zitat?: string;
+  quelle?: string;
+  datum?: string;
+  art?: string;
+  bezug?: string[];
+  bulk?: string;
+  trocken?: boolean;
+  cwd?: string;
+  readFile?: (p: string) => string;
+}
+
+/** The project of a call: `--projekt`, else the board's standard one; or the exit code. */
+async function projektOrStandard(deps: AgentDeps, projekt?: string): Promise<{ projekt: string } | { code: number }> {
+  let p = projekt?.trim();
+  if (!p) {
+    const l = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
+    p = (l.json?.data as { standard?: string } | undefined)?.standard;
+    if (!l.json?.success || !p) return { code: failWith(deps, describeFailure(l), codeFor(l.status)) };
+  }
+  if (!KEY_LIKE.test(p))
+    return { code: failWith(deps, `--projekt ${p}: ein Projektschlüssel wie neon`, BOARD_EXIT.refused) };
+  return { projekt: p };
+}
+
+/**
+ * `board entscheid`: record one of Joe's decisions word for word with where he said it; or with
+ * `--bulk <datei> --trocken` check a candidate file against the project's decisions (writes
+ * nothing; the real run is a Joe script with a backup).
+ */
+export async function agentBoardEntscheid(deps: AgentDeps, o: BoardEntscheidOptions): Promise<number> {
+  if (o.bulk !== undefined) {
+    if (o.zitat !== undefined || o.quelle !== undefined)
+      return failWith(
+        deps,
+        '--bulk liest eine Datei; --zitat/--quelle gehören zum einzelnen Eintrag',
+        BOARD_EXIT.refused
+      );
+    if (!o.trocken)
+      return failWith(
+        deps,
+        '--bulk nur mit --trocken: den echten Lauf macht Joe per Skript (mit Sicherung vorher)',
+        BOARD_EXIT.refused
+      );
+    const abs = resolvePath(o.cwd ?? process.cwd(), o.bulk);
+    let text: string;
+    try {
+      text = (o.readFile ?? ((x: string) => readFileSync(x, 'utf8')))(abs);
+    } catch (err) {
+      return failWith(
+        deps,
+        `--bulk ${abs}: nicht lesbar (${String((err as Error)?.message ?? err)})`,
+        BOARD_EXIT.refused
+      );
+    }
+    const pr = await projektOrStandard(deps, o.projekt);
+    if ('code' in pr) return pr.code;
+    const r = await deps.request(deps.ctx, {
+      method: 'GET',
+      path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/entscheide?limit=10000`,
+    });
+    if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+    const vorhanden = (r.json.data as { entscheide: Entscheid[] }).entscheide;
+    const { bericht } = bulkPruefen(text.split('\n'), vorhanden);
+    if (deps.json) {
+      deps.io.out(JSON.stringify({ projekt: pr.projekt, datei: abs, ...bericht }, null, 2));
+      return BOARD_EXIT.ok;
+    }
+    const unbelegt = bericht.neu.filter((x) => !x.belegt).length;
+    deps.io.out(
+      `${GLYPH.ok} Trockenlauf ${abs} → Projekt ${pr.projekt}: ${bericht.neu.length} neu (davon ${unbelegt} als Vorschlag, unbelegt), ${bericht.schonDa.length} schon da, ${bericht.abgelehnt.length} abgelehnt. Nichts geschrieben.`
+    );
+    const gruende = new Map<string, number>();
+    for (const a of bericht.abgelehnt) gruende.set(a.grund, (gruende.get(a.grund) ?? 0) + 1);
+    for (const [g, n] of [...gruende].sort((a, b) => b[1] - a[1])) deps.io.out(`  abgelehnt ×${n}: ${g}`);
+    for (const a of bericht.abgelehnt.slice(0, 10))
+      deps.io.out(`  Zeile ${a.zeile}${a.id ? ` (${a.id})` : ''}: ${a.grund}`);
+    return BOARD_EXIT.ok;
+  }
+  const n = normalizeEntscheid({
+    wortlaut: o.zitat,
+    quelle: o.quelle,
+    datum: o.datum,
+    art: o.art,
+    bezug: o.bezug ?? [],
+  });
+  if ('error' in n) return failWith(deps, n.error, BOARD_EXIT.refused);
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/entscheid`,
+    body: n,
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { entscheid: Entscheid; neu: boolean };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else
+    deps.io.out(
+      `${GLYPH.ok} ${d.neu ? 'Entscheid erfasst' : 'gab es schon'} (${pr.projekt}, ${d.entscheid.art}, ${d.entscheid.quelle}): „${d.entscheid.wortlaut.slice(0, 80)}“`
+    );
+  return BOARD_EXIT.ok;
 }
 
 /** `board start|warten|fertig|parken`: a status line (start also makes the caller the owner). */
@@ -1665,6 +1771,38 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             next: opts.next,
           })
         )
+    );
+
+  board
+    .command('entscheid')
+    .description(
+      "Record one of Joe's decisions word for word, with where he said it (mailbox:<id>, wiki:<datei:zeile>, commit:<sha>, tw:<uuid>). Never an approval or a send-back: those are clicks on the board. --bulk <datei> --trocken checks an extractor candidate file and writes nothing"
+    )
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--zitat <text>', "Joe's sentence, word for word (at most 2000 characters)")
+    .option('--quelle <quelle>', 'Where Joe said it: mailbox:<id> | wiki:<datei:zeile> | commit:<sha> | tw:<uuid>')
+    .option('--datum <YYYY-MM-DD>', 'When Joe said it')
+    .option('--art <art>', 'entscheidung (default) | vorgabe | streichung')
+    .option(
+      '--bezug <bezug>',
+      'What it is about: ms:lv-06, bereich:level, karte:<uuid> (repeatable)',
+      (v: string, p: string[] = []) => [...p, v]
+    )
+    .option('--bulk <datei>', 'Candidate file (kandidaten.jsonl, one JSON object per line)')
+    .option('--trocken', 'With --bulk: check and report only (the only bulk mode of the CLI)')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (opts: {
+        projekt?: string;
+        zitat?: string;
+        quelle?: string;
+        datum?: string;
+        art?: string;
+        bezug?: string[];
+        bulk?: string;
+        trocken?: boolean;
+        json?: boolean;
+      }) => run(Boolean(opts.json), (deps) => agentBoardEntscheid(deps, opts))
     );
 
   for (const [verb, wert, needsGrund, desc] of [

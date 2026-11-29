@@ -1,0 +1,91 @@
+/**
+ * @fileoverview Joe's recorded decisions per project (downstream, Randalix fork; see
+ * board-entscheide.ts).
+ *
+ *   POST /api/board/projekt/:projekt/entscheid    {wortlaut, quelle, datum?, art?, bezug?}
+ *   GET  /api/board/projekt/:projekt/entscheide   ?bezug=ms:lv-06 &herkunft= &limit= &offset=
+ *
+ * Writing needs a Codeman session (`codeman agent board entscheid`); it records who wrote it and
+ * where Joe said it. An approval or a send-back is refused: those come only as a click. A bulk
+ * run over candidates is checked by the CLI against this list (`--bulk … --trocken`); the real
+ * run is a Joe script, never this route.
+ */
+
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { ApiErrorCode, createErrorResponse } from '../../types.js';
+import type { EventPort, SessionPort } from '../ports/index.js';
+import { KEY_RE } from '../../board/board-projects.js';
+import { BEZUG_RE, normalizeEntscheid, type EntscheidStore } from '../../board/board-entscheide.js';
+import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
+
+export function registerBoardEntscheidRoutes(
+  app: FastifyInstance,
+  ctx: SessionPort & EventPort,
+  deps: BoardRouteDeps & {
+    entscheide: EntscheidStore;
+    take: (key: string) => boolean;
+    caller: (req: FastifyRequest) => string | undefined;
+  }
+): void {
+  const base = '/api/board/projekt/:projekt';
+  const known = (projekt: string) =>
+    KEY_RE.test(projekt) && deps.service.projects().list.some((p) => p.key === projekt);
+
+  app.post(`${base}/entscheid`, async (req, reply) => {
+    const from = deps.caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'decisions are recorded by a Codeman session (codeman agent board entscheid)'
+      );
+    }
+    const { projekt } = req.params as { projekt: string };
+    if (!known(projekt)) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `no project ${projekt}`);
+    }
+    const n = normalizeEntscheid((req.body ?? {}) as Record<string, unknown>);
+    if ('error' in n) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, n.error);
+    }
+    if (!deps.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
+    }
+    const s = ctx.sessions.get(from) as { name?: string } | undefined;
+    try {
+      const r = deps.entscheide.append(projekt, {
+        ...n,
+        erfasstVon: { session: from, name: s?.name || from.slice(0, 8) },
+        belegt: true,
+        herkunft: 'session',
+      });
+      if (r.neu) ctx.broadcast(BOARD_UPDATED_EVENT, { projekt, entscheid: r.entscheid.id });
+      return { success: true, data: r };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  app.get(`${base}/entscheide`, async (req, reply) => {
+    const { projekt } = req.params as { projekt: string };
+    if (!known(projekt)) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `no project ${projekt}`);
+    }
+    const q = (req.query ?? {}) as { bezug?: string; herkunft?: string; limit?: string; offset?: string };
+    const bezug = typeof q.bezug === 'string' && q.bezug ? q.bezug.trim().toLowerCase() : null;
+    if (bezug && !BEZUG_RE.test(bezug)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'bezug: wie ms:lv-06 oder karte:<uuid>');
+    }
+    let list = deps.entscheide.read(projekt);
+    if (bezug) list = list.filter((e) => e.bezug.includes(bezug));
+    if (q.herkunft) list = list.filter((e) => e.herkunft === q.herkunft);
+    const limit = Math.min(Math.max(Math.trunc(Number(q.limit)) || 200, 1), 10_000);
+    const offset = Math.max(Math.trunc(Number(q.offset)) || 0, 0);
+    return { success: true, data: { gesamt: list.length, entscheide: list.slice(offset, offset + limit) } };
+  });
+}

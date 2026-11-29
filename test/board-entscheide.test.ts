@@ -1,0 +1,202 @@
+/**
+ * @fileoverview Joe's recorded decisions (Stufe 1, Block 6): entscheide.jsonl per project, the
+ * route (session only, source required, never an approval), idempotency, and the bulk check over
+ * the extractor's candidates (dry run writes nothing, a second run adds nothing).
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { registerBoardRoutes } from '../src/web/routes/board-routes.js';
+import { BoardStore } from '../src/board/board-store.js';
+import { BoardService } from '../src/board/board-service.js';
+import { TwSource, type BoardConfig } from '../src/board/tw-source.js';
+import { sessionView } from '../src/board/board-wiring.js';
+import { loadProjects } from '../src/board/board-projects.js';
+import { EntscheidStore, kandidatQuelle, kandidatZuEntscheid } from '../src/board/board-entscheide.js';
+import { agentInbox } from '../src/web/agent-inbox.js';
+import { installRouteErrorHandler } from '../src/web/route-error-handler.js';
+import { httpStatusForErrorCode, type ApiErrorCode } from '../src/types.js';
+import { createMockRouteContext, type MockRouteContext } from './mocks/index.js';
+
+const W = 'aaaaaaaa-1111-4111-8111-111111111111';
+
+const kandidat = (id: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    id,
+    zitat: `Satz ${id}`,
+    quelle: `Next Steps.md:${id.length}`,
+    quelle_typ: 'wiki',
+    art_vorschlag: 'entscheidung',
+    datum: '2026-11-20',
+    belegt: true,
+    unklar: false,
+    unklar_grund: null,
+    vorschlag_bezug: ['level:6', 'ms:lv-06'],
+    ...extra,
+  });
+
+describe('Entscheide', () => {
+  let dir: string;
+  let ent: EntscheidStore;
+  let app: FastifyInstance;
+  let ctx: MockRouteContext;
+  const asW = { 'x-codeman-parent-session': W };
+  const asUi = { 'x-codeman-board-ui': '1', 'sec-fetch-site': 'same-origin' };
+
+  beforeEach(async () => {
+    agentInbox.resetForTests();
+    dir = mkdtempSync(join(tmpdir(), 'board-ent-'));
+    ent = new EntscheidStore(dir, { now: () => new Date('2026-11-29T12:00:00Z') });
+    app = Fastify({ logger: false });
+    ctx = createMockRouteContext({ sessionId: W });
+    (ctx.sessions.get(W) as unknown as { name: string }).name = 'welt-w2';
+    const cfg = { projekte: { neon: { name: 'Neon' }, landingpage: { name: 'LP' } } } as BoardConfig;
+    const store = new BoardStore(dir);
+    const service = new BoardService(
+      store,
+      new TwSource({ loadConfig: () => cfg }),
+      () => [...ctx.sessions.values()].map((x) => sessionView(x as never)),
+      Date.now,
+      () => loadProjects(cfg)
+    );
+    registerBoardRoutes(app, ctx as never, { store, service, entscheide: ent });
+    app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
+      const p = payload as { success?: unknown; errorCode?: unknown } | null;
+      if (p && p.success === false && reply.statusCode === 200 && typeof p.errorCode === 'string')
+        reply.code(httpStatusForErrorCode(p.errorCode as ApiErrorCode));
+      done(null, payload);
+    });
+    installRouteErrorHandler(app);
+    await app.ready();
+  });
+  afterEach(async () => {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const post = (payload: Record<string, unknown>, headers: Record<string, string> = asW, p = 'neon') =>
+    app.inject({ method: 'POST', url: `/api/board/projekt/${p}/entscheid`, headers, payload });
+
+  it('F1: POST writes to projekte/<p>/entscheide.jsonl with the session as recorder', async () => {
+    const r = await post({
+      wortlaut: 'Ampel bleibt rot',
+      quelle: 'mailbox:abc',
+      datum: '2026-11-29',
+      bezug: ['ms:lv-06'],
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    const d = (r.json() as { data: { neu: boolean; entscheid: Record<string, unknown> } }).data;
+    expect(d.neu).toBe(true);
+    expect(d.entscheid).toMatchObject({
+      wortlaut: 'Ampel bleibt rot',
+      art: 'entscheidung',
+      quelle: 'mailbox:abc',
+      datum: '2026-11-29',
+      bezug: ['ms:lv-06'],
+      erfasstVon: { session: W, name: 'welt-w2' },
+      belegt: true,
+      herkunft: 'session',
+    });
+    const file = join(dir, 'projekte', 'neon', 'entscheide.jsonl');
+    expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(1);
+    // The same source and wortlaut again: the existing entry, no second line.
+    const again = await post({ wortlaut: 'Ampel bleibt rot', quelle: 'mailbox:abc' });
+    expect((again.json() as { data: { neu: boolean } }).data.neu).toBe(false);
+    expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(1);
+    // The list, filtered by bezug.
+    const l = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/entscheide?bezug=ms:lv-06' });
+    expect((l.json() as { data: { gesamt: number } }).data.gesamt).toBe(1);
+    const none = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/entscheide?bezug=ms:lv-07' });
+    expect((none.json() as { data: { gesamt: number } }).data.gesamt).toBe(0);
+  });
+
+  it('F2: no wortlaut or no source → 400; approval and send-back → 400 (click only); no session → 403', async () => {
+    expect((await post({ quelle: 'mailbox:abc' })).statusCode).toBe(400);
+    expect((await post({ wortlaut: 'x' })).statusCode).toBe(400);
+    expect((await post({ wortlaut: 'x', quelle: 'hab ich gehört' })).statusCode).toBe(400);
+    for (const art of ['abnahme', 'nachbessern']) {
+      const r = await post({ wortlaut: 'passt', quelle: 'mailbox:abc', art });
+      expect(r.statusCode).toBe(400);
+      expect(r.body).toContain('Klick');
+    }
+    expect((await post({ wortlaut: 'x', quelle: 'mailbox:abc' }, asUi)).statusCode).toBe(403);
+    expect((await post({ wortlaut: 'x', quelle: 'mailbox:abc' }, asW, 'unbekannt')).statusCode).toBe(404);
+    expect(existsSync(join(dir, 'projekte', 'neon', 'entscheide.jsonl'))).toBe(false);
+  });
+
+  it('F3: bulk --trocken reports neu / schon da / abgelehnt and changes no file', async () => {
+    ent.append('neon', {
+      ...(kandidatZuEntscheid(JSON.parse(kandidat('ex-1'))) as never),
+      erfasstVon: null,
+    });
+    const file = ent.fileOf('neon');
+    const before = statSync(file);
+    const r = ent.bulk(
+      'neon',
+      [
+        kandidat('ex-1'),
+        kandidat('ex-2'),
+        kandidat('ex-3', { art_vorschlag: 'abnahme' }),
+        kandidat('ex-4', { quelle_typ: 'gerücht' }),
+        'kein json',
+        kandidat('ex-2'),
+      ],
+      true
+    );
+    expect(r.neu.map((x) => x.id)).toEqual(['ex-2']);
+    expect(r.schonDa.map((x) => x.id)).toEqual(['ex-1', 'ex-2']);
+    expect(r.abgelehnt.map((x) => [x.zeile, x.id])).toEqual([
+      [3, 'ex-3'],
+      [4, 'ex-4'],
+      [5, null],
+    ]);
+    const after = statSync(file);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.size).toBe(before.size);
+  });
+
+  it('F4: a real bulk run twice adds nothing the second time (quelle + id)', () => {
+    const lines = [kandidat('ex-1'), kandidat('ex-22'), kandidat('ex-333')];
+    expect(ent.bulk('neon', lines, false).neu).toHaveLength(3);
+    const second = ent.bulk('neon', lines, false);
+    expect(second.neu).toHaveLength(0);
+    expect(second.schonDa).toHaveLength(3);
+    expect(ent.read('neon')).toHaveLength(3);
+    expect(ent.read('neon')[0]).toMatchObject({
+      quelle: 'wiki:Next Steps.md:4',
+      externId: 'ex-1',
+      herkunft: 'extraktor',
+      bezug: ['ms:lv-06'],
+      bezugVorschlag: ['level:6'],
+      erfasstVon: null,
+    });
+  });
+
+  it('F5: an unclear candidate is stored as a proposal (belegt false), never as belegt', () => {
+    ent.bulk('neon', [kandidat('ex-9', { unklar: true, unklar_grund: 'kein Datum am Treffer', datum: null })], false);
+    ent.bulk('neon', [kandidat('ex-10', { art_vorschlag: 'unklar' })], false);
+    const [a, b] = ent.read('neon');
+    expect(a).toMatchObject({ belegt: false, unklarGrund: 'kein Datum am Treffer', datum: null });
+    expect(b).toMatchObject({ belegt: false, art: 'entscheidung', unklarGrund: 'art unklar' });
+  });
+
+  it('candidate sources: wiki → wiki:, git → commit:, the import gives tw:<uuid> itself', () => {
+    expect(kandidatQuelle({ quelle: 'a.md:3', quelle_typ: 'wiki' })).toBe('wiki:a.md:3');
+    expect(kandidatQuelle({ quelle: 'abc123', quelle_typ: 'git' })).toBe('commit:abc123');
+    const tw = 'tw:3f2a91c0-1111-4111-8111-000000000001';
+    expect(kandidatQuelle({ quelle: tw, quelle_typ: 'tw' })).toBe(tw);
+    expect(kandidatQuelle({ quelle: 'x', quelle_typ: 'sonstwas' })).toBeNull();
+    const k = kandidatZuEntscheid({
+      id: 'tw-3f2a91c0-1',
+      zitat: 'joe: so',
+      quelle: tw,
+      quelle_typ: 'tw',
+      belegt: true,
+      unklar: false,
+    });
+    expect(k).toMatchObject({ herkunft: 'import', belegt: true });
+  });
+});

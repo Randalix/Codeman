@@ -28,6 +28,7 @@ import {
   agentBoardEntscheidung,
   agentBoardMeilenstein,
   agentBoardMeilensteinInfo,
+  agentBoardEntscheid,
   parseTeile,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
@@ -348,6 +349,7 @@ describe('agent board commands', () => {
       'meilenstein',
       'titel',
       'neu',
+      'entscheid',
       'start',
       'stop',
       'warten',
@@ -1195,5 +1197,132 @@ describe('agent board cards (Stufe 1, ntask shape)', () => {
     expect(board.commands.find((x) => x.name() === 'fertig')!.options.some((o) => o.long === '--ohne-chips')).toBe(
       true
     );
+  });
+});
+
+describe('agent board entscheid (Stufe 1, Block 6)', () => {
+  const ENT = {
+    id: 'e1',
+    ts: '2026-11-29T10:00:00Z',
+    datum: '2026-11-29',
+    wortlaut: 'Ampel bleibt rot',
+    art: 'entscheidung',
+    quelle: 'mailbox:abc123',
+    bezug: ['ms:lv-06'],
+    bezugVorschlag: [],
+    erfasstVon: { session: 'x', name: 'welt-w2' },
+    belegt: true,
+    herkunft: 'session',
+  };
+
+  it('posts the decision word for word to the project (standard project when none is given)', async () => {
+    const x = seq(
+      { json: { success: true, data: { standard: 'neon' } } },
+      { json: { success: true, data: { entscheid: ENT, neu: true } } }
+    );
+    const code = await agentBoardEntscheid(x.d, {
+      zitat: '  Ampel bleibt rot ',
+      quelle: 'mailbox:abc123',
+      datum: '2026-11-29',
+      bezug: ['ms:lv-06'],
+    });
+    expect(code).toBe(BOARD_EXIT.ok);
+    expect(x.calls[1]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/projekt/neon/entscheid',
+      body: {
+        wortlaut: 'Ampel bleibt rot',
+        quelle: 'mailbox:abc123',
+        datum: '2026-11-29',
+        art: 'entscheidung',
+        bezug: ['ms:lv-06'],
+      },
+    });
+    expect(x.out[0]).toContain('Entscheid erfasst');
+  });
+
+  it('refuses before any request: no source, an approval as art, a bad date, a bulk real run', async () => {
+    for (const o of [
+      { zitat: 'x' },
+      { zitat: 'x', quelle: 'irgendwo' },
+      { zitat: 'x', quelle: 'mailbox:1', art: 'abnahme' },
+      { zitat: 'x', quelle: 'mailbox:1', datum: '2026-13-01' },
+      { zitat: 'x', quelle: 'mailbox:1', bezug: ['level:6'] },
+      { bulk: 'k.jsonl' },
+    ]) {
+      const x = deps({ json: { success: true } });
+      expect(await agentBoardEntscheid(x.d, { projekt: 'neon', ...o })).toBe(BOARD_EXIT.refused);
+      expect(x.calls).toHaveLength(0);
+    }
+  });
+
+  it('--bulk --trocken: checks the file against the project list, reports, writes nothing', async () => {
+    const x = seq({
+      json: {
+        success: true,
+        data: { gesamt: 1, entscheide: [{ ...ENT, quelle: 'wiki:Next Steps.md:3', externId: 'ex-1' }] },
+      },
+    });
+    const lines = [
+      {
+        id: 'ex-1',
+        zitat: 'Alt',
+        quelle: 'Next Steps.md:3',
+        quelle_typ: 'wiki',
+        art_vorschlag: 'entscheidung',
+        belegt: true,
+        unklar: false,
+      },
+      {
+        id: 'ex-2',
+        zitat: 'Neu',
+        quelle: 'abc1234',
+        quelle_typ: 'git',
+        art_vorschlag: 'vorgabe',
+        datum: '2026-11-20',
+        belegt: true,
+        unklar: false,
+      },
+      {
+        id: 'ex-3',
+        zitat: 'Passt',
+        quelle: 'x.md:1',
+        quelle_typ: 'wiki',
+        art_vorschlag: 'abnahme',
+        belegt: true,
+        unklar: false,
+      },
+      {
+        id: 'ex-4',
+        zitat: 'Vielleicht',
+        quelle: 'x.md:2',
+        quelle_typ: 'wiki',
+        art_vorschlag: 'unklar',
+        belegt: true,
+        unklar: true,
+        unklar_grund: 'kein Datum',
+      },
+    ]
+      .map((l) => JSON.stringify(l))
+      .join('\n');
+    x.d.json = true;
+    const code = await agentBoardEntscheid(x.d, {
+      projekt: 'neon',
+      bulk: 'k.jsonl',
+      trocken: true,
+      cwd: '/tmp',
+      readFile: () => `${lines}\nkaputt\n`,
+    });
+    expect(code).toBe(BOARD_EXIT.ok);
+    expect(x.calls).toHaveLength(1);
+    expect(x.calls[0]).toMatchObject({ method: 'GET', path: '/api/board/projekt/neon/entscheide?limit=10000' });
+    const r = JSON.parse(x.out[0]);
+    expect(r.neu).toEqual([
+      { zeile: 2, id: 'ex-2', belegt: true },
+      { zeile: 4, id: 'ex-4', belegt: false },
+    ]);
+    expect(r.schonDa).toEqual([{ zeile: 1, id: 'ex-1' }]);
+    expect(r.abgelehnt.map((a: { zeile: number }) => a.zeile)).toEqual([3, 5]);
+    expect(r.trocken).toBe(true);
   });
 });

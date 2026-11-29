@@ -7,6 +7,7 @@ import type { Session } from '../session.js';
 import { BoardStore } from './board-store.js';
 import { BoardService, type BoardSessionView } from './board-service.js';
 import { TwSource } from './tw-source.js';
+import { EntscheidStore } from './board-entscheide.js';
 import { MsInfoStore } from './board-ms-info.js';
 
 export function sessionView(s: Session): BoardSessionView {
@@ -24,6 +25,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
   store: BoardStore;
   service: BoardService;
   msInfo: MsInfoStore;
+  entscheide: EntscheidStore;
   koordinator: (projekt?: string | null) => BoardSessionView | null;
   gf: (projekt?: string | null) => BoardSessionView | null;
 } {
@@ -32,6 +34,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
   const service = new BoardService(store, new TwSource(), views);
   const msInfo = new MsInfoStore();
   service.msInfo = msInfo;
+  const entscheide = new EntscheidStore();
   // A card's first write lands in the project the board shows it in; unclear ones in _ohne.
   // A card the board does not know yet (a new draft without a project) goes to the standard one.
   store.projektFor = (task) => {
@@ -44,6 +47,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
     store,
     service,
     msInfo,
+    entscheide,
     koordinator: (projekt?: string | null) => service.koordinatorOf(projekt),
     gf: (projekt?: string | null) => service.gfOf(projekt),
   };
