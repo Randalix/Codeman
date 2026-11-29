@@ -479,3 +479,35 @@ describe('board copies of station files (kopie)', () => {
     expect(readdirSync(join(h.dir, 'files', T1))).toHaveLength(1);
   });
 });
+
+describe('board titel (Joe title)', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+  afterEach(async () => {
+    await h.app.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+  const titel = (text: unknown, headers: Record<string, string> = asAgent) =>
+    h.app.inject({ method: 'POST', url: `/api/board/3f2a/titel`, headers, payload: { text } });
+
+  it('any session sets it, newest wins, the card keeps the Taskwarrior title and shows the author', async () => {
+    expect((await titel('Ringe am Kegel weg')).statusCode).toBe(200);
+    expect((await titel('  Kegel ohne Ringe  ')).statusCode).toBe(200);
+    const card = (await h.app.inject({ method: 'GET', url: `/api/board/${T1}` })).json().data.card;
+    expect(card.title).toBe('Kegel-Ringe');
+    expect(card.titelJoe).toMatchObject({ text: 'Kegel ohne Ringe', autor: 'welt-w2' });
+    // Not a flow node, no owner change, no activity.
+    const flow = (await h.app.inject({ method: 'GET', url: `/api/board/${T1}` })).json().data.flow;
+    expect(flow.nodes.filter((n: { station: string }) => n.station === 'joetitel')).toHaveLength(0);
+  });
+
+  it('refuses a browser, over 80 characters, more than one line, empty', async () => {
+    expect((await titel('x', asUi)).statusCode).toBe(403);
+    expect((await titel('x'.repeat(81))).statusCode).toBe(400);
+    expect((await titel('a\nb')).statusCode).toBe(400);
+    expect((await titel('   ')).statusCode).toBe(400);
+    expect((await titel('x'.repeat(80))).statusCode).toBe(200);
+  });
+});

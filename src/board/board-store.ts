@@ -33,7 +33,7 @@ export const SYSTEM_STATIONS = ['annahme', 'erinnerung'] as const;
  * answer and "done" for one, and the server's delivery and "seen" records. They never make a
  * flow node and never change a card's owner or state.
  */
-export const COMMENT_STATIONS = ['kommentar', 'antwort', 'erledigt', 'zugestellt', 'gesehen'] as const;
+export const COMMENT_STATIONS = ['kommentar', 'antwort', 'erledigt', 'zugestellt', 'gesehen', 'joetitel'] as const;
 export const COMMENT_STATION_SET: ReadonlySet<string> = new Set(COMMENT_STATIONS);
 export type AgentStation = (typeof AGENT_STATIONS)[number];
 export type ClickStation = (typeof CLICK_STATIONS)[number];
@@ -66,6 +66,8 @@ export interface BoardPlan {
 
 export const MAX_TEXT_CHARS = 2000;
 export const MAX_TITLE_CHARS = 120;
+/** Joe's card title (`board titel`): everyday words, shown big above the Taskwarrior title. */
+export const MAX_JOE_TITLE_CHARS = 80;
 export const MAX_REFS = 10;
 export const MAX_ENTRIES_PER_PROBLEM = 300;
 export const MAX_PATH_CHARS = 1024;

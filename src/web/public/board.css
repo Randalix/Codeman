@@ -240,6 +240,16 @@
   font-weight: 600;
   line-height: 1.3;
 }
+.pb-tsub {
+  display: block;
+  margin: 0;
+  color: var(--pb-ink-2);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.pb-tby {
+  opacity: 0.8;
+}
 .pb-meta {
   display: flex;
   flex-wrap: wrap;

@@ -49,6 +49,7 @@ interface CardRow {
   owner: { name: string; session: { id: string; status: string } | null } | null;
   lastActivity: string | null;
   joeOk: boolean;
+  titelJoe?: { text: string; autor: string } | null;
 }
 
 interface FlowNodeRow {
@@ -124,7 +125,7 @@ export async function agentBoardLs(
   for (const c of cards) {
     out(
       deps,
-      `${c.task.slice(0, 8)}  ${stationMarks(c.dots)}  ${CATEGORY_WORD[c.category].padEnd(14)} ${ageOf(c.lastActivity, now).padStart(4)}  ${(c.owner?.name ?? '-').padEnd(14)} ${c.title}`
+      `${c.task.slice(0, 8)}  ${stationMarks(c.dots)}  ${CATEGORY_WORD[c.category].padEnd(14)} ${ageOf(c.lastActivity, now).padStart(4)}  ${(c.owner?.name ?? '-').padEnd(14)} ${c.titelJoe?.text ?? c.title}`
     );
   }
   return BOARD_EXIT.ok;
@@ -157,7 +158,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   const offen = (data.kommentare ?? []).filter((k) => k.status !== 'erledigt');
   out(
     deps,
-    `${c.task.slice(0, 8)} ${c.title} [${CATEGORY_WORD[c.category]}]${c.owner ? ` owner ${c.owner.name}` : ''}`
+    `${c.task.slice(0, 8)} ${c.titelJoe ? `${c.titelJoe.text} (TW: ${c.title})` : c.title} [${CATEGORY_WORD[c.category]}]${c.owner ? ` owner ${c.owner.name}` : ''}`
   );
   if (options.kurz) {
     // Two lines plus the open annotations: what an agent needs after a [Board] post.
@@ -226,6 +227,23 @@ export async function agentBoardAnmerkungen(deps: AgentDeps, options: { alle?: b
     deps,
     palette.muted('antworten: codeman agent board antwort <kid> "…" · erledigt: codeman agent board erledigt <kid>')
   );
+  return BOARD_EXIT.ok;
+}
+
+/** Joe's title for a card: a board entry only (Taskwarrior stays), newest wins. */
+export async function agentBoardTitel(deps: AgentDeps, task: string, text: string): Promise<number> {
+  const t = text.trim();
+  if (!t) return failWith(deps, 'titel is empty', BOARD_EXIT.refused);
+  if (t.length > 80) return failWith(deps, `titel has ${t.length} characters, at most 80`, BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(task)}/titel`,
+    body: { text: t },
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { task: string; titel: string };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else out(deps, `ok Titel (${d.task.slice(0, 8)}): ${d.titel}`);
   return BOARD_EXIT.ok;
 }
 
@@ -596,7 +614,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approval is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approval is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -615,7 +633,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = unknown[0] === 'abnahme' || unknown[0] === 'nachbessern';
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -669,6 +687,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       run(Boolean(opts.json), (deps) =>
         agentBoardKommentar(deps, { art: 'kommentar', id: task, text: words.join(' '), knoten: opts.knoten })
       )
+    );
+
+  board
+    .command('titel <task> <text...>')
+    .description(
+      "Joe's title for the card, everyday words, at most 80 characters (no hashes, file names or test names); shown big, the Taskwarrior title small below. Board only, Taskwarrior stays; the newest wins"
+    )
+    .option('--json', 'Machine-readable output')
+    .action((task: string, words: string[], opts: { json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardTitel(deps, task, words.join(' ')))
     );
 
   board

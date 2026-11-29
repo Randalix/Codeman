@@ -14,6 +14,7 @@ import {
   BOARD_EXIT,
   stationMarks,
   multipartFile,
+  agentBoardTitel,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -145,6 +146,20 @@ describe('agent board write', () => {
     expect(x.err[0]).toContain('Task nicht gefunden: 9777d3e4-ffff-0000-0000-000000000000');
   });
 
+  it('titel: one POST, refuses over 80 characters before any request', async () => {
+    const x = deps({ json: { success: true, data: { task: T1, titel: 'Kegel ohne Ringe' } } });
+    expect(await agentBoardTitel(x.d, '3f2a', 'Kegel ohne Ringe')).toBe(0);
+    expect(x.calls[0]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/3f2a/titel',
+      body: { text: 'Kegel ohne Ringe' },
+    });
+    expect(x.out).toEqual(['ok Titel (3f2a91c0): Kegel ohne Ringe']);
+    const y = deps({ json: {} });
+    expect(await agentBoardTitel(y.d, '3f2a', 'x'.repeat(81))).toBe(BOARD_EXIT.refused);
+    expect(y.calls).toHaveLength(0);
+  });
+
   it('multipartFile keeps quotes and line breaks out of the header', () => {
     const m = multipartFile('a"b\r\nc.png', 'image/png', Buffer.from('x'));
     expect(m.body.toString('latin1')).toContain('filename="a_b__c.png"');
@@ -261,6 +276,7 @@ describe('agent board commands', () => {
       'antwort',
       'erledigt',
       'kommentar',
+      'titel',
       'annehmen',
       'ursache',
       'befund',

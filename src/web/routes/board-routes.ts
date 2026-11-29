@@ -47,8 +47,10 @@ import {
   BoardRateLimiter,
   KOPIE_MIME,
   MAX_ANHANG_BYTES,
+  MAX_JOE_TITLE_CHARS,
   MAX_KARTE_BYTES,
   sniffOk,
+  textProblem,
   type AgentStation,
   type BoardStore,
 } from '../../board/board-store.js';
@@ -214,6 +216,53 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
       return { success: true, data: { id: entry.id, nr, task: r.task, station: entry.station } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // Joe's title for a card (`board titel`): one line, at most 80 characters, newest wins. A board
+  // entry only: Taskwarrior's description stays as it is (shown small below).
+  app.post('/api/board/:task/titel', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(ApiErrorCode.FORBIDDEN, 'titles come from a Codeman session (codeman agent board)');
+    }
+    const raw = (req.body as { text?: unknown } | null)?.text;
+    const text = typeof raw === 'string' ? raw.trim() : raw;
+    const why =
+      textProblem(text, MAX_JOE_TITLE_CHARS, 'titel') ??
+      (typeof text === 'string' && /[\n\t]/.test(text) ? 'titel must be one line' : null);
+    if (why) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, why);
+    }
+    const r = await deps.service.resolveForWrite(typed);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    try {
+      const { entry } = deps.store.append({
+        task: r.task,
+        station: 'joetitel',
+        text: text as string,
+        autor: {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
+      return { success: true, data: { id: entry.id, task: r.task, titel: entry.text } };
     } catch (err) {
       return storeError(err, reply);
     }

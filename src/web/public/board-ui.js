@@ -527,7 +527,8 @@ Object.assign(CodemanApp.prototype, {
       const btn = boardEl('button', 'pb-pcard');
       btn.type = 'button';
       btn.setAttribute('aria-current', String(c.task === b.task));
-      btn.append(boardEl('span', 'pb-t', c.title));
+      btn.append(boardEl('span', 'pb-t', c.titelJoe?.text || c.title));
+      if (c.titelJoe) btn.append(boardEl('span', 'pb-tsub', c.title));
       const dots = boardEl('span', 'pb-dots');
       c.dots.forEach((cls, i) => {
         const d = boardEl('i', cls);
@@ -591,7 +592,14 @@ Object.assign(CodemanApp.prototype, {
     const d = this._boardCurrent();
     if (!d) return;
     const c = d.card;
-    h.append(boardEl('h2', null, c.title));
+    h.append(boardEl('h2', null, c.titelJoe?.text || c.title));
+    if (c.titelJoe) {
+      // Joe's title above, Taskwarrior's (the technical one) small below, with who set the title.
+      const sub = boardEl('p', 'pb-tsub', c.title);
+      sub.title = `Titel gesetzt von ${c.titelJoe.autor}`;
+      sub.append(boardEl('span', 'pb-tby', ` · Titel von ${c.titelJoe.autor}`));
+      h.append(sub);
+    }
     const acts = boardEl('div', 'pb-actions');
     const w = d.flow.nodes.find((n) => n.state === 'wait');
     if (w) {

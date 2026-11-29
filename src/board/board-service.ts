@@ -63,6 +63,8 @@ export interface BoardCard {
   neuSeitAbnahme: boolean;
   /** Annotations not marked done yet. */
   offeneAnmerkungen: number;
+  /** The newest `board titel` (any session): shown big, the Taskwarrior title small below. */
+  titelJoe: { text: string; autor: string; ts: string } | null;
 }
 
 export interface BoardProjectView {
@@ -338,6 +340,7 @@ export class BoardService {
       entwurf: entwurf ?? (flow.plan ? task : null),
       neuSeitAbnahme: flow.neuSeitAbnahme,
       offeneAnmerkungen: openComments(deriveComments(all)).length,
+      titelJoe: joeTitle(all),
     };
   }
 
@@ -393,4 +396,10 @@ function maxIso(a: string | null, b: string | null): string | null {
   if (!a) return b;
   if (!b) return a;
   return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+/** The newest Joe title of a card (the newest entry wins, whoever wrote it). */
+function joeTitle(entries: BoardEntry[]): BoardCard['titelJoe'] {
+  const e = [...entries].reverse().find((x) => x.station === 'joetitel');
+  return e ? { text: e.text, autor: e.autor?.name ?? 'Board', ts: e.ts } : null;
 }
