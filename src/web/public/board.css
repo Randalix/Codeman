@@ -2,10 +2,6 @@
    variables prefixed --pb-, so nothing leaks into Codeman's own styles. Layout after the
    approved prototype: list | flow | detail; phones stack and the flow runs top to bottom. */
 
-.btn-problem-board--hidden {
-  display: none !important;
-}
-
 .pb-root {
   --pb-paper: #11171d;
   --pb-sheet: #182029;

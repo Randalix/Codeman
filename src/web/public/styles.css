@@ -2925,6 +2925,11 @@ html[data-header-stats] .header-system-stats .stat-item[hidden] {
   display: none !important;
 }
 
+/* Plan Board header button (downstream, board-ui.js): hidden until enabled in App-Einstellungen. */
+.btn-problem-board--hidden {
+  display: none !important;
+}
+
 /* Split-pane header button: hidden by default (opt-in via App Settings →
    Header & Panels → Header buttons → Split, `showSplitButton`). Pure
    client-side toggle applied by applyHeaderVisibilitySettings(). */
