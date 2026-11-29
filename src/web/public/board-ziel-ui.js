@@ -12,12 +12,15 @@
  *   _renderBoardFlow), the left column says where it comes from and what depends on it.
  *
  * "im Projekt zeigen" (board-fuerdich-ui.js) sets `_board.zielFokus`; the map then opens at the
- * card's area with its tile marked. Keys (outside text fields): Escape or "-" zooms out.
+ * card's area with its tile marked. Keys (outside text fields): Escape or "-" zooms out; on the
+ * map N opens "+ Aufgabe" (a draft prefilled from the area, to its lead or the coordinator) and
+ * P "+ Punkt" (a point of the area, Stufe 1, Block 6b+).
  * A milestone head opens its profile (Steckbrief, board-steckbrief-ui.js) as a panel.
  * Same rules as board-ui.js: server text only through textContent.
  *
  * @mixin Extends CodemanApp.prototype via Object.assign
  * @dependency board-ui.js (boardEl, boardAge, boardKurzTitelUi, BOARD_SVG_NS), board-media-ui.js (boardUrl),
+ *   board-plan-ui.js (boardPost, _boardModal, _boardOpenDraft),
  *   board-fuerdich-ui.js (_boardRenderView calls _boardRenderZiel, _boardFuerThumb)
  * @loadorder after board-fuerdich-ui.js
  */
@@ -41,6 +44,24 @@ function boardKurzTitel(t) {
 /** Attribute selector value (task uuids and area keys; CSS.escape where the browser has it). */
 function boardCssEsc(v) {
   return window.CSS?.escape ? window.CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&');
+}
+
+/** A point key from its name: lower case, umlauts spelled out, a suffix when it is taken. */
+function boardPunktKey(name, punkte) {
+  const base = String(name || '')
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 56);
+  if (!base) return null;
+  const taken = new Set((punkte || []).map((p) => p.key));
+  let key = base;
+  for (let i = 2; taken.has(key); i++) key = `${base}-${i}`;
+  return key;
 }
 
 function boardZielFarbe(f) {
@@ -179,6 +200,19 @@ Object.assign(CodemanApp.prototype, {
       zoom.append(z);
     });
     nav.append(zoom);
+    if (stufe < 3) {
+      const neu = (txt, title, fn) => {
+        const x = boardEl('button', 'pb-chip', txt);
+        x.type = 'button';
+        x.title = title;
+        x.onclick = fn;
+        return x;
+      };
+      nav.append(
+        neu('+ Aufgabe', 'Neue Aufgabe hier (Taste N)', () => this._boardZielNeuAufgabe()),
+        neu('+ Punkt', 'Neuer Punkt hier (Taste P)', () => this._boardZielNeuPunkt())
+      );
+    }
   },
 
   // ── Stufe 1: areas ───────────────────────────────────────────────────────
@@ -647,7 +681,133 @@ Object.assign(CodemanApp.prototype, {
       else this._boardZielGo(1);
       return true;
     }
-    // Card keys (j/k, a, n) act on the card view only.
-    return stufe < 3 && ['j', 'k', 'a', 'n'].includes(ev.key);
+    // N / P on the map: "+ Aufgabe" and "+ Punkt" where Joe stands (on the card view n is send back).
+    if (stufe < 3 && (ev.key === 'n' || ev.key === 'N')) {
+      this._boardZielNeuAufgabe();
+      return true;
+    }
+    if (stufe < 3 && (ev.key === 'p' || ev.key === 'P')) {
+      this._boardZielNeuPunkt();
+      return true;
+    }
+    // Card keys (j/k, a) act on the card view only.
+    return stufe < 3 && ['j', 'k', 'a'].includes(ev.key);
+  },
+
+  // ── + Aufgabe / + Punkt (keys N and P) ───────────────────────────────────
+
+  /** The area Joe stands in on the map (Stufe 2), or null; with its open milestones. */
+  _boardZielHier() {
+    const b = this._board;
+    const m = b.karte;
+    const stufe = this._boardZielStufe();
+    const area = stufe === 2 ? (m?.bereiche.find((x) => x.key === b.zielBereich) ?? null) : null;
+    const offen = (area ? area.meilensteine : stufe === 2 ? (m?.ohneBereich.meilensteine ?? []) : []).filter(
+      (x) => x.status !== 'fertig'
+    );
+    return { m, area, offen };
+  },
+
+  /** The live session a board.json name or id prefix means (the area's lead), or null. */
+  _boardZielSession(wer) {
+    const key = String(wer || '')
+      .trim()
+      .toLowerCase();
+    if (!key) return null;
+    const all = [...(this.sessions?.values?.() ?? [])];
+    const byName = all.filter((s) => (s.name || '').toLowerCase() === key);
+    if (byName.length) return { id: byName[0].id, name: byName[0].name };
+    const byId = key.length >= 8 ? all.filter((s) => s.id.startsWith(key)) : [];
+    return byId.length === 1 ? { id: byId[0].id, name: byId[0].name || byId[0].id.slice(0, 8) } : null;
+  },
+
+  _boardZielNeuAufgabe() {
+    const { m, area, offen } = this._boardZielHier();
+    const lead = area?.leitung ? this._boardZielSession(area.leitung) : null;
+    this._boardOpenDraft?.(null, {
+      projekt: m?.projekt ?? this._boardProjekt?.(),
+      abt: area?.abteilungen?.[0] ?? null,
+      meilensteine: offen.map((x) => ({ key: x.key, name: x.name })),
+      ms: offen.length === 1 ? offen[0].key : null,
+      an: lead,
+    });
+  },
+
+  /** "+ Punkt": a small dialog; the point lands in the area Joe stands in (or one he picks). */
+  async _boardZielNeuPunkt() {
+    const { m, area } = this._boardZielHier();
+    const projekt = m?.projekt ?? this._boardProjekt?.();
+    if (!projekt) return;
+    const body = this._boardModal('+ Punkt');
+    const form = boardEl('form', 'pb-form');
+    const field = (label, input) => {
+      const l = boardEl('label', 'pb-label', label);
+      l.append(input);
+      form.append(l);
+      return input;
+    };
+    const name = field('Name (eine Zeile)', boardEl('input', 'pb-input'));
+    name.maxLength = 120;
+    name.required = true;
+    const art = field('Art', boardEl('select', 'pb-input'));
+    for (const [k, t] of [
+      ['punkt', 'Punkt'],
+      ['unterpunkt', 'Unterpunkt'],
+      ['stelle', 'Stelle auf der Karte'],
+    ]) {
+      const o = boardEl('option', null, t);
+      o.value = k;
+      art.append(o);
+    }
+    const bereich = field('Bereich', boardEl('select', 'pb-input'));
+    bereich.append(boardEl('option', null, '– ohne –'));
+    bereich.options[0].value = '';
+    for (const x of m?.bereiche ?? []) {
+      const o = boardEl('option', null, x.name);
+      o.value = x.key;
+      bereich.append(o);
+    }
+    bereich.value = area?.key ?? '';
+    const eltern = field('Gehört zu (optional)', boardEl('select', 'pb-input'));
+    const fillEltern = (punkte) => {
+      eltern.replaceChildren(boardEl('option', null, '– nichts –'));
+      eltern.options[0].value = '';
+      for (const p of punkte.filter((x) => !bereich.value || x.bereich === bereich.value).slice(0, 200)) {
+        const o = boardEl('option', null, p.name);
+        o.value = p.key;
+        eltern.append(o);
+      }
+    };
+    let punkte = [];
+    fillEltern(punkte);
+    bereich.onchange = () => fillEltern(punkte);
+    const send = boardEl('button', 'pb-btn primary', 'Punkt anlegen');
+    send.type = 'submit';
+    form.append(send);
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const key = boardPunktKey(name.value, punkte);
+      if (!key) return this._boardToast('Der Name braucht Buchstaben oder Ziffern.');
+      send.disabled = true;
+      const r = await boardPost(`/api/board/projekt/${encodeURIComponent(projekt)}/punkt`, {
+        key,
+        name: name.value,
+        art: eltern.value && art.value === 'punkt' ? 'unterpunkt' : art.value,
+        ...(bereich.value ? { bereich: bereich.value } : {}),
+        ...(eltern.value ? { eltern: eltern.value } : {}),
+      });
+      if (!r.ok) {
+        send.disabled = false;
+        return this._boardToast(`Nicht gespeichert: ${r.error}`);
+      }
+      this._boardCloseModal();
+      this._boardToast(`Punkt „${r.data.punkt.name}“ angelegt.`);
+    };
+    body.append(form);
+    setTimeout(() => name.focus(), 0);
+    const d = await this._apiJson(`/api/board/projekt/${encodeURIComponent(projekt)}/punkte`).catch(() => null);
+    punkte = d?.punkte ?? [];
+    fillEltern(punkte);
+    if (area) eltern.value = '';
   },
 });

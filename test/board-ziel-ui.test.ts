@@ -496,4 +496,63 @@ describe('Zielkarte', () => {
     expect(hidden('pbApp')).toBe(false);
     expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('3 Schritte');
   });
+
+  it('N and P on the map: "+ Aufgabe" prefilled from the area (to its lead), "+ Punkt" in the area', async () => {
+    const lead = { leitung: 'welt-lead', abteilungen: ['welt'] };
+    const map = { ...karte, bereiche: karte.bereiche.map((a) => (a.key === 'welt' ? { ...a, ...lead } : a)) };
+    const { app, doc, toProjekt, click, key, tick } = await boot(map as typeof karte);
+    app.sessions.set('dddddddd-1111-4111-8111-111111111111', {
+      id: 'dddddddd-1111-4111-8111-111111111111',
+      name: 'welt-lead',
+    });
+    const win = doc.defaultView as unknown as { fetch: ReturnType<typeof vi.fn> };
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    win.fetch = vi.fn(async (url: string, o: { body?: string }) => {
+      const body = o?.body && typeof o.body === 'string' ? JSON.parse(o.body) : {};
+      calls.push({ url, body });
+      const data =
+        url === '/api/board/entwurf' ? { task: U(7) } : url.endsWith('/punkt') ? { punkt: { name: body.name } } : {};
+      return { ok: true, json: async () => ({ success: true, data }) };
+    });
+    await toProjekt();
+    await click('.pb-ziele [data-n="welt"]');
+    expect(texts(doc, '#pbKrumen .pb-chip').slice(-2)).toEqual(['+ Aufgabe', '+ Punkt']);
+    await key('N');
+    const modal = doc.querySelector('.pb-modal') as HTMLElement;
+    expect(modal.getAttribute('aria-label')).toBe('+ Aufgabe');
+    expect(modal.textContent).toContain('Geht an die Leitung des Bereichs: welt-lead.');
+    const selects = [...modal.querySelectorAll('select')] as HTMLSelectElement[];
+    const ms = selects.find((s) => [...s.options].some((o) => o.value === 'verkehr'))!;
+    expect([...ms.options].map((o) => o.value)).toEqual(['', 'verkehr', 'bruecke']);
+    ms.value = 'bruecke';
+    (modal.querySelector('input.pb-input') as HTMLInputElement).value = 'Brückengeländer';
+    (modal.querySelector('form') as HTMLFormElement).requestSubmit();
+    await tick();
+    await tick();
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/board/entwurf',
+      '/api/board/projekt/neon/beziehung',
+      `/api/board/${U(7)}/zuweisen`,
+    ]);
+    expect(calls[0].body).toMatchObject({ titel: 'Brückengeländer', abt: 'welt', projekt: 'neon' });
+    expect(calls[1].body).toEqual({ von: `karte:${U(7)}`, art: 'bezieht_sich_auf', nach: 'punkt:bruecke' });
+    expect(calls[2].body).toEqual({ an: 'dddddddd-1111-4111-8111-111111111111' });
+
+    calls.length = 0;
+    await click('#pbViews button:not([aria-pressed="true"])');
+    await toProjekt();
+    await click('.pb-ziele [data-n="welt"]');
+    await key('p');
+    const m2 = doc.querySelector('.pb-modal') as HTMLElement;
+    expect(m2.getAttribute('aria-label')).toBe('+ Punkt');
+    (m2.querySelector('input.pb-input') as HTMLInputElement).value = 'Kran am Hafen';
+    (m2.querySelector('form') as HTMLFormElement).requestSubmit();
+    await tick();
+    expect(calls).toEqual([
+      {
+        url: '/api/board/projekt/neon/punkt',
+        body: { key: 'kran-am-hafen', name: 'Kran am Hafen', art: 'punkt', bereich: 'welt' },
+      },
+    ]);
+  });
 });

@@ -107,11 +107,16 @@ Object.assign(CodemanApp.prototype, {
 
   // ── Draft form ───────────────────────────────────────────────────────────
 
-  /** New draft, or edit `card` (a draft not yet accepted). */
-  _boardOpenDraft(card) {
+  /**
+   * New draft, or edit `card` (a draft not yet accepted). `vor` (the project map's "+ Aufgabe", key
+   * N): the draft prefilled from where Joe stands: {projekt, abt, meilensteine: [{key, name}], ms,
+   * an: {id, name} | null}. Saved, it relates to the chosen milestone and goes to `an` (the area's
+   * lead), else to the coordinator.
+   */
+  _boardOpenDraft(card, vor) {
     const b = this._board;
     const editing = !!card;
-    const body = this._boardModal(editing ? 'Plan bearbeiten' : 'Neuer Plan');
+    const body = this._boardModal(editing ? 'Plan bearbeiten' : vor ? '+ Aufgabe' : 'Neuer Plan');
     const form = boardEl('form', 'pb-form');
     const field = (label, input) => {
       const l = boardEl('label', 'pb-label', label);
@@ -137,7 +142,7 @@ Object.assign(CodemanApp.prototype, {
     const abt = field('Abteilung', boardEl('select', 'pb-input'));
     const fillAbt = (keep) => {
       const p = projekte.find((x) => x.key === projekt.value);
-      const list = p ? p.abteilungen : BOARD_ABTEILUNGEN;
+      const list = p?.abteilungen ?? BOARD_ABTEILUNGEN;
       abt.replaceChildren(boardEl('option', null, '– offen –'));
       abt.options[0].value = '';
       for (const a of keep && !list.includes(keep) ? [...list, keep] : list) {
@@ -149,6 +154,30 @@ Object.assign(CodemanApp.prototype, {
     };
     fillAbt(null);
     projekt.onchange = () => fillAbt(abt.value || null);
+    let msSel = null;
+    if (vor) {
+      if (vor.projekt) projekt.value = vor.projekt;
+      fillAbt(vor.abt || null);
+      projekt.disabled = true;
+      if (vor.meilensteine?.length) {
+        msSel = field('Gehört zu Meilenstein', boardEl('select', 'pb-input'));
+        msSel.append(boardEl('option', null, '– keiner –'));
+        msSel.options[0].value = '';
+        for (const x of vor.meilensteine) {
+          const o = boardEl('option', null, x.name);
+          o.value = x.key;
+          msSel.append(o);
+        }
+        msSel.value = vor.ms || '';
+      }
+      form.append(
+        boardEl(
+          'p',
+          'pb-note',
+          vor.an ? `Geht an die Leitung des Bereichs: ${vor.an.name}.` : 'Geht an den Koordinator des Projekts.'
+        )
+      );
+    }
     const plan = editing ? card.plan : null;
     if (editing) {
       // Joe's own plan title, not a title an agent entry may have set on the card.
@@ -228,6 +257,18 @@ Object.assign(CodemanApp.prototype, {
         const u = await boardUpload(task, f);
         if (!u.ok) failed.push(`${f.name}: ${u.error}`);
       }
+      if (vor && projekt.value) {
+        if (msSel?.value) {
+          const z = await boardPost(`/api/board/projekt/${encodeURIComponent(projekt.value)}/beziehung`, {
+            von: `karte:${task}`,
+            art: 'bezieht_sich_auf',
+            nach: `punkt:${msSel.value}`,
+          });
+          if (!z.ok) failed.push(`Meilenstein: ${z.error}`);
+        }
+        const a = await boardPost(`/api/board/${encodeURIComponent(task)}/zuweisen`, vor.an ? { an: vor.an.id } : {});
+        if (!a.ok) failed.push(`Zuweisen: ${a.error}`);
+      }
       this._boardCloseModal();
       if (projekt.value) this._boardSetProjekt?.(projekt.value, true);
       b.task = task;
@@ -235,9 +276,7 @@ Object.assign(CodemanApp.prototype, {
       // In the project view the saved plan opens as its card (Stufe 3), not behind the map.
       if (b.view === 'projekt') b.zielStufe = 3;
       b.filter = 'alle';
-      this._boardToast(
-        failed.length ? `Plan gespeichert. Nicht hochgeladen: ${failed.join('; ')}` : 'Plan gespeichert.'
-      );
+      this._boardToast(failed.length ? `Plan gespeichert. Nicht geklappt: ${failed.join('; ')}` : 'Plan gespeichert.');
       await this.loadBoard();
     };
     body.append(form);
