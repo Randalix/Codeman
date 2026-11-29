@@ -87,6 +87,8 @@ export interface BoardRouteDeps {
   store: BoardStore;
   service: BoardService;
   limiter?: BoardRateLimiter;
+  /** `neu` budget (10 per hour per session); tests pass their own. */
+  limiterNeu?: BoardRateLimiter;
   nudger?: Pick<InboxNudger, 'schedule'>;
   /** Copy target for a rework whose owner sleeps, is gone or has no session (board.json `koordinator`). */
   koordinator?: (projekt?: string | null) => BoardSessionView | null;
@@ -137,6 +139,7 @@ export function clickOrigin(req: FastifyRequest): 'browser-ui' | 'api' {
 
 export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & EventPort, deps: BoardRouteDeps): void {
   const limiter = deps.limiter ?? new BoardRateLimiter();
+  const limiterNeu = deps.limiterNeu ?? new BoardRateLimiter(10, 60 * 60_000);
   /**
    * Copies uploaded but not yet named by an entry (id → who, which card, type, size). The CLI
    * names them right after the upload, or deletes them when its entry fails; the map only bounds
@@ -1117,7 +1120,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   registerBoardPlanRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
   registerBoardCommentRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
-  registerBoardKarteRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
+  registerBoardKarteRoutes(app, ctx, {
+    ...deps,
+    take: (key) => limiter.take(key),
+    takeNeu: (key) => limiterNeu.take(key),
+    caller,
+  });
   if (deps.msInfo)
     registerBoardMsRoutes(app, ctx, { ...deps, msInfo: deps.msInfo, take: (key) => limiter.take(key), caller });
 }

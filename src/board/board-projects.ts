@@ -31,6 +31,8 @@ export interface BoardProject {
   /** Working-directory fragments of the project's agents (assign list pre-filter). */
   ordner: string[];
   abteilungen: string[];
+  /** Session → department (`abteilungen_sessions`): name prefixes and exceptions by session id. */
+  abteilungenSessions: AbteilungenSessions;
   /** The project map (Zielkarte): areas, their milestones, the release path. Empty when board.json names none. */
   bereiche: BoardBereich[];
   meilensteine: BoardMeilenstein[];
@@ -176,6 +178,66 @@ export interface BoardProjects {
 
 export const KEY_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 
+/**
+ * Which department a session works in (board.json `projekte.<p>.abteilungen_sessions`):
+ *   { "praefixe": { "welt-": "welt", "gp-": "gameplay", … }, "ausnahmen": { "<session id>": "ui" } }
+ * An exception (full id or a prefix of 8+ characters) beats a name prefix; the longest prefix wins.
+ */
+export interface AbteilungenSessions {
+  praefixe: [string, string][];
+  ausnahmen: [string, string][];
+}
+
+/** Neon's prefix rules when board.json names none (Planer 95692430, 29.11.; werkmeister → plattform). */
+export const NEON_SESSION_PRAEFIXE: [string, string][] = [
+  ['welt-', 'welt'],
+  ['gp-', 'gameplay'],
+  ['gameplay-', 'gameplay'],
+  ['fahrzeuge-', 'fahrzeuge'],
+  ['ui-', 'ui'],
+  ['qa-', 'qa'],
+  ['plattform-', 'plattform'],
+  ['werkmeister', 'plattform'],
+];
+
+const PRAEFIX_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const AUSNAHME_RE = /^[0-9a-f-]{8,36}$/;
+
+function loadAbteilungenSessions(raw: unknown, abteilungen: string[], neon: boolean): AbteilungenSessions {
+  const known = (abt: unknown): abt is string => typeof abt === 'string' && abteilungen.includes(abt);
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  const pairs = (v: unknown, re: RegExp): [string, string][] =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.entries(v as Record<string, unknown>)
+          .map(([k, abt]) => [k.trim().toLowerCase(), abt] as const)
+          .filter((e): e is [string, string] => re.test(e[0]) && known(e[1]))
+          .slice(0, 50)
+      : [];
+  const praefixe =
+    o && 'praefixe' in o
+      ? pairs(o.praefixe, PRAEFIX_RE)
+      : neon
+        ? NEON_SESSION_PRAEFIXE.filter(([, a]) => known(a))
+        : [];
+  return { praefixe, ausnahmen: o ? pairs(o.ausnahmen, AUSNAHME_RE) : [] };
+}
+
+/** The department of a session in a project, or null (none recognized). */
+export function abteilungOf(
+  p: Pick<BoardProject, 'abteilungenSessions'>,
+  s: { id: string; name: string }
+): string | null {
+  const id = s.id.toLowerCase();
+  const ex = p.abteilungenSessions.ausnahmen.find(([k]) => id === k || (k.length >= 8 && id.startsWith(k)));
+  if (ex) return ex[1];
+  const name = s.name.trim().toLowerCase();
+  let best: [string, string] | null = null;
+  for (const r of p.abteilungenSessions.praefixe) {
+    if (name.startsWith(r[0]) && (!best || r[0].length > best[0].length)) best = r;
+  }
+  return best ? best[1] : null;
+}
+
 /** Neon's departments and folders, used when board.json names none (and for the old format). */
 export const NEON_DEFAULTS = {
   name: 'Neon Getaway',
@@ -211,6 +273,11 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
         twProjekt: str(p.tw_projekt) ?? (neon && !('tw_projekt' in p) ? NEON_DEFAULTS.twProjekt : null),
         ordner: ordner.length ? ordner : neon ? NEON_DEFAULTS.ordner : [],
         abteilungen: abteilungen.length ? abteilungen : neon ? NEON_DEFAULTS.abteilungen : [],
+        abteilungenSessions: loadAbteilungenSessions(
+          p.abteilungen_sessions,
+          abteilungen.length ? abteilungen : neon ? NEON_DEFAULTS.abteilungen : [],
+          neon
+        ),
         ...loadProjectMap(p),
       });
     }
@@ -226,6 +293,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
       twProjekt: NEON_DEFAULTS.twProjekt,
       ordner: NEON_DEFAULTS.ordner,
       abteilungen: NEON_DEFAULTS.abteilungen,
+      abteilungenSessions: { praefixe: NEON_SESSION_PRAEFIXE, ausnahmen: [] },
       bereiche: [],
       meilensteine: [],
       releasePfad: [],

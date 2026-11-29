@@ -9,8 +9,10 @@
  *   GET  /api/board/aufgaben              cards in ntask's task shape (board-ntask.ts), filtered
  *   GET  /api/board/aufgaben/:task        one card in that shape
  *
- * Writers: a Codeman session (the CLI) or the board UI. Who may write which card is checked in
- * board-rechte.ts (department rules). A new card with the same ns (ntask's idempotency key) in the
+ * Writers: a Codeman session (the CLI) or the board UI. Rights (plan §4, order not security): a
+ * session creates only in its department (board.json `abteilungen_sessions`), the coordinator
+ * anywhere; status/needs/tags by the owner, the department or the coordinator; assigning only by
+ * the coordinator or the board. `neu` is limited to 10 per hour per session. A new card with the same ns (ntask's idempotency key) in the
  * same project is not created twice: the existing one comes back with `neu: false`.
  */
 
@@ -22,10 +24,13 @@ import { UUID_RE, type BoardAuthor, type BoardEntry } from '../../board/board-st
 import { deriveKarte, normalizeKopf, STATUS_WERTE, TAG_RE, type StatusWert } from '../../board/board-karte.js';
 import { NTASK_MAX_LIMIT, nsHash, ntaskProjekt, toNtask, type NtaskTask } from '../../board/board-ntask.js';
 import { OHNE } from '../../board/board-paths.js';
+import { abteilungOf } from '../../board/board-projects.js';
 import { BOARD_UPDATED_EVENT, clickOrigin, resolveError, storeError, type BoardRouteDeps } from './board-routes.js';
 
 type Deps = BoardRouteDeps & {
   take: (key: string) => boolean;
+  /** `neu` has its own budget on top of `take` (10 per hour per session). */
+  takeNeu: (key: string) => boolean;
   caller: (req: FastifyRequest) => string | undefined;
 };
 
@@ -60,6 +65,35 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     reply.code(429);
     return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
   };
+  const refuse = (reply: FastifyReply, msg: string) => {
+    reply.code(403);
+    return createErrorResponse(ApiErrorCode.FORBIDDEN, msg);
+  };
+  const koordName = (projekt: string) => deps.service.koordinatorOf(projekt)?.name ?? 'kein Koordinator in board.json';
+  /** The session's department in a project; null = none recognized. */
+  const abtOf = (projekt: string, from: string): string | null => {
+    const p = deps.service.projects().list.find((x) => x.key === projekt);
+    return p ? abteilungOf(p, { id: from, name: ctx.sessions.get(from)?.name ?? '' }) : null;
+  };
+  const isKoord = (projekt: string, from: string) => deps.service.koordinatorOf(projekt)?.id === from;
+
+  /**
+   * Status, needs and tags (plan §4): the board, the owner, a session of the card's department, the
+   * project's coordinator. A card without a board head is left to the store (409).
+   */
+  const mayWrite = (task: string, from: string | null, reply: FastifyReply): unknown | null => {
+    if (!from) return null;
+    const z = deriveKarte(deps.store.read(task));
+    if (!z) return null;
+    const projekt = deps.store.projektOf(task) ?? OHNE;
+    if (z.zustaendig?.session === from || isKoord(projekt, from)) return null;
+    if (z.kopf.abt && abtOf(projekt, from) === z.kopf.abt) return null;
+    return refuse(
+      reply,
+      `this card belongs to ${z.kopf.abt ?? 'no department'} in ${projekt}: its owner, that department or the coordinator (${koordName(projekt)}) may change it`
+    );
+  };
+
   const bad = (reply: FastifyReply, msg: string) => {
     reply.code(400);
     return createErrorResponse(ApiErrorCode.INVALID_INPUT, msg);
@@ -121,9 +155,23 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       reply.code(404);
       return createErrorResponse(ApiErrorCode.NOT_FOUND, `braucht: unknown card ${unknown.join(', ')}`);
     }
+    // Only in one's own department (Joe's word); the coordinator anywhere; the board as Joe.
+    if (w.from && !isKoord(projekt, w.from) && p.abteilungen.length) {
+      const own = abtOf(projekt, w.from);
+      if (!own)
+        return refuse(
+          reply,
+          `no department of ${projekt} recognized for this session (board.json abteilungen_sessions): ask the coordinator (${koordName(projekt)}) to create the card or to add you`
+        );
+      if (own !== b.abt) return refuse(reply, `new cards only in your own department (${own}), not ${b.abt as string}`);
+    }
     // Idempotent as `ntask add`: the same title in the same project and department → that card.
     const same = ownCards(projekt).find((c) => deriveKarte(c.entries)?.kopf.ns === ns);
     if (same) return { success: true, data: { task: same.task, neu: false, ns } };
+    if (!deps.takeNeu(w.from ?? 'browser')) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many new cards from this session (10 per hour)');
+    }
     if (!deps.take(w.from ?? 'browser')) return limited(reply);
     const task = randomUUID();
     try {
@@ -153,6 +201,8 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       return bad(reply, `wert: ${STATUS_WERTE.join(', ')}`);
     const c = await ownCard((req.params as { task: string }).task, reply);
     if ('error' in c) return c.error;
+    const no = mayWrite(c.task, w.from, reply);
+    if (no) return no;
     if (!deps.take(w.from ?? 'browser')) return limited(reply);
     const status: { wert: StatusWert; grund?: unknown; ohneChips?: unknown } = { wert: b.wert as StatusWert };
     if (b.grund !== undefined) status.grund = b.grund;
@@ -190,6 +240,8 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       const b = (req.body ?? {}) as { add?: unknown; del?: unknown };
       const c = await ownCard((req.params as { task: string }).task, reply);
       if ('error' in c) return c.error;
+      const no = mayWrite(c.task, w.from, reply);
+      if (no) return no;
       if (what === 'braucht' && Array.isArray(b.add)) {
         const known = deps.service.knownIds();
         const unknown = b.add.filter((t) => typeof t === 'string' && UUID_RE.test(t) && !known.has(t));
@@ -227,6 +279,10 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     if (hits.length !== 1) return bad(reply, 'session: an 8-character session id of exactly one live session');
     const c = await ownCard((req.params as { task: string }).task, reply);
     if ('error' in c) return c.error;
+    // Assigning is the coordinator's (or Joe's in the board); `start` is how a session takes a card.
+    const projekt = deps.store.projektOf(c.task) ?? OHNE;
+    if (w.from && !isKoord(projekt, w.from))
+      return refuse(reply, `only the coordinator of ${projekt} (${koordName(projekt)}) or the board assigns a card`);
     if (!deps.take(w.from ?? 'browser')) return limited(reply);
     try {
       const s = hits[0];

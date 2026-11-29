@@ -13,7 +13,7 @@ import { BoardStore } from '../../src/board/board-store.js';
 import { BoardService } from '../../src/board/board-service.js';
 import { TwSource, type BoardConfig } from '../../src/board/tw-source.js';
 import { sessionView } from '../../src/board/board-wiring.js';
-import { loadProjects } from '../../src/board/board-projects.js';
+import { abteilungOf, loadProjects } from '../../src/board/board-projects.js';
 import { CHIPS } from '../../src/board/board-karte.js';
 import { nsHash, toNtask, twDate } from '../../src/board/board-ntask.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
@@ -23,6 +23,9 @@ import { createMockRouteContext, createMockSession, type MockRouteContext } from
 
 const OWNER = 'aaaaaaaa-1111-4111-8111-111111111111';
 const OTHER = 'bbbbbbbb-2222-4222-8222-222222222222';
+const KOORD = 'cccccccc-3333-4333-8333-333333333333';
+const STRAY = 'dddddddd-4444-4444-8444-444444444444';
+const UIW = 'eeeeeeee-5555-4555-8555-555555555555';
 const TW1 = '3f2a91c0-1111-4111-8111-000000000001';
 
 describe('board cards (routes)', () => {
@@ -34,6 +37,9 @@ describe('board cards (routes)', () => {
   const asUi = { 'x-codeman-board-ui': '1', 'sec-fetch-site': 'same-origin' };
   const asOwner = { 'x-codeman-parent-session': OWNER };
   const asOther = { 'x-codeman-parent-session': OTHER };
+  const asKoord = { 'x-codeman-parent-session': KOORD };
+  const asStray = { 'x-codeman-parent-session': STRAY };
+  const asUiW = { 'x-codeman-parent-session': UIW };
 
   beforeEach(async () => {
     agentInbox.resetForTests();
@@ -44,11 +50,25 @@ describe('board cards (routes)', () => {
     const o = createMockSession(OTHER) as unknown as { name: string };
     o.name = 'welt-w3';
     ctx.sessions.set(OTHER, o as never);
+    for (const [id, name] of [
+      [KOORD, 'neon-bk'],
+      [STRAY, 'hilfs-agent'],
+      [UIW, 'ui-meta-w1'],
+    ]) {
+      const x = createMockSession(id) as unknown as { name: string };
+      x.name = name;
+      ctx.sessions.set(id, x as never);
+    }
     store = new BoardStore(dir);
     cfg = {
       projekte: {
         neon: {
           name: 'Neon Getaway',
+          koordinator: KOORD,
+          abteilungen_sessions: {
+            praefixe: { 'welt-': 'welt', 'ui-': 'ui', 'kaputt-': 'kueche' },
+            ausnahmen: { [STRAY.slice(0, 8)]: 'ui' },
+          },
           abteilungen: ['welt', 'ui'],
           bereiche: [{ key: 'level', name: 'Level' }],
           meilensteine: [{ key: 'lv-06', bereich: 'level', name: 'Level 6' }],
@@ -188,17 +208,72 @@ describe('board cards (routes)', () => {
 
   it('zustaendig: one live session by its id', async () => {
     const { task } = await neu();
-    expect((await post(`/api/board/${task}/zustaendig`, { session: OTHER.slice(0, 8) })).statusCode).toBe(200);
+    expect((await post(`/api/board/${task}/zustaendig`, { session: OTHER.slice(0, 8) }, asKoord)).statusCode).toBe(200);
     expect((await show(task)).data).toMatchObject({ zustaendig: 'welt-w3' });
     expect((await show(task)).data.annotations.at(-1).description).toBe(`owner: ${OTHER.slice(0, 8)}`);
-    expect((await post(`/api/board/${task}/zustaendig`, { session: 'cccccccc' })).statusCode).toBe(400);
+    expect((await post(`/api/board/${task}/zustaendig`, { session: 'ffffffff' }, asKoord)).statusCode).toBe(400);
+  });
+
+  it('rights for neu (D1/D2): own department, exception beats prefix, none → names the coordinator', async () => {
+    expect((await post('/api/board/karte', { titel: 'R1', abt: 'welt' })).statusCode).toBe(200);
+    const fremd = await post('/api/board/karte', { titel: 'R2', abt: 'ui' });
+    expect(fremd.statusCode).toBe(403);
+    expect(fremd.json().error).toContain('own department (welt)');
+    expect((await post('/api/board/karte', { titel: 'R3', abt: 'ui' }, asUiW)).statusCode).toBe(200);
+    // hilfs-agent has no prefix, but its id is an exception → ui.
+    expect((await post('/api/board/karte', { titel: 'R4', abt: 'ui' }, asStray)).statusCode).toBe(200);
+    expect((await post('/api/board/karte', { titel: 'R5', abt: 'welt' }, asStray)).statusCode).toBe(403);
+    expect((await post('/api/board/karte', { titel: 'R7', abt: 'ui' }, asKoord)).statusCode).toBe(200);
+    expect((await post('/api/board/karte', { titel: 'R8', abt: 'ui' }, asUi)).statusCode).toBe(200);
+  });
+
+  it('a session without a department: neu refused naming the coordinator; comments still go (D1/D6)', async () => {
+    const id = 'abababab-6666-4666-8666-666666666666';
+    const x = createMockSession(id) as unknown as { name: string };
+    x.name = 'gast';
+    ctx.sessions.set(id, x as never);
+    const as = { 'x-codeman-parent-session': id };
+    const r = await post('/api/board/karte', { titel: 'G', abt: 'welt' }, as);
+    expect(r.statusCode).toBe(403);
+    expect(r.json().error).toContain('neon-bk');
+    const { task } = await neu('Mit Kommentar');
+    expect((await post(`/api/board/${task}/eintrag`, { station: 'notiz', text: 'Hinweis' }, as)).statusCode).toBe(200);
+  });
+
+  it('status/braucht/tags (D3): owner, same department, coordinator ok; another department 403', async () => {
+    const { task } = await neu('Rechte');
+    expect((await post(`/api/board/${task}/status`, { wert: 'aktiv' }, asOther)).statusCode).toBe(200);
+    const no = await post(`/api/board/${task}/tags`, { add: ['impl'] }, asUiW);
+    expect(no.statusCode).toBe(403);
+    expect(no.json().error).toContain('neon-bk');
+    expect((await post(`/api/board/${task}/status`, { wert: 'wartet', grund: 'x' }, asUiW)).statusCode).toBe(403);
+    expect((await post(`/api/board/${task}/tags`, { add: ['impl'] }, asKoord)).statusCode).toBe(200);
+    // The coordinator makes ui-meta-w1 the owner: now it may.
+    expect((await post(`/api/board/${task}/zustaendig`, { session: UIW.slice(0, 8) }, asKoord)).statusCode).toBe(200);
+    expect((await post(`/api/board/${task}/braucht`, { add: [TW1] }, asUiW)).statusCode).toBe(200);
+  });
+
+  it('zustaendig (D4): only the coordinator or the board', async () => {
+    const { task } = await neu('Zuweisen');
+    expect((await post(`/api/board/${task}/zustaendig`, { session: OTHER.slice(0, 8) })).statusCode).toBe(403);
+    expect((await post(`/api/board/${task}/zustaendig`, { session: OTHER.slice(0, 8) }, asUi)).statusCode).toBe(200);
+  });
+
+  it('neu: 10 per hour per session (D5); the same title again does not count', async () => {
+    for (let i = 0; i < 10; i++)
+      expect((await post('/api/board/karte', { titel: `L${i}`, abt: 'ui' }, asKoord)).statusCode).toBe(200);
+    expect((await post('/api/board/karte', { titel: 'L0', abt: 'ui' }, asKoord)).statusCode).toBe(200);
+    const r = await post('/api/board/karte', { titel: 'L10', abt: 'ui' }, asKoord);
+    expect(r.statusCode).toBe(429);
+    expect(r.json().error).toContain('10 per hour');
+    expect((await post('/api/board/karte', { titel: 'L10', abt: 'welt' })).statusCode).toBe(200);
   });
 
   it('list: ntask filters (abt, status, tag, projekt, limit, offset, seit_tage) and their limits', async () => {
     const a = await neu('A');
     const b = await neu('B', { tags: ['wartet_joe'] });
     await new Promise((r) => setTimeout(r, 3));
-    await post('/api/board/karte', { titel: 'C', abt: 'ui' });
+    await post('/api/board/karte', { titel: 'C', abt: 'ui' }, asUiW);
     await post(`/api/board/${b.task}/status`, { wert: 'fertig' }, asUi);
     const list = async (q = '') => (await app.inject({ method: 'GET', url: `/api/board/aufgaben${q}` })).json();
     expect((await list()).data.map((t: { description: string }) => t.description)).toEqual(['A', 'B', 'C']);
@@ -263,5 +338,32 @@ describe('ntask shape', () => {
     expect(t.annotations[2].description).toBe('Notiz 1');
     expect(t.entry).toBe('20261130T090000Z');
     expect(nsHash('Straße', 'neon.welt')).toBe(nsHash('STRASSE', 'neon.welt'));
+  });
+});
+
+describe('session → department (abteilungen_sessions)', () => {
+  it('longest prefix wins, an exception beats it, unknown departments are dropped, Neon defaults apply', () => {
+    const ps = loadProjects({
+      projekte: {
+        neon: {
+          abteilungen_sessions: {
+            praefixe: { 'welt-': 'welt', 'welt-ui-': 'ui', 'kaputt-': 'kueche' },
+            ausnahmen: { aaaaaaaa: 'qa', zz: 'qa' },
+          },
+        },
+        alt: { abteilungen: ['a'] },
+      },
+    } as never);
+    const neon = ps.list.find((p) => p.key === 'neon')!;
+    expect(abteilungOf(neon, { id: '11111111-0000', name: 'welt-w2' })).toBe('welt');
+    expect(abteilungOf(neon, { id: '11111111-0000', name: 'Welt-UI-3' })).toBe('ui');
+    expect(abteilungOf(neon, { id: 'aaaaaaaa-1111', name: 'welt-w2' })).toBe('qa');
+    expect(abteilungOf(neon, { id: '11111111-0000', name: 'kaputt-1' })).toBeNull();
+    expect(neon.abteilungenSessions.ausnahmen).toHaveLength(1);
+    const def = loadProjects({ projekte: { neon: {} } } as never).list[0];
+    expect(abteilungOf(def, { id: 'x', name: 'gp-w4' })).toBe('gameplay');
+    expect(abteilungOf(def, { id: 'x', name: 'werkmeister' })).toBe('plattform');
+    expect(abteilungOf(def, { id: 'x', name: 'hilfs-agent' })).toBeNull();
+    expect(abteilungOf(ps.list.find((p) => p.key === 'alt')!, { id: 'x', name: 'welt-w2' })).toBeNull();
   });
 });
