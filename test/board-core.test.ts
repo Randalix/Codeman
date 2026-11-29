@@ -38,6 +38,9 @@ const add = (station: AppendInput['station'], text: string, extra: Partial<Appen
   clock += 60_000;
   return store.append({ task: T1, station, text, autor: AUTOR, ...extra });
 };
+/** An agent's approval request (what changes for Joe, one question). */
+const ask = (aenderung = 'Kegel ohne Ringe', frage = 'Sind die Ringe weg?') =>
+  add('anfrage', frage, { refs: [FILE], anfrage: { aenderung, frage } });
 
 describe('BoardStore', () => {
   it('appends JSONL with 0600, numbers entries and reads them back', () => {
@@ -104,7 +107,7 @@ describe('BoardRateLimiter', () => {
 describe('deriveFlow', () => {
   const now = () => clock;
 
-  it('shows placeholders, then an open approval once evidence is complete', () => {
+  it('shows placeholders; complete evidence waits for the request; only the request opens the decision', () => {
     add('ursache', 'U');
     let f = deriveFlow(store.read(T1), { now: now() });
     expect(f.nodes.filter((n) => n.empty).map((n) => n.station)).toEqual(['befund', 'fix', 'beleg', 'abnahme']);
@@ -113,8 +116,34 @@ describe('deriveFlow', () => {
     add('fix', 'F', { refs: [COMMIT] });
     add('beleg', 'E', { refs: [FILE] });
     f = deriveFlow(store.read(T1), { now: now() });
-    expect(f.waitNodeId).toMatch(/^offen-/);
+    expect(f.waitNodeId).toBeNull();
+    expect(f.category).toBe('run');
+    expect(f.nodes.at(-1)).toMatchObject({ wartetAufAnfrage: true, empty: true });
+    const { entry } = ask();
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.waitNodeId).toBe(entry.id);
     expect(f.category).toBe('wait');
+    expect(f.dots.at(-1)).toBe('wait');
+    expect(f.nodes.find((n) => n.id === entry.id)).toMatchObject({
+      station: 'abnahme',
+      title: 'Kegel ohne Ringe',
+      text: 'Sind die Ringe weg?',
+      state: 'wait',
+    });
+  });
+
+  it('a newer request replaces the open one (kept as replaced); a decision closes it', () => {
+    add('beleg', 'E', { refs: [FILE] });
+    const a = ask().entry;
+    const b = ask('Kegel ohne Ringe, nachts', 'Passt es nachts?').entry;
+    let f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.waitNodeId).toBe(b.id);
+    expect(f.nodes.find((n) => n.id === a.id)).toMatchObject({ ersetzt: true });
+    expect(f.nodes.find((n) => n.id === a.id)?.state).toBeUndefined();
+    add('abnahme', 'Board-Abnahme', { autor: null, klick: { quelle: 'browser-ui' }, anfrageId: b.id });
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.category).toBe('ok');
+    expect(f.nodes.find((n) => n.state === 'ok')).toMatchObject({ anfrageId: b.id });
   });
 
   it('warns about a fix without commit, evidence without file and evidence older than the fix', () => {
@@ -138,6 +167,8 @@ describe('deriveFlow', () => {
     expect(f.nodes.find((n) => n.station === 'abnahme' && n.state === 'bad')).toBeTruthy();
     add('fix', 'F2', { refs: [COMMIT] });
     add('beleg', 'E2', { refs: [FILE] });
+    expect(deriveFlow(store.read(T1), { now: now() }).category).toBe('run');
+    ask();
     expect(deriveFlow(store.read(T1), { now: now() }).category).toBe('wait');
     add('abnahme', 'Board-Abnahme', { autor: null, ort: 'Board (Kopfzeile)', klick: { quelle: 'browser-ui' } });
     f = deriveFlow(store.read(T1), { now: now() });
@@ -148,22 +179,27 @@ describe('deriveFlow', () => {
     expect(ok?.klick).toBe('browser-ui');
   });
 
-  it('an approval holds for its beleg: a newer beleg reopens the decision as "neu seit Abnahme"', () => {
+  it('a beleg after an approval is "neu seit Abnahme" and waits for a new request, which sits below', () => {
     add('fix', 'F', { refs: [COMMIT] });
-    const { entry: e1 } = add('beleg', 'E1', { refs: [FILE] });
-    add('abnahme', 'Board-Abnahme', { autor: null, klick: { quelle: 'browser-ui' }, beleg: e1.id });
-    expect(store.read(T1).at(-1)?.beleg).toBe(e1.id);
+    add('beleg', 'E1', { refs: [FILE] });
+    const a = ask().entry;
+    add('abnahme', 'Board-Abnahme', { autor: null, klick: { quelle: 'browser-ui' }, anfrageId: a.id });
     let f = deriveFlow(store.read(T1), { now: now() });
     expect([f.category, f.neuSeitAbnahme]).toEqual(['ok', false]);
     add('beleg', 'E2', { refs: [FILE] });
     f = deriveFlow(store.read(T1), { now: now() });
+    expect([f.category, f.neuSeitAbnahme, f.waitNodeId]).toEqual(['run', true, null]);
+    expect(f.nodes.at(-1)?.text).toContain('neuer Beleg kam nach der letzten Abnahme');
+    const b = ask().entry;
+    f = deriveFlow(store.read(T1), { now: now() });
     expect(f.category).toBe('wait');
-    expect(f.neuSeitAbnahme).toBe(true);
-    expect(f.nodes.find((n) => n.id === f.waitNodeId)?.title).toContain('neu seit Abnahme');
-    // The open decision sits below the earlier approval, not on top of it.
     const okNode = f.nodes.find((n) => n.state === 'ok')!;
-    expect(f.nodes.find((n) => n.id === f.waitNodeId)!.lane).toBeGreaterThan(okNode.lane);
-    add('abnahme', 'Board-Abnahme', { autor: null, klick: { quelle: 'browser-ui' } });
+    expect(f.nodes.find((n) => n.id === b.id)!.lane).toBeGreaterThan(okNode.lane);
+    // A beleg while the request is open is marked.
+    add('beleg', 'E3', { refs: [FILE] });
+    f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.nodes.filter((n) => n.station === 'beleg').at(-1)?.neuSeitAnfrage).toBe(true);
+    add('abnahme', 'Board-Abnahme', { autor: null, klick: { quelle: 'browser-ui' }, anfrageId: b.id });
     f = deriveFlow(store.read(T1), { now: now() });
     expect([f.category, f.neuSeitAbnahme]).toEqual(['ok', false]);
   });

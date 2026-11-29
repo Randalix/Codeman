@@ -615,6 +615,9 @@ Object.assign(CodemanApp.prototype, {
         setTimeout(() => document.getElementById('pbReason')?.focus(), 0);
       };
       acts.append(a, r);
+    } else if (d.flow.nodes.some((n) => n.wartetAufAnfrage)) {
+      // Evidence without a request: no buttons, the agent must ask first.
+      acts.append(boardEl('span', 'pb-pill', 'wartet auf Abnahme-Anfrage des Agenten'));
     }
     const sid = c.owner?.session?.id;
     const go = boardEl('button', 'pb-btn', 'Zum Agenten ↗');
@@ -694,9 +697,11 @@ Object.assign(CodemanApp.prototype, {
         btn.style.gridRow = String(n.lane + 2);
       }
       const stl = boardEl('span', 'pb-st');
-      stl.append(boardEl('span', null, BOARD_ST_LABEL[n.station]));
+      stl.append(boardEl('span', null, n.anfrage ? 'Abnahme-Anfrage' : BOARD_ST_LABEL[n.station]));
       if (n.ts) stl.append(boardEl('span', 'pb-mono', boardTime(n.ts, false)));
       btn.append(stl, boardEl('span', 'pb-nt', n.title));
+      // The request's question right under "what changes": what Joe is asked to do.
+      if (n.anfrage) btn.append(boardEl('span', 'pb-nq', n.anfrage.frage));
       const nb = boardEl('span', 'pb-nb');
       const who = n.autor?.name ?? (n.via ? (n.station === 'plan' ? 'Joe' : 'Board-Klick') : null);
       if (who) nb.append(boardEl('span', null, n.via ? `${who} · ${n.via}` : who));
@@ -705,6 +710,13 @@ Object.assign(CodemanApp.prototype, {
       const anm = (d.kommentare || []).filter((k) => k.ref === n.id && k.status !== 'erledigt').length;
       if (anm) nb.append(boardEl('span', 'pb-anm-n', `💬 ${anm}`));
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
+      if (n.ersetzt) nb.append(boardEl('span', 'pb-pill', 'ersetzt'));
+      if (n.neuSeitAnfrage) nb.append(boardEl('span', 'pb-pill wait', 'neu seit Anfrage'));
+      if (n.anfrage?.uebersteuert?.length) {
+        const f = boardEl('span', 'pb-pill warn', '⚑ Prüfer übersteuert');
+        f.title = `Beanstandet: ${n.anfrage.uebersteuert.join(', ')}`;
+        nb.append(f);
+      }
       if (nb.childNodes.length) btn.append(nb);
       // Pictures and videos as a real preview (board-media-ui.js); the chips list only the rest.
       const shown = !n.empty && this._boardAppendNodeMedia?.(btn, n, d.card.task, media);
@@ -833,9 +845,18 @@ Object.assign(CodemanApp.prototype, {
       this._boardRenderPlanDetail(box, d, n);
       return;
     }
-    box.append(boardEl('div', 'pb-panel-h', `${BOARD_ST_LABEL[n.station]} · ${c.title}`));
-    box.append(boardEl('h3', null, n.title));
-    if (n.text) box.append(boardEl('p', 'pb-text', n.text));
+    box.append(
+      boardEl(
+        'div',
+        'pb-panel-h',
+        `${n.anfrage ? 'Abnahme-Anfrage' : BOARD_ST_LABEL[n.station]} · ${c.titelJoe?.text || c.title}`
+      )
+    );
+    if (n.anfrage) this._boardRenderAnfrage(box, d, n);
+    else {
+      box.append(boardEl('h3', null, n.title));
+      if (n.text) box.append(boardEl('p', 'pb-text', n.text));
+    }
     const kv = boardEl('dl', 'pb-kv');
     const row = (k, v) => {
       kv.append(boardEl('dt', null, k), boardEl('dd', null, v));
@@ -853,7 +874,8 @@ Object.assign(CodemanApp.prototype, {
     row('Task', c.task);
     box.append(kv);
 
-    const refs = n.refs || [];
+    // A request shows its pictures big above; its file paths are technique, not repeated here.
+    const refs = n.anfrage ? [] : n.refs || [];
     if (refs.length) {
       const r = boardEl('div', 'pb-refs');
       for (const f of refs) {
@@ -958,6 +980,51 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
+  /** An approval request in the detail pane: what changes, the question, the pictures big, technique small. */
+  _boardRenderAnfrage(box, d, n) {
+    const a = n.anfrage;
+    box.append(boardEl('p', 'pb-alabel', 'Was ändert sich für dich'), boardEl('h3', null, a.aenderung));
+    box.append(boardEl('p', 'pb-alabel', 'Was du tun sollst'), boardEl('p', 'pb-frage', a.frage));
+    if (n.ersetzt)
+      box.append(boardEl('p', 'pb-note', 'Ersetzt durch eine neuere Anfrage. Die Knöpfe gelten der neuesten.'));
+    const media = this._boardNodeMedia?.(n, d.card.task) ?? [];
+    if (media.length) {
+      const all = this._boardCardMedia(d.flow.nodes, d.card.task);
+      const g = boardEl('div', 'pb-abig');
+      media.forEach((m, k) => {
+        const el = boardEl(m.kind === 'video' ? 'video' : 'img', 'pb-abig-m');
+        if (m.kind === 'video') {
+          el.controls = true;
+          el.muted = true;
+          el.playsInline = true;
+          el.preload = 'metadata';
+        } else {
+          el.alt = m.name;
+          el.setAttribute('loading', 'lazy');
+          el.tabIndex = 0;
+          el.setAttribute('role', 'button');
+          const open = () => {
+            const at = all.findIndex((x) => x.nid === n.id && x.k === k);
+            this._boardOpenLightbox?.(all, Math.max(0, at));
+          };
+          el.onclick = open;
+          el.onkeydown = (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              open();
+            }
+          };
+        }
+        el.src = m.src;
+        g.append(el);
+      });
+      box.append(g);
+    }
+    if (a.technik) box.append(boardEl('p', 'pb-technik', `Technik: ${a.technik}`));
+    if (a.uebersteuert?.length)
+      box.append(boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${a.uebersteuert.join(', ')}`));
+  },
+
   _boardArmConfirm(btn, fn) {
     let armed = false;
     let timer;
@@ -983,17 +1050,14 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const task = b?.task;
     if (!task) return;
-    // An approval is for the evidence on screen: the server refuses it if a newer beleg arrived.
-    const beleg =
-      art === 'abnahme'
-        ? [...(this._boardCurrent()?.flow.nodes ?? [])].reverse().find((n) => n.station === 'beleg' && !n.empty)?.id
-        : undefined;
+    // A decision answers the request on screen: the server refuses it if a newer one arrived.
+    const anfrage = this._boardCurrent()?.flow.waitNodeId || undefined;
     let res;
     try {
       res = await fetch(`/api/board/${encodeURIComponent(task)}/klick`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Codeman-Board-Ui': '1' },
-        body: JSON.stringify({ art, ort, ...(text ? { text } : {}), ...(beleg ? { beleg } : {}) }),
+        body: JSON.stringify({ art, ort, ...(text ? { text } : {}), ...(anfrage ? { anfrage } : {}) }),
       });
     } catch {
       res = null;

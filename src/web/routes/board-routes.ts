@@ -55,6 +55,7 @@ import {
   type BoardStore,
 } from '../../board/board-store.js';
 import { sendFileBody } from './file-routes.js';
+import { anfrageProblem, jargonIn } from '../../board/joe-text.js';
 import type {
   BoardDetail,
   BoardList,
@@ -131,6 +132,23 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
    * its own size (an hour), it never deletes a file.
    */
   const pendingKopien = new Map<string, { task: string; from: string; mime: string; size: number; at: number }>();
+  /**
+   * The copies `refs` name: each one this session uploaded for this card (POST /kopie), named
+   * once, with the type and size the upload stored, so no plan attachment or other file passes
+   * as a copy. Null when one does not qualify.
+   */
+  const claimKopien = (refs: unknown[], task: string, from: string): string[] | null => {
+    const named: string[] = [];
+    for (const ref of refs) {
+      const k = (ref as { kopie?: { id?: unknown; mime?: unknown; size?: unknown } } | null)?.kopie;
+      if (k === undefined) continue;
+      const p = typeof k?.id === 'string' ? pendingKopien.get(k.id) : undefined;
+      if (!p || p.task !== task || p.from !== from || p.mime !== k.mime || p.size !== k.size) return null;
+      if (named.includes(k.id as string)) return null;
+      named.push(k.id as string);
+    }
+    return named;
+  };
   /** Bytes a card holds: its own files and its accepted draft's (plan attachments included). */
   const cardBytes = (task: string) => deps.service.fileTasks(task).reduce((n, t) => n + deps.store.filesBytes(t), 0);
   // The calling session: resolved like a spawn's parent, with the session's own owner so an
@@ -188,28 +206,13 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(e.code);
       return e.body;
     }
-    // A copy must be one this session uploaded for this card (POST /kopie), named once, with the
-    // type and size the upload stored: no plan attachment and no other file passes as a copy.
-    const named: string[] = [];
-    for (const ref of body.refs ?? []) {
-      const k = (ref as { kopie?: { id?: unknown; mime?: unknown; size?: unknown } } | null)?.kopie;
-      if (k === undefined) continue;
-      const p = typeof k?.id === 'string' ? pendingKopien.get(k.id) : undefined;
-      if (
-        !p ||
-        p.task !== r.task ||
-        p.from !== from ||
-        p.mime !== k.mime ||
-        p.size !== k.size ||
-        named.includes(k.id as string)
-      ) {
-        reply.code(400);
-        return createErrorResponse(
-          ApiErrorCode.INVALID_INPUT,
-          'ref kopie is not a copy this session uploaded for this card'
-        );
-      }
-      named.push(k.id as string);
+    const named = claimKopien(body.refs ?? [], r.task, from);
+    if (!named) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        'ref kopie is not a copy this session uploaded for this card'
+      );
     }
     if (!limiter.take(from)) {
       reply.code(429);
@@ -233,6 +236,101 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       for (const id of named) pendingKopien.delete(id);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
       return { success: true, data: { id: entry.id, nr, task: r.task, station: entry.station } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // An agent's approval request (`board abnahme`): what changes for Joe (≤ 80), what he should do
+  // (one question), at least one picture or video the board keeps a copy of, technique small.
+  // Only a request opens the decision; a newer one replaces the open one.
+  app.post('/api/board/:task/anfrage', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'requests come from a Codeman session (codeman agent board abnahme)'
+      );
+    }
+    const body = (req.body ?? {}) as {
+      aenderung?: unknown;
+      frage?: unknown;
+      technik?: unknown;
+      trotzdem?: unknown;
+      refs?: unknown;
+    };
+    const aenderung = typeof body.aenderung === 'string' ? body.aenderung.trim() : body.aenderung;
+    const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
+    const technik = typeof body.technik === 'string' ? body.technik.trim() || undefined : body.technik;
+    const shape = anfrageProblem(aenderung, frage, technik);
+    if (shape) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, shape);
+    }
+    const words = jargonIn(`${aenderung as string} ${frage as string}`);
+    if (words.length && body.trotzdem !== true) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `Fachbegriffe im Text für Joe: ${words.join(', ')} – in --technik schreiben (oder --trotzdem, dann markiert)`
+      );
+    }
+    if (!Array.isArray(body.refs)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'refs must be an array');
+    }
+    const r = await deps.service.resolveForWrite(typed);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    const named = claimKopien(body.refs, r.task, from);
+    if (!named) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        'ref kopie is not a copy this session uploaded for this card'
+      );
+    }
+    if (!named.some((id) => /^(image|video)\//.test(pendingKopien.get(id)?.mime ?? ''))) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        'eine Abnahme-Anfrage braucht mindestens ein Bild oder Video, das im Board gespeichert ist'
+      );
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    try {
+      const { entry, nr } = deps.store.append({
+        task: r.task,
+        station: 'anfrage',
+        text: frage as string,
+        refs: body.refs,
+        anfrage: {
+          aenderung,
+          frage,
+          ...(technik ? { technik } : {}),
+          ...(words.length ? { uebersteuert: words } : {}),
+        },
+        autor: {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        },
+      });
+      for (const id of named) pendingKopien.delete(id);
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
+      return {
+        success: true,
+        data: { id: entry.id, nr, task: r.task, ...(words.length ? { uebersteuert: words } : {}) },
+      };
     } catch (err) {
       return storeError(err, reply);
     }
@@ -439,7 +537,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   app.post('/api/board/:task/klick', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
-    const body = (req.body ?? {}) as { art?: unknown; text?: unknown; ort?: unknown; beleg?: unknown };
+    const body = (req.body ?? {}) as { art?: unknown; text?: unknown; ort?: unknown; anfrage?: unknown };
     // Any session header refuses, resolvable or not: a click never comes from an agent's CLI.
     if (parentHeader(req)) {
       reply.code(403);
@@ -465,13 +563,15 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return e.body;
     }
     const { card } = detail;
-    // Decide only what is open (evidence complete, nobody decided): no approval without
+    // Decide only what is open (an agent's request, nobody decided yet): no approval without
     // evidence, no second approval, no repeated rework.
     if (!detail.flow.waitNodeId) {
       reply.code(409);
       return createErrorResponse(
         ApiErrorCode.CONFLICT,
-        card.category === 'ok' ? 'already approved' : 'nothing to decide: evidence incomplete or already sent back'
+        card.category === 'ok'
+          ? 'already approved'
+          : 'nothing to decide: no open approval request from the agent, or already decided'
       );
     }
     if (!limiter.take('browser')) {
@@ -486,13 +586,15 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'already decided');
     }
-    // The decision is for the evidence on screen: a beleg that arrived since is not approved blind.
-    const lastBeleg = [...now.nodes].reverse().find((n) => n.station === 'beleg' && !n.empty)?.id;
-    // An approval names the beleg it saw (required once there is one); a rework click may omit it.
-    const mustBind = body.art === 'abnahme' && lastBeleg !== undefined;
-    if ((mustBind || typeof body.beleg === 'string') && body.beleg !== lastBeleg) {
+    // The decision answers the request on screen: a newer request is not approved blind. An
+    // approval names it; a rework click may omit it (it answers the open one).
+    const openId = now.waitNodeId;
+    if ((body.art === 'abnahme' || body.anfrage !== undefined) && body.anfrage !== openId) {
       reply.code(409);
-      return createErrorResponse(ApiErrorCode.CONFLICT, 'a new beleg arrived since this view: reload and look again');
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        'a newer approval request arrived since this view: reload and look again'
+      );
     }
     try {
       const { entry } = deps.store.append({
@@ -502,7 +604,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         autor: null,
         ort,
         klick: { quelle: clickOrigin(req), ...(typeof ua === 'string' ? { ua } : {}), ip: req.ip },
-        ...(body.art === 'abnahme' && lastBeleg ? { beleg: lastBeleg } : {}),
+        anfrageId: openId,
       });
       let posted: PostResult | null = null;
       let cc: PostResult | null = null;

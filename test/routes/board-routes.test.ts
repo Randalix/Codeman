@@ -103,11 +103,31 @@ describe('board routes', () => {
       headers: asAgent,
       payload: { station, text, refs },
     });
+  /** The agent's approval request with one stored picture; returns its id. */
+  const ask = async (aenderung = 'Kegel ohne Ringe', frage = 'Sind die Ringe weg?') => {
+    const m = multipartFile('l6.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+    const up = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/kopie',
+      payload: m.body,
+      headers: { ...asAgent, 'content-type': m.contentType },
+    });
+    const kopie = up.json().data.kopie;
+    const res = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/anfrage',
+      headers: asAgent,
+      payload: { aenderung, frage, refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }] },
+    });
+    expect(res.statusCode).toBe(200);
+    return res.json().data.id as string;
+  };
   const fill = async () => {
     await entry('ursache', 'U');
     await entry('befund', 'B');
     await entry('fix', 'F', [{ art: 'commit', sha: '9e1f2a7' }]);
     await entry('beleg', 'E', [{ art: 'datei', host: 'albus', pfad: '/x/a.mp4' }]);
+    return ask();
   };
 
   it('lists cards and shows one by prefix', async () => {
@@ -182,20 +202,16 @@ describe('board routes', () => {
   });
 
   it('click: approval records origin, UA and IP; a second approval is 409', async () => {
-    await fill();
-    const beleg = h.store
-      .read(T1)
-      .filter((e) => e.station === 'beleg')
-      .at(-1)!.id;
+    const anfrage = await fill();
     const r = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'abnahme', ort: 'Board (Kopfzeile)', beleg },
+      payload: { art: 'abnahme', ort: 'Board (Kopfzeile)', anfrage },
     });
     expect(r.json().data).toMatchObject({ art: 'abnahme', quelle: 'browser-ui', category: 'ok' });
     const e = h.store.read(T1).at(-1)!;
-    expect(e).toMatchObject({ station: 'abnahme', autor: null, ort: 'Board (Kopfzeile)' });
+    expect(e).toMatchObject({ station: 'abnahme', autor: null, ort: 'Board (Kopfzeile)', anfrageId: anfrage });
     expect(e.text).toMatch(/keine Freigabe für Merge\/Deploy\/Löschen/);
     expect(e.klick).toMatchObject({ quelle: 'browser-ui', ua: 'TestBrowser/1' });
     expect(typeof e.klick?.ip).toBe('string');
@@ -208,33 +224,43 @@ describe('board routes', () => {
     expect(again.statusCode).toBe(409);
   });
 
-  it('click: an approval names the beleg it saw; a beleg that arrived since is 409, the record keeps the id', async () => {
-    await fill();
-    const seen = h.store
-      .read(T1)
-      .filter((e) => e.station === 'beleg')
-      .at(-1)!.id;
-    await entry('beleg', 'E neu', [{ art: 'datei', host: 'albus', pfad: '/x/c.mp4' }]);
+  it('click: an approval answers the request it saw; a newer request is 409; a later beleg waits for a new request', async () => {
+    const seen = await fill();
+    const latest = await ask('Kegel ohne Ringe, auch nachts', 'Passt es jetzt auch nachts?');
     const stale = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'abnahme', beleg: seen },
+      payload: { art: 'abnahme', anfrage: seen },
     });
     expect(stale.statusCode).toBe(409);
-    const latest = h.store.read(T1).at(-1)!.id;
+    let flow = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.flow;
+    expect(flow.waitNodeId).toBe(latest);
+    expect(flow.nodes.find((n: { id: string }) => n.id === seen)).toMatchObject({ ersetzt: true });
     const ok = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'abnahme', beleg: latest },
+      payload: { art: 'abnahme', anfrage: latest },
     });
     expect(ok.statusCode).toBe(200);
-    expect(h.store.read(T1).at(-1)).toMatchObject({ station: 'abnahme', beleg: latest });
-    // A beleg after the approval: the decision is open again.
+    expect(h.store.read(T1).at(-1)).toMatchObject({ station: 'abnahme', anfrageId: latest });
+    // A beleg after the approval: marked, but nothing to decide until the agent asks again.
     await entry('beleg', 'E danach', [{ art: 'datei', host: 'albus', pfad: '/x/d.mp4' }]);
-    const card = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
-    expect(card).toMatchObject({ category: 'wait', neuSeitAbnahme: true });
+    const d = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+    expect(d.card).toMatchObject({ category: 'run', neuSeitAbnahme: true });
+    expect(d.flow.waitNodeId).toBeNull();
+    expect(d.flow.nodes.at(-1)).toMatchObject({
+      title: 'wartet auf Abnahme-Anfrage des Agenten',
+      wartetAufAnfrage: true,
+    });
+    // A beleg while a request is open is marked "neu seit Anfrage".
+    await ask();
+    await entry('beleg', 'E noch einer', [{ art: 'datei', host: 'albus', pfad: '/x/e.mp4' }]);
+    flow = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.flow;
+    expect(flow.nodes.filter((n: { station: string }) => n.station === 'beleg').at(-1)).toMatchObject({
+      neuSeitAnfrage: true,
+    });
   });
 
   it('click: without the UI marker, or cross-site, the origin is "api"', async () => {
@@ -249,6 +275,7 @@ describe('board routes', () => {
     // A new round of evidence opens the next decision.
     await entry('fix', 'F2', [{ art: 'commit', sha: 'a1b2c3d' }]);
     await entry('beleg', 'E2', [{ art: 'datei', host: 'albus', pfad: '/x/b.mp4' }]);
+    await ask();
     const r2 = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
@@ -325,7 +352,7 @@ describe('board routes', () => {
     expect(r.statusCode).toBe(403);
   });
 
-  it('click: nothing to decide without complete evidence, and no repeated rework', async () => {
+  it('click: nothing to decide without a request (evidence alone opens nothing), and no repeated rework', async () => {
     await entry('ursache', 'U');
     const early = await h.app.inject({
       method: 'POST',
@@ -343,28 +370,70 @@ describe('board routes', () => {
       headers: asUi,
       payload: { art: 'nachbessern', text: 'x' },
     };
+    expect((await h.app.inject(back)).statusCode).toBe(409);
+    await ask();
     expect((await h.app.inject(back)).statusCode).toBe(200);
     expect((await h.app.inject(back)).statusCode).toBe(409);
   });
 
   it('click: two racing approvals land once', async () => {
-    await fill();
-    const beleg = h.store
-      .read(T1)
-      .filter((e) => e.station === 'beleg')
-      .at(-1)!.id;
+    const anfrage = await fill();
     const req = {
       method: 'POST' as const,
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'abnahme', beleg },
+      payload: { art: 'abnahme', anfrage },
     };
-    // Without the beleg it saw, an approval is refused once a beleg exists.
+    // Without the request it saw, an approval is refused.
     const blind = await h.app.inject({ ...req, payload: { art: 'abnahme' } });
     expect(blind.statusCode).toBe(409);
     const codes = (await Promise.all([h.app.inject(req), h.app.inject(req)])).map((r) => r.statusCode).sort();
     expect(codes).toEqual([200, 409]);
     expect(h.store.read(T1).filter((e) => e.station === 'abnahme')).toHaveLength(1);
+  });
+
+  it('request: required fields, one question, a stored picture; jargon refused unless overridden (marked)', async () => {
+    const m = multipartFile('l6.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+    const kopie = async () =>
+      (
+        await h.app.inject({
+          method: 'POST',
+          url: '/api/board/3f2a/kopie',
+          payload: m.body,
+          headers: { ...asAgent, 'content-type': m.contentType },
+        })
+      ).json().data.kopie;
+    const post = async (p: Record<string, unknown>, withPic = true) =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/anfrage',
+        headers: asAgent,
+        payload: {
+          aenderung: 'Kegel ohne Ringe',
+          frage: 'Sind die Ringe weg?',
+          refs: withPic ? [{ art: 'datei', host: 'h', pfad: '/x/l6.png', kopie: await kopie() }] : [],
+          ...p,
+        },
+      });
+    expect((await post({ aenderung: '' })).statusCode).toBe(400);
+    expect((await post({ aenderung: 'x'.repeat(81) })).statusCode).toBe(400);
+    expect((await post({ frage: 'Passt das' })).statusCode).toBe(400);
+    expect((await post({ frage: 'Passt das? Und das?' })).statusCode).toBe(400);
+    expect((await post({}, false)).json().error).toMatch(/mindestens ein Bild oder Video/);
+    const jargon = await post({ aenderung: 'Fix in board-flow.ts (a1b2c3d)' });
+    expect(jargon.statusCode).toBe(400);
+    expect(jargon.json().error).toMatch(/Fachbegriffe im Text für Joe: .*board-flow\.ts/);
+    const forced = await post({ aenderung: 'Fix in board-flow.ts', trotzdem: true, technik: 'commit a1b2c3d' });
+    expect(forced.statusCode).toBe(200);
+    expect(h.store.read(T1).at(-1)).toMatchObject({
+      station: 'anfrage',
+      anfrage: { aenderung: 'Fix in board-flow.ts', technik: 'commit a1b2c3d', uebersteuert: ['board-flow.ts'] },
+    });
+    const card = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
+    expect(card.category).toBe('wait');
+    expect(
+      (await h.app.inject({ method: 'POST', url: '/api/board/3f2a/anfrage', headers: asUi, payload: {} })).statusCode
+    ).toBe(403);
   });
 
   it('click: rate limited in the browser pot, separate from agent entries', async () => {
@@ -381,7 +450,7 @@ describe('board routes', () => {
       payload: { art: 'abnahme' },
     });
     expect(r.statusCode).toBe(429);
-    expect(new Set(keys)).toEqual(new Set([AGENT, 'browser']));
+    expect(new Set(keys)).toEqual(new Set([AGENT, `${AGENT}:kopie`, 'browser']));
     expect(h.store.read(T1).some((e) => e.station === 'abnahme')).toBe(false);
   });
 });

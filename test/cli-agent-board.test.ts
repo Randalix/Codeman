@@ -15,6 +15,7 @@ import {
   stationMarks,
   multipartFile,
   agentBoardTitel,
+  agentBoardAbnahme,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -288,7 +289,7 @@ describe('agent board ls/show', () => {
 });
 
 describe('agent board commands', () => {
-  it('has no approval verb; "board abnahme" is refused with exit 4', async () => {
+  it('has no verb that approves; "board abnehmen"/"nachbessern" are refused with exit 4 (abnahme only asks)', async () => {
     const program = new Command().exitOverride();
     const agent = program.command('agent');
     let ran = false;
@@ -303,6 +304,7 @@ describe('agent board commands', () => {
       'antwort',
       'erledigt',
       'kommentar',
+      'abnahme',
       'titel',
       'annehmen',
       'ursache',
@@ -315,13 +317,109 @@ describe('agent board commands', () => {
     const origErr = console.error;
     console.error = () => {};
     try {
-      await program.parseAsync(['node', 'x', 'agent', 'board', 'abnahme', '3f2a', 'ok'], { from: 'node' });
-      expect(process.exitCode).toBe(BOARD_EXIT.refused);
+      for (const verb of ['abnehmen', 'nachbessern']) {
+        process.exitCode = 0;
+        await program.parseAsync(['node', 'x', 'agent', 'board', verb, '3f2a', 'ok'], { from: 'node' });
+        expect(process.exitCode).toBe(BOARD_EXIT.refused);
+      }
       expect(ran).toBe(false);
     } finally {
       console.error = origErr;
       process.exitCode = before;
     }
+  });
+});
+
+describe('agent board abnahme (ask Joe)', () => {
+  const KOPIE = { id: 'c0c0c0c0-1111-4222-8333-444455556666', mime: 'image/png', size: 8 };
+  function routed(
+    anfrage: { status: number; json: unknown },
+    kopie = { status: 200, json: { success: true, data: { kopie: KOPIE } } as unknown }
+  ) {
+    const calls: RequestOptions[] = [];
+    const out: string[] = [];
+    const err: string[] = [];
+    const d: AgentDeps = {
+      ctx: { apiUrl: 'http://localhost:1', selfId: 'aaaaaaaa-1111-4111-8111-111111111111' },
+      json: false,
+      now: () => 0,
+      io: { out: (l) => out.push(l), err: (l) => err.push(l) },
+      request: async (_ctx, o) => {
+        calls.push(o);
+        if (o.path.endsWith('/kopie')) return { status: kopie.status, text: '', json: kopie.json as never };
+        if (o.method === 'DELETE') return { status: 200, text: '', json: { success: true, data: {} } as never };
+        return { status: anfrage.status, text: '', json: anfrage.json as never };
+      },
+    };
+    return { d, calls, out, err };
+  }
+  const base = {
+    task: '3f2a',
+    aenderung: 'Kegel ohne Ringe',
+    frage: 'Sind die Ringe weg?',
+    dateien: ['l6.png'],
+    host: 'albus',
+    cwd: '/work',
+    fileExists: () => true,
+    fileSize: () => 8,
+    readFile: () => Buffer.from('89504e470d0a1a0a', 'hex'),
+  };
+  const ok = { status: 200, json: { success: true, data: { id: 'x', task: T1 } } };
+
+  it('copies the picture, then sends the request; one line back', async () => {
+    const x = routed(ok);
+    expect(await agentBoardAbnahme(x.d, { ...base, technik: 'commit a1b2c3d' })).toBe(0);
+    expect(x.calls.map((c) => c.path)).toEqual(['/api/board/3f2a/kopie', '/api/board/3f2a/anfrage']);
+    expect(x.calls[1].body).toEqual({
+      aenderung: 'Kegel ohne Ringe',
+      frage: 'Sind die Ringe weg?',
+      technik: 'commit a1b2c3d',
+      refs: [{ art: 'datei', host: 'albus', pfad: '/work/l6.png', kopie: KOPIE }],
+    });
+    expect(x.out).toEqual(['ok Abnahme-Anfrage (3f2a91c0) – 1 Bild(er) – Joe sieht sie unter „Wartet auf dich“']);
+  });
+
+  it('refuses before any request: jargon, two questions, too long, not a picture', async () => {
+    for (const bad of [
+      { aenderung: 'Fix in board-flow.ts' },
+      { frage: 'Passt das? Und das?' },
+      { aenderung: 'x'.repeat(81) },
+      { dateien: ['fahrt.log'] },
+    ]) {
+      const x = routed(ok);
+      expect(await agentBoardAbnahme(x.d, { ...base, ...bad })).toBe(BOARD_EXIT.refused);
+      expect(x.calls).toHaveLength(0);
+    }
+    const j = routed(ok);
+    await agentBoardAbnahme(j.d, { ...base, aenderung: 'Fix in board-flow.ts (a1b2c3d)' });
+    expect(j.err[0]).toContain('Fachbegriffe im Text für Joe: a1b2c3d, board-flow.ts');
+    // --trotzdem sends and the server marks it.
+    const t = routed({
+      status: 200,
+      json: { success: true, data: { id: 'x', task: T1, uebersteuert: ['board-flow.ts'] } },
+    });
+    expect(await agentBoardAbnahme(t.d, { ...base, aenderung: 'Fix in board-flow.ts', trotzdem: true })).toBe(0);
+    expect(t.calls[1].body?.trotzdem).toBe(true);
+    expect(t.out[0]).toContain('Prüfer übersteuert: board-flow.ts');
+  });
+
+  it('no picture could be stored: refused with the hint to shorten or send a still', async () => {
+    const x = routed(ok);
+    expect(await agentBoardAbnahme(x.d, { ...base, dateien: ['fahrt.mp4'], fileSize: () => 20 * 1024 * 1024 })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(x.calls).toHaveLength(0);
+    expect(x.err[0]).toContain('Video kürzen (unter 10 MB) oder ein Standbild schicken');
+  });
+
+  it('a refused request takes its copies back', async () => {
+    const x = routed({ status: 400, json: { success: false, errorCode: 'INVALID_INPUT', error: 'nope' } });
+    expect(await agentBoardAbnahme(x.d, base)).toBe(BOARD_EXIT.refused);
+    expect(x.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      'POST /api/board/3f2a/kopie',
+      'POST /api/board/3f2a/anfrage',
+      `DELETE /api/board/3f2a/kopie/${KOPIE.id}`,
+    ]);
   });
 });
 

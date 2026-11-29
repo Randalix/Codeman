@@ -15,8 +15,9 @@
  * `--task <uuid>` links a task created elsewhere.
  *
  * Answers are one line (`ok beleg #4 (3f2a91c0)`): the board never lands in an agent's
- * context whole. There is deliberately NO verb for approval or rework: those are Joe's clicks
- * in the browser, and the server refuses them from a session.
+ * context whole. There is deliberately NO verb for approving or rework: those are Joe's clicks
+ * in the browser, and the server refuses them from a session. `abnahme` only ASKS Joe (what
+ * changes for him, one question, a picture); his click answers it.
  *
  * Exit codes: 0 ok · 1 error · 3 unknown problem · 4 refused (input, ambiguous prefix) ·
  * 5 rate limit.
@@ -30,6 +31,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
 import { describeFailure, type AgentDeps } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
+import { anfrageProblem, jargonIn } from './board/joe-text.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
 export const BOARD_EXIT = { ok: 0, error: 1, unknown: 3, refused: 4, rateLimited: 5 } as const;
@@ -230,6 +232,95 @@ export async function agentBoardAnmerkungen(deps: AgentDeps, options: { alle?: b
   return BOARD_EXIT.ok;
 }
 
+export interface BoardAbnahmeOptions {
+  task: string;
+  aenderung: string;
+  frage: string;
+  dateien: string[];
+  technik?: string;
+  trotzdem?: boolean;
+  /** Injectable for tests. */
+  host?: string;
+  fileExists?: (p: string) => boolean;
+  fileSize?: (p: string) => number;
+  readFile?: (p: string) => Buffer;
+  cwd?: string;
+}
+
+/**
+ * Ask Joe to approve: checked here first (fields, one question, no jargon unless --trotzdem),
+ * then the pictures go into the board, then the request. A request without a stored picture is
+ * refused; a refused request takes its copies back.
+ */
+export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions): Promise<number> {
+  const aenderung = o.aenderung.trim();
+  const frage = o.frage.trim();
+  const technik = o.technik?.trim() || undefined;
+  const shape = anfrageProblem(aenderung, frage, technik);
+  if (shape) return failWith(deps, shape, BOARD_EXIT.refused);
+  const words = jargonIn(`${aenderung} ${frage}`);
+  if (words.length && !o.trotzdem) {
+    return failWith(
+      deps,
+      `Fachbegriffe im Text für Joe: ${words.join(', ')}. Sag in Alltagssprache, was sich für ihn ändert; Technik gehört in --technik (bei Fehlalarm: --trotzdem, das Board markiert es)`,
+      BOARD_EXIT.refused
+    );
+  }
+  const host = o.host ?? hostname();
+  const exists = o.fileExists ?? existsSync;
+  const files: string[] = [];
+  for (const d of o.dateien) {
+    const abs = resolvePath(o.cwd ?? process.cwd(), d);
+    if (!exists(abs)) return failWith(deps, `--datei not found here (${host}): ${abs}`, BOARD_EXIT.refused);
+    if (!KOPIE_TYPES[(abs.split('.').pop() ?? '').toLowerCase()]) {
+      return failWith(deps, `--datei ${abs}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)`, BOARD_EXIT.refused);
+    }
+    files.push(abs);
+  }
+  if (!files.length) return failWith(deps, 'abnahme braucht --datei <bild|video>', BOARD_EXIT.refused);
+  const notes: string[] = [];
+  const refs: Record<string, unknown>[] = [];
+  for (const abs of files) {
+    const c = await copyToBoard(deps, o.task, abs, o);
+    if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
+    refs.push({ art: 'datei', host, pfad: abs, ...(c && 'kopie' in c ? { kopie: c.kopie } : {}) });
+  }
+  const copies = refs.filter((r) => r.kopie);
+  if (!copies.length) {
+    return failWith(
+      deps,
+      `Kein Bild und kein Video ließ sich im Board speichern (${notes.join('; ')}). Video kürzen (unter 10 MB) oder ein Standbild schicken.`,
+      BOARD_EXIT.refused
+    );
+  }
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(o.task)}/anfrage`,
+    body: { aenderung, frage, ...(technik ? { technik } : {}), ...(o.trotzdem ? { trotzdem: true } : {}), refs },
+  });
+  if (!res.json?.success) {
+    for (const r of copies) {
+      await deps
+        .request(deps.ctx, {
+          method: 'DELETE',
+          path: `/api/board/${encodeURIComponent(o.task)}/kopie/${encodeURIComponent((r.kopie as { id: string }).id)}`,
+        })
+        .catch(() => null);
+    }
+    return failWith(deps, describeFailure(res), codeFor(res.status));
+  }
+  const d = res.json.data as { id: string; task: string; uebersteuert?: string[] };
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ ...d, kopien: copies.length, ...(notes.length ? { hinweise: notes } : {}) }));
+    return BOARD_EXIT.ok;
+  }
+  out(
+    deps,
+    `ok Abnahme-Anfrage (${d.task.slice(0, 8)}) – ${copies.length} Bild(er) – Joe sieht sie unter „Wartet auf dich“${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}`
+  );
+  return BOARD_EXIT.ok;
+}
+
 /** Joe's title for a card: a board entry only (Taskwarrior stays), newest wins. */
 export async function agentBoardTitel(deps: AgentDeps, task: string, text: string): Promise<number> {
   const t = text.trim();
@@ -319,7 +410,7 @@ async function copyToBoard(
   deps: AgentDeps,
   task: string,
   abs: string,
-  o: BoardWriteOptions
+  o: Pick<BoardWriteOptions, 'fileSize' | 'readFile'>
 ): Promise<{ kopie: Record<string, unknown> } | { note: string } | null> {
   const ext = (abs.split('.').pop() ?? '').toLowerCase();
   const mime = KOPIE_TYPES[ext];
@@ -627,7 +718,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approval is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -643,10 +734,10 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .argument('[unknown...]')
     .action((unknown: string[], opts: { abt?: string; haengt?: boolean; projekt?: string; json?: boolean }) => {
       if (unknown.length) {
-        const approval = unknown[0] === 'abnahme' || unknown[0] === 'nachbessern';
+        const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -700,6 +791,45 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       run(Boolean(opts.json), (deps) =>
         agentBoardKommentar(deps, { art: 'kommentar', id: task, text: words.join(' '), knoten: opts.knoten })
       )
+    );
+
+  board
+    .command('abnahme <task>')
+    .description(
+      'Ask Joe to approve: what changes for him and one question, in everyday words (no hashes, file names, test names or options; 1-2 sentences), plus at least one picture or video that shows what he approves. Technique goes to --technik. A newer request replaces the open one'
+    )
+    .requiredOption('--aenderung <text>', 'What changes for Joe, everyday words, at most 80 characters')
+    .requiredOption('--frage <text>', 'What Joe should do: exactly one question (ends with ?)')
+    .requiredOption(
+      '--datei <pfad>',
+      'Picture or video (png, jpg, webp, gif, mp4, webm; up to 10 MB), repeatable; copied into the board',
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option('--technik <text>', 'Technical detail (commit, branch, test), shown small')
+    .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (
+        task: string,
+        opts: {
+          aenderung: string;
+          frage: string;
+          datei: string[];
+          technik?: string;
+          trotzdem?: boolean;
+          json?: boolean;
+        }
+      ) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardAbnahme(deps, {
+            task,
+            aenderung: opts.aenderung,
+            frage: opts.frage,
+            dateien: opts.datei,
+            technik: opts.technik,
+            trotzdem: opts.trotzdem,
+          })
+        )
     );
 
   board

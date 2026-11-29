@@ -8,11 +8,19 @@
  * back edge from the rework node.
  *
  * The approval column is never set by an agent: it shows a board click (`abnahme`, with its
- * `ort`) or a rework click. The Taskwarrior tag `joe_ok` does not enter the flow at all: the
+ * `ort`) or a rework click. Only an agent's approval request (`anfrage`: what changes for Joe,
+ * one question, pictures) opens the decision; the newest open request is the one the buttons
+ * answer, an older one stays visible as replaced. Evidence alone opens nothing any more. The Taskwarrior tag `joe_ok` does not enter the flow at all: the
  * card shows it as a badge, DISPLAY ONLY until the app's protection on Albus is verified.
  */
 
-import { COMMENT_STATION_SET, type BoardAnhang, type BoardEntry, type BoardRef } from './board-store.js';
+import {
+  COMMENT_STATION_SET,
+  type BoardAnfrage,
+  type BoardAnhang,
+  type BoardEntry,
+  type BoardRef,
+} from './board-store.js';
 
 export const FLOW_STATIONS = ['plan', 'ursache', 'befund', 'fix', 'beleg', 'abnahme'] as const;
 export type FlowStation = (typeof FLOW_STATIONS)[number];
@@ -39,6 +47,16 @@ export interface FlowNode {
   klick?: 'browser-ui' | 'api';
   /** plan node: the draft's attachments. */
   anhaenge?: BoardAnhang[];
+  /** An agent's approval request (abnahme column). */
+  anfrage?: BoardAnfrage;
+  /** A request a newer one replaced (no buttons; stays in the history). */
+  ersetzt?: boolean;
+  /** A beleg written while a request was open. */
+  neuSeitAnfrage?: boolean;
+  /** Evidence is there but no request yet: no buttons, the agent has to ask first. */
+  wartetAufAnfrage?: boolean;
+  /** A decision: the request it answered. */
+  anfrageId?: string;
 }
 
 /** Where a draft stands: assigned (to whom, since when), accepted (by whom, which task). */
@@ -105,6 +123,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
   let lastActivity: string | null = null;
   let plan: PlanState | null = null;
   let neuSeitAbnahme = false;
+  let openReq: FlowNode | null = null;
 
   const parentsFor = (station: FlowStation): string[] => {
     for (let i = ix(station) - 1; i >= 0; i--) {
@@ -166,6 +185,32 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       }
       continue;
     }
+    if (e.station === 'anfrage') {
+      // A newer request replaces the open one; the old one stays in the history.
+      if (openReq) {
+        openReq.ersetzt = true;
+        delete openReq.state;
+      }
+      const k = stack.get('abnahme') ?? 0;
+      stack.set('abnahme', k + 1);
+      const node: FlowNode = {
+        id: e.id,
+        station: 'abnahme',
+        lane: laneBase + k,
+        parents: lastNodes(),
+        title: e.anfrage?.aenderung ?? 'Abnahme-Anfrage',
+        text: e.anfrage?.frage,
+        ts: e.ts,
+        autor: e.autor,
+        refs: e.refs,
+        state: 'wait',
+      };
+      if (e.anfrage) node.anfrage = e.anfrage;
+      nodes.push(node);
+      openReq = node;
+      roundApproved = false;
+      continue;
+    }
     if (e.station === 'nachbessern' || e.station === 'abnahme') {
       // Several decisions in one round (approved, then a new beleg, approved again) stack down.
       const k = stack.get('abnahme') ?? 0;
@@ -183,7 +228,9 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         via: e.ort ?? 'Board',
       };
       if (e.klick) node.klick = e.klick.quelle;
+      if (e.anfrageId) node.anfrageId = e.anfrageId;
       nodes.push(node);
+      openReq = null;
       if (e.station === 'abnahme') {
         roundApproved = true;
         neuSeitAbnahme = false;
@@ -221,6 +268,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       refs: e.refs,
     };
     if (text) node.text = text;
+    if (station === 'beleg' && openReq) node.neuSeitAnfrage = true;
     nodes.push(node);
     const list = byStation.get(station) ?? [];
     list.push(node);
@@ -241,7 +289,8 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
   if (pending) {
     pending.ueberfaellig = draftOpen && !!pending.assignedAt && now - Date.parse(pending.assignedAt) > PLAN_ACCEPT_MS;
   }
-  if (!roundApproved && !draftOpen) {
+  // An open request shows what is asked; "… fehlt" placeholders beside it would only confuse.
+  if (!roundApproved && !draftOpen && !openReq) {
     for (const s of roundStations) {
       if (ix(s) <= maxFilled) continue;
       const ph: FlowNode = {
@@ -268,19 +317,22 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
     (!lastFixTs || Date.parse(lastBeleg.ts ?? '') >= Date.parse(lastFixTs));
 
   // joe_ok from Taskwarrior is shown as a badge only (unverified): it never decides the flow.
-  if (!roundApproved && !draftOpen) {
+  const open = openReq as FlowNode | null;
+  if (open) waitNodeId = open.id;
+  else if (!roundApproved && !draftOpen) {
     if (evidenceComplete) {
-      waitNodeId = `offen-${round}`;
+      // Evidence alone opens nothing: the agent asks first (what changes, one question, a picture).
       nodes.push({
-        id: waitNodeId,
+        id: `offen-${round}`,
         station: 'abnahme',
         lane: laneBase + (stack.get('abnahme') ?? 0),
         parents: prev,
-        title: neuSeitAbnahme ? 'Abnahme offen · neu seit Abnahme' : 'Abnahme offen',
+        title: 'wartet auf Abnahme-Anfrage des Agenten',
         text: neuSeitAbnahme
-          ? 'Ein neuer Beleg kam nach der letzten Abnahme. Wartet auf Joe.'
-          : 'Beleg liegt vor. Wartet auf Joe.',
-        state: 'wait',
+          ? 'Ein neuer Beleg kam nach der letzten Abnahme. Der Agent muss noch fragen, was du abnehmen sollst.'
+          : 'Beleg liegt vor. Der Agent muss noch fragen, was du abnehmen sollst.',
+        empty: true,
+        wartetAufAnfrage: true,
       });
     } else {
       nodes.push({

@@ -27,7 +27,7 @@ export const AGENT_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'notiz'] as 
 /** Stations only the board's clicks write (browser): decisions, drafts and assignments. */
 export const CLICK_STATIONS = ['abnahme', 'nachbessern', 'plan', 'zuweisung'] as const;
 /** Stations with their own route or writer: an agent's acceptance, the server's reminder. */
-export const SYSTEM_STATIONS = ['annahme', 'erinnerung'] as const;
+export const SYSTEM_STATIONS = ['annahme', 'erinnerung', 'anfrage'] as const;
 /**
  * Annotations on a card (board-comments.ts): a comment (Joe's click or an agent's CLI call), an
  * answer and "done" for one, and the server's delivery and "seen" records. They never make a
@@ -139,6 +139,10 @@ export interface BoardEntry {
   klick?: BoardClickOrigin;
   /** abnahme: the beleg entry this approval is for (a newer beleg reopens the decision). */
   beleg?: string;
+  /** anfrage: an agent's approval request (its pictures are the entry's refs with copies). */
+  anfrage?: BoardAnfrage;
+  /** abnahme/nachbessern: the request this decision answers. */
+  anfrageId?: string;
   /** plan: the draft's fields. */
   plan?: BoardPlan;
   /** zuweisung: the session the draft was assigned to. */
@@ -153,6 +157,34 @@ export interface BoardEntry {
   post?: string;
   /** zugestellt: a re-send after the earlier post expired unread. */
   erneut?: boolean;
+}
+
+export interface BoardAnfrage {
+  /** What changes for Joe, everyday words, ≤ 80. */
+  aenderung: string;
+  /** What Joe should do: exactly one question. */
+  frage: string;
+  /** Technical detail, shown small. */
+  technik?: string;
+  /** The jargon check was overridden (`--trotzdem`): the words it found. */
+  uebersteuert?: string[];
+}
+
+function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
+  if (!raw || typeof raw !== 'object') return { error: 'anfrage must be an object' };
+  const a = raw as Record<string, unknown>;
+  const why =
+    textProblem(a.aenderung, 80, 'anfrage.aenderung') ??
+    textProblem(a.frage, 300, 'anfrage.frage') ??
+    (a.technik !== undefined ? textProblem(a.technik, 500, 'anfrage.technik') : null);
+  if (why) return { error: why };
+  const out: BoardAnfrage = { aenderung: a.aenderung as string, frage: a.frage as string };
+  if (typeof a.technik === 'string') out.technik = a.technik;
+  if (Array.isArray(a.uebersteuert)) {
+    const w = a.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));
+    if (w.length) out.uebersteuert = w.slice(0, 8);
+  }
+  return out;
 }
 
 export interface BoardClickOrigin {
@@ -313,6 +345,11 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     if (typeof e.klick.ip === 'string') entry.klick.ip = e.klick.ip;
   }
   if (typeof e.beleg === 'string') entry.beleg = e.beleg;
+  if (e.anfrage !== undefined) {
+    const a = normalizeAnfrage(e.anfrage);
+    if (!('error' in a)) entry.anfrage = a;
+  }
+  if (typeof e.anfrageId === 'string' && UUID_RE.test(e.anfrageId)) entry.anfrageId = e.anfrageId;
   if (typeof e.tw === 'string' && UUID_RE.test(e.tw)) entry.tw = e.tw;
   if (e.an && typeof e.an === 'object' && typeof e.an.session === 'string' && typeof e.an.name === 'string') {
     entry.an = { session: e.an.session, name: e.an.name };
@@ -338,6 +375,8 @@ export interface AppendInput {
   titel?: string;
   klick?: BoardClickOrigin;
   beleg?: string;
+  anfrage?: unknown;
+  anfrageId?: string;
   plan?: unknown;
   an?: { session: string; name: string };
   tw?: string;
@@ -505,6 +544,16 @@ export class BoardStore {
       if (!UUID_RE.test(input.tw)) throw new BoardInputError('tw must be a task uuid');
       entry.tw = input.tw;
     }
+    if (input.anfrage !== undefined) {
+      const a = normalizeAnfrage(input.anfrage);
+      if ('error' in a) throw new BoardInputError(a.error);
+      entry.anfrage = a;
+    }
+    if (input.anfrageId !== undefined) {
+      if (!UUID_RE.test(input.anfrageId)) throw new BoardInputError('anfrageId must be an entry id');
+      entry.anfrageId = input.anfrageId;
+    }
+    if (input.station === 'anfrage' && !entry.anfrage) throw new BoardInputError('anfrage needs its fields');
     if (input.plan !== undefined) {
       const p = normalizePlan(input.plan);
       if ('error' in p) throw new BoardInputError(p.error);
