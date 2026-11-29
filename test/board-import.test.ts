@@ -288,8 +288,15 @@ describe('idempotency', () => {
 });
 
 describe('decision candidates', () => {
-  it('writes joe annotations and the joe_ok tag word for word, with the date', () => {
+  it('without the option nothing is belegt, not even the exact joe: prefix', () => {
     const p = planImport(fixtureTasks(), store, { jetzt: NOW });
+    expect(p.kandidaten.length).toBe(4);
+    expect(p.kandidaten.every((k) => !k.belegt && k.unklar)).toBe(true);
+    expect(p.kandidaten.find((k) => k.id === 'tw-11111111-1')!.unklar_grund).toBe('Wrapper sichert Präfix nicht ab');
+  });
+
+  it('writes joe annotations and the joe_ok tag word for word, with the date', () => {
+    const p = planImport(fixtureTasks(), store, { jetzt: NOW, joePraefixBelegt: true });
     const ann = p.kandidaten.find((k) => k.id === 'tw-11111111-1')!;
     expect(ann).toMatchObject({
       id: 'tw-11111111-1',
@@ -436,10 +443,19 @@ describe('command line', () => {
     });
     expect(parseArgs(['--probe', '--echt', '--daten', '/d', '--tw', '/t'])).toHaveProperty('error');
     expect(parseArgs(['--daten', '/d', '--tw', '/t'])).toHaveProperty('error');
-    expect(parseArgs(['--echt', '--daten', '/d', '--tw', '/t', '--server-gestoppt', '--port', '3000'])).toMatchObject({
-      serverGestoppt: true,
-      port: 3000,
-    });
+    const full = [
+      '--echt',
+      '--daten',
+      '/d',
+      '--tw',
+      '/t',
+      '--server-gestoppt',
+      '--port',
+      '3000',
+      '--joe-praefix-belegt',
+    ];
+    expect(parseArgs(full)).toMatchObject({ serverGestoppt: true, port: 3000, joePraefixBelegt: true });
+    expect(parseArgs(full.slice(0, -1))).toMatchObject({ joePraefixBelegt: false });
     expect(parseArgs(['--probe', '--daten'])).toHaveProperty('error');
   });
 });

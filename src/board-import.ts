@@ -32,6 +32,8 @@ export interface CliArgs {
   serverGestoppt?: boolean;
   /** A port to probe: --echt refuses while something answers there. */
   port?: number;
+  /** Count the exact `joe: ` prefix as Joe's word (belegt); off unless the wrapper guards it. */
+  joePraefixBelegt?: boolean;
 }
 
 export function parseArgs(argv: readonly string[]): CliArgs | { error: string } {
@@ -41,12 +43,14 @@ export function parseArgs(argv: readonly string[]): CliArgs | { error: string } 
   let out = '';
   let serverGestoppt = false;
   let port: number | undefined;
+  let joePraefixBelegt = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--probe' || a === '--echt') {
       if (modus && modus !== a.slice(2)) return { error: '--probe and --echt exclude each other' };
       modus = a.slice(2) as 'probe' | 'echt';
     } else if (a === '--server-gestoppt') serverGestoppt = true;
+    else if (a === '--joe-praefix-belegt') joePraefixBelegt = true;
     else if (a === '--port') {
       const v = Number(argv[++i]);
       if (!Number.isInteger(v) || v < 1 || v > 65535) return { error: '--port needs a port number' };
@@ -63,7 +67,15 @@ export function parseArgs(argv: readonly string[]): CliArgs | { error: string } 
   if (!daten) return { error: '--daten <data-dir> is required' };
   if (!tw) return { error: '--tw <answers file> is required' };
   daten = resolve(daten);
-  return { modus, daten, tw: resolve(tw), out: out ? resolve(out) : join(daten, 'board-import'), serverGestoppt, port };
+  return {
+    modus,
+    daten,
+    tw: resolve(tw),
+    out: out ? resolve(out) : join(daten, 'board-import'),
+    serverGestoppt,
+    port,
+    joePraefixBelegt,
+  };
 }
 
 /** Why a real run must not start now, or null: the service is not declared stopped, or its pid file names a live process. */
@@ -110,7 +122,7 @@ export function runImport(args: CliArgs, now: () => Date = () => new Date()): Im
   const jetzt = now().toISOString();
   const quelle = { antworten: src.antworten, aufgaben: src.tasks.length, fehler: src.fehler };
   const neon = loadProjects(loadBoardConfig(join(args.daten, 'board.json'))).list.find((p) => p.key === 'neon');
-  const opts = { jetzt, abteilungen: neon?.abteilungen };
+  const opts = { jetzt, abteilungen: neon?.abteilungen, joePraefixBelegt: args.joePraefixBelegt };
   const plan = planImport(src.tasks, store, opts);
 
   mkdirSync(args.out, { recursive: true });
