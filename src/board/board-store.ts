@@ -52,6 +52,8 @@ export type BoardStation = AgentStation | ClickStation | SystemStation | Comment
 export const MAX_KIDS = 50;
 /** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
 export const MAX_COMMENTS_PER_PROBLEM = 300;
+/** Agent decisions and Joe titles per card, a pot of their own (Joe's comments keep theirs). */
+export const MAX_ASKS_PER_CARD = 200;
 
 /** Uploaded file of a draft; the bytes live in <board>/files/<task>/<id>. */
 export interface BoardAnhang {
@@ -579,9 +581,19 @@ export class BoardStore {
     // Three pots: flow entries; people's annotations; the server's delivery/seen records, which
     // are bounded by the annotations (one `gesehen`, at most two `zugestellt` each) and must never
     // fail, or a sent post would go unrecorded.
+    // Joe's answer to a decision is bounded by the decisions and must never fail either.
     const pot = (st: string) =>
-      st === 'zugestellt' || st === 'gesehen' ? 'system' : COMMENT_STATION_SET.has(st) ? 'comment' : 'flow';
+      st === 'zugestellt' || st === 'gesehen' || st === 'entschieden'
+        ? 'system'
+        : st === 'entscheidung' || st === 'joetitel'
+          ? 'ask'
+          : COMMENT_STATION_SET.has(st)
+            ? 'comment'
+            : 'flow';
     const mine = pot(input.station);
+    if (mine === 'ask' && existing.filter((e) => pot(e.station) === 'ask').length >= MAX_ASKS_PER_CARD) {
+      throw new BoardInputError(`card has ${MAX_ASKS_PER_CARD} decisions and titles already`, 'full');
+    }
     if (mine === 'flow' && existing.filter((e) => pot(e.station) === 'flow').length >= MAX_ENTRIES_PER_PROBLEM) {
       throw new BoardInputError(`problem has ${MAX_ENTRIES_PER_PROBLEM} entries already`, 'full');
     }

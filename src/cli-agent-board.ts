@@ -282,13 +282,17 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   if (!files.length) return failWith(deps, 'abnahme braucht --datei <bild|video>', BOARD_EXIT.refused);
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
+  const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
   for (const abs of files) {
     const c = await copyToBoard(deps, o.task, abs, o);
+    results.push(c);
     if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
     refs.push({ art: 'datei', host, pfad: abs, ...(c && 'kopie' in c ? { kopie: c.kopie } : {}) });
   }
   const copies = refs.filter((r) => r.kopie);
   if (!copies.length) {
+    const refused = copyRefusal(deps, o.task, results);
+    if (refused !== null) return refused;
     return failWith(
       deps,
       `Kein Bild und kein Video ließ sich im Board speichern (${notes.join('; ')}). Video kürzen (unter 10 MB) oder ein Standbild schicken.`,
@@ -342,6 +346,14 @@ export interface BoardEntscheidungOptions {
 export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidungOptions): Promise<number> {
   const frage = o.frage.trim();
   if (!frage) return failWith(deps, 'Frage fehlt', BOARD_EXIT.refused);
+  // `--option a=x b=y`: commander puts "b=y" into the question; say so instead of asking it.
+  const stray = frage.split(/\s+/).find((w) => /^[a-z0-9]{1,8}=/i.test(w));
+  if (stray)
+    return failWith(
+      deps,
+      `"${stray}" steht in der Frage: jede Option mit eigenem --option angeben`,
+      BOARD_EXIT.refused
+    );
   if (frage.length > MAX_FRAGE_CHARS || /[\n\t]/.test(frage))
     return failWith(deps, `Frage: eine Zeile, höchstens ${MAX_FRAGE_CHARS} Zeichen`, BOARD_EXIT.refused);
   const optionen: { key: string; text: string }[] = [];
@@ -383,10 +395,16 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
   }
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
+  const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
   for (const abs of files) {
     const c = await copyToBoard(deps, o.task, abs, o);
+    results.push(c);
     if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
     if (c && 'kopie' in c) refs.push({ art: 'datei', host, pfad: abs, kopie: c.kopie });
+  }
+  if (!refs.length) {
+    const refused = copyRefusal(deps, o.task, results);
+    if (refused !== null) return refused;
   }
   const res = await deps.request(deps.ctx, {
     method: 'POST',
@@ -506,7 +524,7 @@ async function copyToBoard(
   task: string,
   abs: string,
   o: Pick<BoardWriteOptions, 'fileSize' | 'readFile'>
-): Promise<{ kopie: Record<string, unknown> } | { note: string } | null> {
+): Promise<{ kopie: Record<string, unknown> } | { note: string; status?: number; notFound?: boolean } | null> {
   const ext = (abs.split('.').pop() ?? '').toLowerCase();
   const mime = KOPIE_TYPES[ext];
   if (!mime) return null;
@@ -536,9 +554,30 @@ async function copyToBoard(
     return { note: `${name}: Kopie nicht möglich (Server nicht erreichbar), nur Verweis gespeichert` };
   }
   if (res.json?.success) return { kopie: (res.json.data as { kopie: Record<string, unknown> }).kopie };
-  if (res.status === 409) return { note: 'Kartenlimit 50 MB erreicht, nur Verweis gespeichert' };
-  return { note: `${name}: Kopie nicht möglich (${describeFailure(res)}), nur Verweis gespeichert` };
+  if (res.status === 409) return { note: 'Kartenlimit 50 MB erreicht, nur Verweis gespeichert', status: 409 };
+  return {
+    note: `${name}: Kopie nicht möglich (${describeFailure(res)}), nur Verweis gespeichert`,
+    status: res.status,
+    ...(res.status === 404 && res.json?.errorCode === 'NOT_FOUND' ? { notFound: true } : {}),
+  };
 }
+
+/** A copy refused because the card is unknown or the session is throttled: the matching exit. */
+function copyRefusal(
+  deps: AgentDeps,
+  task: string,
+  results: ({ status?: number; notFound?: boolean } | object | null)[]
+): number | null {
+  const hit = results.find((c) => c && 'status' in c && (('notFound' in c && c.notFound) || c.status === 429)) as
+    | { status: number; notFound?: boolean }
+    | undefined;
+  if (!hit) return null;
+  if (hit.notFound) return failWith(deps, unknownTaskText(task), BOARD_EXIT.unknown);
+  return failWith(deps, 'zu viele Board-Einträge aus dieser Session (30 pro 10 min), später nochmal', codeFor(429));
+}
+
+const unknownTaskText = (task: string) =>
+  `Task nicht gefunden: ${task} – weder im Board noch in Taskwarrior (Tag problem). Erst über deinen Wrapper anlegen oder board annehmen.`;
 
 export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Promise<number> {
   const text = o.text.trim();
@@ -591,11 +630,7 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
     }
   }
   if (res.status === 404 && res.json?.errorCode === 'NOT_FOUND') {
-    return failWith(
-      deps,
-      `Task nicht gefunden: ${o.task} – weder im Board noch in Taskwarrior (Tag problem). Erst über deinen Wrapper anlegen oder board annehmen.`,
-      BOARD_EXIT.unknown
-    );
+    return failWith(deps, unknownTaskText(o.task), BOARD_EXIT.unknown);
   }
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
   const d = res.json.data as { nr: number; task: string; station: string };

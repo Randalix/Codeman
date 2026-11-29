@@ -725,6 +725,7 @@ Object.assign(CodemanApp.prototype, {
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
       if (n.ersetzt) nb.append(boardEl('span', 'pb-pill', 'ersetzt'));
       if (n.neuSeitAnfrage) nb.append(boardEl('span', 'pb-pill wait', 'neu seit Anfrage'));
+      if (n.fixSeitAnfrage) nb.append(boardEl('span', 'pb-pill warn', 'Fix nach der Anfrage'));
       if (n.anfrage?.uebersteuert?.length) {
         const f = boardEl('span', 'pb-pill warn', '⚑ Prüfer übersteuert');
         f.title = `Beanstandet: ${n.anfrage.uebersteuert.join(', ')}`;
@@ -1000,6 +1001,14 @@ Object.assign(CodemanApp.prototype, {
     box.append(boardEl('p', 'pb-alabel', 'Was du tun sollst'), boardEl('p', 'pb-frage', a.frage));
     if (n.ersetzt)
       box.append(boardEl('p', 'pb-note', 'Ersetzt durch eine neuere Anfrage. Die Knöpfe gelten der neuesten.'));
+    if (n.fixSeitAnfrage)
+      box.append(
+        boardEl(
+          'p',
+          'pb-note',
+          'Nach dieser Anfrage hat der Agent noch etwas geändert. Die Bilder zeigen vielleicht den alten Stand.'
+        )
+      );
     const media = this._boardNodeMedia?.(n, d.card.task) ?? [];
     if (media.length) {
       const all = this._boardCardMedia(d.flow.nodes, d.card.task);

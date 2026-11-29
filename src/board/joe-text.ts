@@ -8,7 +8,7 @@ const PATTERNS: RegExp[] = [
   // Commit hashes: 7+ hex with at least one digit and one letter.
   /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi,
   // Paths and branches: a/b, ./x, ~/x, /abs/path, feat/…
-  /(?:^|[\s(„"'])((?:~|\.{1,2})?\/[\w.@-]+(?:\/[\w.@-]+)*|[\w.@-]+\/[\w.@/-]+)/g,
+  /(?:^|[\s(„"'])((?:~|\.{1,2})?\/[\wäöüÄÖÜß.@-]+(?:\/[\wäöüÄÖÜß.@-]+)*|[\wäöüÄÖÜß.@-]+\/[\wäöüÄÖÜß.@/-]+)/g,
   // File names with a technical extension.
   /\b[\w-]+\.(?:ts|tsx|js|mjs|cjs|jsx|json|ya?ml|toml|md|sh|py|rs|go|c|h|cpp|hpp|css|html|log|txt|png|jpe?g|webp|gif|mp4|webm|svg|glsl|wgsl|lock|cfg|conf|ini|env)\b/gi,
   // Test names.
@@ -23,6 +23,21 @@ const PATTERNS: RegExp[] = [
   /`[^`]+`|\b\w+\(\)/g,
 ];
 
+const BRANDS = new Set([
+  'youtube',
+  'powerpoint',
+  'macbook',
+  'mcdonald',
+  'whatsapp',
+  'paypal',
+  'linkedin',
+  'playstation',
+  'airpods',
+  'imac',
+  'macos',
+  'ios',
+]);
+
 /** The technical-looking words in `text` (unique, in order, at most 8). */
 export function jargonIn(text: string): string[] {
   const out: string[] = [];
@@ -30,8 +45,10 @@ export function jargonIn(text: string): string[] {
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
       const w = (m[1] ?? m[0]).trim();
-      // "und/oder", "Tag/Nacht": two plain words are everyday German, not a path.
-      if (/^[a-zäöüß]+\/[a-zäöüß]+$/i.test(w)) continue;
+      // "und/oder", "Tag/Nacht/Dämmerung", "1/3", "24/7", "Urlaub/2025": plain words and numbers.
+      if (/^[a-zäöüß0-9]+(?:\/[a-zäöüß0-9]+){1,2}$/i.test(w)) continue;
+      // Brand names with an inner capital (iPhone, eBay, YouTube) are everyday words.
+      if (/^[a-z][A-Z]/.test(w) || BRANDS.has(w.toLowerCase())) continue;
       if (w && !out.includes(w)) out.push(w);
     }
   }
@@ -53,7 +70,10 @@ export function anfrageProblem(aenderung: unknown, frage: unknown, technik: unkn
   const f = frage.trim();
   if (f.length > MAX_FRAGE_CHARS) return `--frage hat ${f.length} Zeichen, höchstens ${MAX_FRAGE_CHARS}`;
   if (/[\n\t]/.test(f)) return '--frage muss eine Zeile sein';
-  if (!f.endsWith('?') || f.indexOf('?') !== f.length - 1) return '--frage muss genau eine Frage sein (ein ? am Ende)';
+  // A closing quote or bracket after the question mark is fine; so is a full-width one.
+  const core = f.replace(/[\s"'“”„‚‘’»«)\]]+$/u, '');
+  if (!/[?？]$/.test(core) || (core.match(/[?？]/g) ?? []).length !== 1)
+    return '--frage muss genau eine Frage sein (ein ? am Ende)';
   if (technik !== undefined && (typeof technik !== 'string' || technik.length > MAX_TECHNIK_CHARS))
     return `--technik höchstens ${MAX_TECHNIK_CHARS} Zeichen`;
   return null;

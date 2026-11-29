@@ -204,6 +204,27 @@ describe('deriveFlow', () => {
     expect([f.category, f.neuSeitAbnahme]).toEqual(['ok', false]);
   });
 
+  it('a fix after an open request is marked on the fix and on the request', () => {
+    add('ursache', 'U');
+    add('befund', 'B');
+    add('fix', 'F');
+    add('beleg', 'E', { refs: [FILE] });
+    const a = ask().entry;
+    add('fix', 'F2');
+    let f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.waitNodeId).toBe(a.id);
+    expect(f.nodes.find((n) => n.id === a.id)?.fixSeitAnfrage).toBe(true);
+    expect(f.nodes.filter((n) => n.station === 'fix').at(-1)?.neuSeitAnfrage).toBe(true);
+  });
+
+  it('a request in an unaccepted draft opens nothing', () => {
+    add('plan', 'Ampel\nnachts gelb', { autor: null, klick: { quelle: 'browser-ui' }, plan: { abt: 'welt' } });
+    const d = ask().entry;
+    const f = deriveFlow(store.read(T1), { now: now() });
+    expect([f.category, f.waitNodeId]).toEqual(['plan', null]);
+    expect(f.nodes.find((n) => n.id === d.id)?.state).toBeUndefined();
+  });
+
   it('a draft is a plan node before ursache: no placeholders until accepted, then the stations follow', () => {
     add('plan', 'Ampel\nnachts gelb', { autor: null, klick: { quelle: 'browser-ui' }, plan: { abt: 'welt' } });
     let f = deriveFlow(store.read(T1), { now: now() });

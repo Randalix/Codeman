@@ -288,6 +288,14 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(e.code);
       return e.body;
     }
+    const det = await deps.service.detail(r.task);
+    if ('card' in det && det.card.category === 'plan') {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        'this plan is not accepted yet: accept it (board annehmen), then ask for approval'
+      );
+    }
     const named = claimKopien(body.refs, r.task, from);
     if (!named) {
       reply.code(400);
@@ -501,10 +509,23 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       };
       const antwort = option ? `${option.key}) ${flat(option.text, 200)}` : `Anderes: ${flat(own, 500)}`;
       const line = `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Angabe, kein Beweis, nie Joes Wort für Gates)`;
-      const to = card.owner?.session?.id ?? d.autor?.session;
+      // The owner hears it; the asker too when it is someone else or the owner's session is gone.
+      const owner = card.owner?.session;
+      const to = owner && owner.status !== 'gone' ? owner.id : null;
       const posted = to ? postTo(to, line, deps) : null;
+      const asker = d.autor?.session;
+      const copy = asker && asker !== to ? postTo(asker, line, deps) : null;
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
-      return { success: true, data: { id: entry.id, task: card.task, quelle: entry.klick?.quelle, posted } };
+      return {
+        success: true,
+        data: {
+          id: entry.id,
+          task: card.task,
+          quelle: entry.klick?.quelle,
+          posted: posted ?? copy,
+          ...(posted && copy ? { auchAn: copy } : {}),
+        },
+      };
     } catch (err) {
       return storeError(err, reply);
     }
@@ -760,10 +781,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'already decided');
     }
-    // The decision answers the request on screen: a newer request is not approved blind. An
-    // approval names it; a rework click may omit it (it answers the open one).
+    // The decision answers the request on screen: a newer request is not approved blind. While a
+    // request is open both clicks name it; a rework without one open needs none.
     const openId = now.waitNodeId;
-    if ((body.art === 'abnahme' || body.anfrage !== undefined) && body.anfrage !== openId) {
+    if ((body.art === 'abnahme' || openId || body.anfrage !== undefined) && (body.anfrage ?? null) !== openId) {
       reply.code(409);
       return createErrorResponse(
         ApiErrorCode.CONFLICT,

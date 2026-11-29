@@ -104,7 +104,7 @@ describe('board routes', () => {
       payload: { station, text, refs },
     });
   /** The agent's approval request with one stored picture; returns its id. */
-  const ask = async (aenderung = 'Kegel ohne Ringe', frage = 'Sind die Ringe weg?') => {
+  const ask = async (aenderung = 'Kegel ohne Ringe', frage = 'Sind die Ringe weg?', code = 200) => {
     const m = multipartFile('l6.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
     const up = await h.app.inject({
       method: 'POST',
@@ -119,8 +119,8 @@ describe('board routes', () => {
       headers: asAgent,
       payload: { aenderung, frage, refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }] },
     });
-    expect(res.statusCode).toBe(200);
-    return res.json().data.id as string;
+    expect(res.statusCode).toBe(code);
+    return res.json().data?.id as string;
   };
   const fill = async () => {
     await entry('ursache', 'U');
@@ -264,40 +264,40 @@ describe('board routes', () => {
   });
 
   it('click: without the UI marker, or cross-site, the origin is "api"', async () => {
-    await fill();
+    const a1 = await fill();
     const r = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: { 'x-codeman-board-ui': '1', 'sec-fetch-site': 'cross-site' },
-      payload: { art: 'nachbessern', text: 'nochmal' },
+      payload: { art: 'nachbessern', text: 'nochmal', anfrage: a1 },
     });
     expect(r.json().data.quelle).toBe('api');
     // A new round of evidence opens the next decision.
     await entry('fix', 'F2', [{ art: 'commit', sha: 'a1b2c3d' }]);
     await entry('beleg', 'E2', [{ art: 'datei', host: 'albus', pfad: '/x/b.mp4' }]);
-    await ask();
+    const a2 = await ask();
     const r2 = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
-      payload: { art: 'nachbessern', text: 'nochmal' },
+      payload: { art: 'nachbessern', text: 'nochmal', anfrage: a2 },
     });
     expect(r2.json().data.quelle).toBe('api');
   });
 
   it('click: rework needs a reason and posts it to the owner mailbox, marked as board click', async () => {
-    await fill();
+    const a = await fill();
     const no = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'nachbessern' },
+      payload: { art: 'nachbessern', anfrage: a },
     });
     expect(no.statusCode).toBe(400);
     const r = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'nachbessern', text: 'bei 0:13 sichtbar', ort: 'Board (am Beleg)' },
+      payload: { art: 'nachbessern', text: 'bei 0:13 sichtbar', ort: 'Board (am Beleg)', anfrage: a },
     });
     expect(r.json().data).toMatchObject({ category: 'run', posted: { to: AGENT, ok: true } });
     const text = agentInbox
@@ -310,13 +310,13 @@ describe('board routes', () => {
   });
 
   it('click: rework copies the coordinator when the owner sleeps; the card shows the open rework', async () => {
-    await fill();
+    const a = await fill();
     (h.ctx.sessions.get(AGENT) as unknown as { suspendedAt?: number }).suspendedAt = Date.now();
     const r = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'nachbessern', text: 'bei 0:13 sichtbar' },
+      payload: { art: 'nachbessern', text: 'bei 0:13 sichtbar', anfrage: a },
     });
     expect(r.json().data).toMatchObject({ posted: { to: AGENT, ok: true }, cc: { to: KOORD, ok: true } });
     const copy = agentInbox
@@ -330,12 +330,12 @@ describe('board routes', () => {
   });
 
   it('click: an awake owner gets the rework alone', async () => {
-    await fill();
+    const a = await fill();
     const r = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'nachbessern', text: 'x' },
+      payload: { art: 'nachbessern', text: 'x', anfrage: a },
     });
     expect(r.json().data.cc).toBeNull();
     expect(agentInbox.unseen(KOORD)).toHaveLength(0);
@@ -368,10 +368,13 @@ describe('board routes', () => {
       method: 'POST' as const,
       url: '/api/board/3f2a/klick',
       headers: asUi,
-      payload: { art: 'nachbessern', text: 'x' },
+      payload: { art: 'nachbessern', text: 'x' } as Record<string, unknown>,
     };
     expect((await h.app.inject(back)).statusCode).toBe(409);
-    await ask();
+    const open = await ask();
+    // While a request is open, rework names it too.
+    expect((await h.app.inject(back)).statusCode).toBe(409);
+    back.payload.anfrage = open;
     expect((await h.app.inject(back)).statusCode).toBe(200);
     expect((await h.app.inject(back)).statusCode).toBe(409);
   });
@@ -434,6 +437,22 @@ describe('board routes', () => {
     expect(
       (await h.app.inject({ method: 'POST', url: '/api/board/3f2a/anfrage', headers: asUi, payload: {} })).statusCode
     ).toBe(403);
+  });
+
+  it('request: refused on a plan nobody has accepted yet', async () => {
+    await h.app.close();
+    rmSync(h.dir, { recursive: true, force: true });
+    h = await createHarness();
+    h.store.append({
+      task: T1,
+      station: 'plan',
+      text: 'Ampel\nnachts gelb',
+      autor: null,
+      klick: { quelle: 'browser-ui' },
+      plan: { abt: 'welt' },
+    });
+    await ask(undefined, undefined, 409);
+    expect(h.store.read(T1).some((e) => e.station === 'anfrage')).toBe(false);
   });
 
   it('click: rate limited in the browser pot, separate from agent entries', async () => {
@@ -672,6 +691,52 @@ describe('board decisions (entscheidung)', () => {
     d = await detail();
     expect(d.card.entscheidungenOffen).toBe(0);
     expect(d.card.category).not.toBe('wait');
+  });
+
+  it('an approved card stays approved with an open decision; a helper who asked hears the answer too', async () => {
+    const entry = (station: string, text: string, refs?: unknown[]) =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/eintrag',
+        headers: asAgent,
+        payload: { station, text, refs },
+      });
+    await entry('ursache', 'U');
+    await entry('befund', 'B');
+    await entry('fix', 'F', [{ art: 'commit', sha: '9e1f2a7' }]);
+    await entry('beleg', 'E', [{ art: 'datei', host: 'albus', pfad: '/x/a.mp4' }]);
+    const m = multipartFile('l6.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+    const up = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/kopie',
+      payload: m.body,
+      headers: { ...asAgent, 'content-type': m.contentType },
+    });
+    const kopie = up.json().data.kopie;
+    const req = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/anfrage',
+      headers: asAgent,
+      payload: {
+        aenderung: 'Kegel ohne Ringe',
+        frage: 'Sind die Ringe weg?',
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }],
+      },
+    });
+    const klick = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/klick',
+      headers: asUi,
+      payload: { art: 'abnahme', anfrage: req.json().data.id },
+    });
+    expect(klick.statusCode).toBe(200);
+    const HELPER = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const base = h.ctx.sessions.get(AGENT) as unknown as Record<string, unknown>;
+    h.ctx.sessions.set(HELPER, { ...base, id: HELPER, name: 'helfer-w3' } as never);
+    const id = (await ask({}, { 'x-codeman-parent-session': HELPER })).json().data.id as string;
+    expect((await detail()).card).toMatchObject({ category: 'ok', entscheidungenOffen: 1 });
+    const r = await answer(id, { option: 'a' });
+    expect(r.json().data).toMatchObject({ posted: { to: AGENT }, auchAn: { to: HELPER } });
   });
 
   it('refuses a browser, one option, an unknown recommendation, jargon (unless overridden)', async () => {

@@ -16,6 +16,9 @@ Object.assign(CodemanApp.prototype, {
   _boardRenderDecisions() {
     const box = document.getElementById('pbEnts');
     if (!box) return;
+    // "Anderes …" text survives a re-render (any board update redraws this box).
+    const drafts = (this._entDrafts ||= {});
+    for (const ta of box.querySelectorAll('textarea[data-ent]')) drafts[ta.dataset.ent] = ta.value;
     box.replaceChildren();
     const d = this._boardCurrent?.();
     const list = d?.entscheidungen || [];
@@ -94,9 +97,11 @@ Object.assign(CodemanApp.prototype, {
       const o = e.optionen.find((x) => x.key === e.empfehlung);
       if (o) el.append(boardEl('p', 'pb-note', `Empfehlung des Agenten: ${o.text}`));
     }
-    other.onclick = () => {
+    const openOther = (focus) => {
       other.disabled = true;
       const ta = boardEl('textarea', 'pb-textarea');
+      ta.dataset.ent = e.id;
+      ta.value = this._entDrafts?.[e.id] ?? '';
       ta.maxLength = 500;
       ta.placeholder = 'Deine Antwort in eigenen Worten';
       const send = boardEl('button', 'pb-btn', 'Antwort senden');
@@ -111,8 +116,10 @@ Object.assign(CodemanApp.prototype, {
         this._boardAnswerDecision(e.id, { text: v });
       };
       el.append(ta, send);
-      ta.focus();
+      if (focus) ta.focus();
     };
+    other.onclick = () => openOther(true);
+    if (this._entDrafts && e.id in this._entDrafts) openOther(false);
     el.append(boardEl('p', 'pb-note', 'Geht als Angabe an den Agenten, kein Beweis, nie dein Wort für Freigaben.'));
     return el;
   },
@@ -139,5 +146,6 @@ Object.assign(CodemanApp.prototype, {
       body.data.posted?.ok ? 'Antwort gespeichert und an den Agenten geschickt.' : 'Antwort gespeichert.'
     );
     await this.loadBoard?.();
+    if (this._entDrafts) delete this._entDrafts[id];
   },
 });

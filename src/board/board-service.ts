@@ -339,9 +339,10 @@ export class BoardService {
       joeOk,
       owner,
       // A problem without a new entry (nor a Taskwarrior change) for 48 h is stuck, entries or not.
-      // An open decision waits for Joe like an open approval (a draft stays in the plan column).
+      // An open decision waits for Joe like an open approval (a draft stays a plan, an approved
+      // card stays approved and shows the "Entscheidung" pill only).
       category:
-        openDecided > 0 && flow.category !== 'plan'
+        openDecided > 0 && flow.category !== 'plan' && flow.category !== 'ok'
           ? 'wait'
           : flow.category === 'run' && lastActivity && this.now() - Date.parse(lastActivity) > STUCK_MS
             ? 'stuck'

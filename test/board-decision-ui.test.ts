@@ -71,6 +71,14 @@ describe('decisions in the board UI', () => {
     expect(calls[0].body).toEqual({ text: 'Nur bei Vollmond' });
   });
 
+  it('"Anderes …" text survives a re-render', () => {
+    const { app, box } = boot([open]);
+    (box.querySelectorAll('button')[2] as HTMLButtonElement).click();
+    (box.querySelector('textarea') as HTMLTextAreaElement).value = 'Halb';
+    app._boardRenderDecisions();
+    expect((box.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Halb');
+  });
+
   it('answered: no buttons, the answer shows; none: the box is hidden', () => {
     const { box } = boot([{ ...open, antwort: { option: 'a', text: 'Dunkelblau', ts: '2026-11-29T10:05:00Z' } }]);
     expect(box.querySelectorAll('button')).toHaveLength(0);

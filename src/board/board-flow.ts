@@ -51,8 +51,10 @@ export interface FlowNode {
   anfrage?: BoardAnfrage;
   /** A request a newer one replaced (no buttons; stays in the history). */
   ersetzt?: boolean;
-  /** A beleg written while a request was open. */
+  /** A beleg or fix written while a request was open. */
   neuSeitAnfrage?: boolean;
+  /** An open request with a fix written after it: the pictures may show the old state. */
+  fixSeitAnfrage?: boolean;
   /** Evidence is there but no request yet: no buttons, the agent has to ask first. */
   wartetAufAnfrage?: boolean;
   /** A decision: the request it answered. */
@@ -268,7 +270,10 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       refs: e.refs,
     };
     if (text) node.text = text;
-    if (station === 'beleg' && openReq) node.neuSeitAnfrage = true;
+    if ((station === 'beleg' || station === 'fix') && openReq) {
+      node.neuSeitAnfrage = true;
+      if (station === 'fix') openReq.fixSeitAnfrage = true;
+    }
     nodes.push(node);
     const list = byStation.get(station) ?? [];
     list.push(node);
@@ -318,8 +323,11 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
 
   // joe_ok from Taskwarrior is shown as a badge only (unverified): it never decides the flow.
   const open = openReq as FlowNode | null;
-  if (open) waitNodeId = open.id;
-  else if (!roundApproved && !draftOpen) {
+  // A request in an unaccepted draft opens nothing: nobody has taken the plan on yet.
+  if (open) {
+    if (!draftOpen) waitNodeId = open.id;
+    else delete open.state;
+  } else if (!roundApproved && !draftOpen) {
     if (evidenceComplete) {
       // Evidence alone opens nothing: the agent asks first (what changes, one question, a picture).
       nodes.push({

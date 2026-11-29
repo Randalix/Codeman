@@ -425,6 +425,33 @@ describe('agent board abnahme (ask Joe)', () => {
   });
 });
 
+describe('abnahme/entscheidung: copies refused for an unknown card', () => {
+  it('exit 3 with the plain line, not "Video kürzen"', async () => {
+    const x = deps({ status: 404, json: { success: false, errorCode: 'NOT_FOUND', error: 'no such task' } });
+    const files = { fileExists: () => true, fileSize: () => 8, readFile: () => Buffer.from('x') };
+    expect(
+      await agentBoardAbnahme(x.d, {
+        task: '3f2a',
+        aenderung: 'Der Himmel ist nachts dunkel',
+        frage: 'Ist der Himmel jetzt dunkel?',
+        dateien: ['/x/a.png'],
+        ...files,
+      })
+    ).toBe(BOARD_EXIT.unknown);
+    expect(x.err.join('\n')).toContain('Task nicht gefunden');
+    const y = deps({ status: 404, json: { success: false, errorCode: 'NOT_FOUND', error: 'no such task' } });
+    expect(
+      await agentBoardEntscheidung(y.d, {
+        task: '3f2a',
+        frage: 'Welche Farbe?',
+        optionen: ['a=Blau', 'b=Schwarz'],
+        dateien: ['/x/a.png'],
+        ...files,
+      })
+    ).toBe(BOARD_EXIT.unknown);
+  });
+});
+
 describe('agent board entscheidung', () => {
   const ok = { success: true, data: { id: 'e1e1e1e1-1111-4222-8333-444455556666', task: T1 } };
   const base = {
