@@ -295,4 +295,35 @@ describe('board projects (routes)', () => {
     });
     expect(c.json().data).toMatchObject({ an: 'neon-koord' });
   });
+
+  it('a new-format board with one project still marks foreign tasks unclear and keeps them from its coordinator', async () => {
+    cfg = { projekte: { neon: { name: 'Neon Getaway', koordinator: NEONK } } };
+    const d = await list();
+    const by = (t: string) => d.cards.find((c: { task: string }) => c.task === t);
+    expect(by(T1)).toMatchObject({ projekt: 'neon', abt: 'welt', projektUnklar: false });
+    expect(by(T7)).toMatchObject({ projekt: 'neon', abt: null, projektUnklar: false });
+    expect(by(T6)).toMatchObject({ projekt: 'neon', projektUnklar: true });
+    const c = await app.inject({
+      method: 'POST',
+      url: `/api/board/${T6}/kommentar`,
+      headers: asUi,
+      payload: { text: 'Wer?' },
+    });
+    expect(c.json().data).toMatchObject({ an: null });
+    expect(agentInbox.unseen(NEONK)).toHaveLength(0);
+  });
+
+  it("the accept check names no project for an unclear plan (never the standard one's)", async () => {
+    const lp = (await draft({ titel: 'Kalender-Widget', projekt: 'landingpage' })).json().data.task as string;
+    await app.inject({ method: 'POST', url: `/api/board/${lp}/zuweisen`, headers: asUi, payload: { an: OWNER } });
+    cfg.projekte!.shop = { name: 'Shop' };
+    delete cfg.projekte!.landingpage;
+    const dry = await app.inject({
+      method: 'POST',
+      url: `/api/board/${lp}/annahme`,
+      headers: { 'x-codeman-parent-session': OWNER },
+      payload: { pruefen: true },
+    });
+    expect(dry.json().data).toMatchObject({ projekt: null, projektUnklar: true, twProjekt: null });
+  });
 });

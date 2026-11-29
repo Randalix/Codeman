@@ -296,6 +296,32 @@ describe('agent board annehmen', () => {
     expect(await agentBoardAnnehmen(y.d, { entwurf: D, task: TW, wrapper: null, call })).toBe(BOARD_EXIT.ok);
   });
 
+  it("an unclear plan is never filed under the standard project's Taskwarrior project", async () => {
+    const unklar = {
+      json: {
+        success: true,
+        data: {
+          task: D,
+          titel: 'Alt',
+          abt: 'welt',
+          name: 'ui-w1',
+          projekt: null,
+          projektUnklar: true,
+          twProjekt: null,
+        },
+      },
+    };
+    let called = false;
+    const call = async () => {
+      called = true;
+      return { code: 0, json: null, raw: '' };
+    };
+    const x = seq([unklar]);
+    expect(await agentBoardAnnehmen(x.d, { entwurf: D, wrapper: ['w'], call })).toBe(BOARD_EXIT.refused);
+    expect(called).toBe(false);
+    expect(x.err.join('\n')).toMatch(/project is unclear.*--task <uuid>/);
+  });
+
   it('refused by the board: no wrapper call; no wrapper and no --task: refused; --task links directly', async () => {
     const x = seq([{ status: 403, json: { success: false, error: 'assigned to koord, not to this session' } }]);
     let called = false;

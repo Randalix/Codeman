@@ -249,6 +249,7 @@ describe('board plan phase', () => {
       abt: 'welt',
       name: 'ui-w1',
       projekt: 'neon',
+      projektUnklar: false,
       twProjekt: 'neon',
     });
     expect(h.store.read(id).some((e) => e.station === 'annahme')).toBe(false);

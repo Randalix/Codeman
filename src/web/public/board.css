@@ -134,10 +134,12 @@
     flex: 0 0 auto;
     white-space: nowrap;
   }
-  /* When the row wraps (about 761–1000 px), the buttons after the filters stay right-aligned. */
-  .pb-top > .pb-filters + .pb-chip {
-    margin-left: auto;
-  }
+}
+/* The four header buttons wrap as one group and stay right-aligned when the row breaks. */
+.pb-top-btns {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
 }
 .pb-chip.pb-icon {
   padding: 6px 10px;

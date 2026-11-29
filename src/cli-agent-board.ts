@@ -393,7 +393,8 @@ export async function agentBoardAnnehmen(deps: AgentDeps, o: AnnehmenOptions): P
     titel: string;
     abt: string | null;
     name: string;
-    projekt?: string;
+    projekt?: string | null;
+    projektUnklar?: boolean;
     twProjekt?: string | null;
   };
   let tw = o.task ?? null;
@@ -404,6 +405,14 @@ export async function agentBoardAnnehmen(deps: AgentDeps, o: AnnehmenOptions): P
       return failWith(
         deps,
         'no Taskwarrior wrapper set up here ($CODEMAN_TW_WRAPPER or ~/.codeman/board-agent.json {"wrapper":[…]}); create the task elsewhere and pass --task <uuid>',
+        BOARD_EXIT.refused
+      );
+    }
+    // An unclear plan (its project removed from board.json) is never filed under the standard project.
+    if (info.projektUnklar) {
+      return failWith(
+        deps,
+        "the plan's project is unclear (not in board.json): create the task elsewhere and pass --task <uuid>",
         BOARD_EXIT.refused
       );
     }

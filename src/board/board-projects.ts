@@ -34,6 +34,8 @@ export interface BoardProject {
 export interface BoardProjects {
   list: BoardProject[];
   standard: string;
+  /** board.json names no usable `projekte` (old single format or none): everything behaves as before projects. */
+  legacy: boolean;
 }
 
 export const KEY_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -76,7 +78,8 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
       });
     }
   }
-  if (!list.length) {
+  const legacy = !list.length;
+  if (legacy) {
     // The old single format, or no board.json at all: one project, Neon.
     list.push({
       key: 'neon',
@@ -90,7 +93,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
   }
   const want = str(cfg?.standard);
   const standard = want && list.some((p) => p.key === want) ? want : list[0].key;
-  return { list, standard };
+  return { list, standard, legacy };
 }
 
 /**

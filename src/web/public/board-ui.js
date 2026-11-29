@@ -214,7 +214,9 @@ Object.assign(CodemanApp.prototype, {
     close.title = 'Schließen';
     close.setAttribute('aria-label', 'Plan Board schließen');
     close.onclick = () => this.closeBoard();
-    top.append(h1, tw, projekt, filters, neu, find, reload, close);
+    const btns = boardEl('div', 'pb-top-btns');
+    btns.append(neu, find, reload, close);
+    top.append(h1, tw, projekt, filters, btns);
     const warn = boardEl('p', 'pb-banner');
     warn.id = 'pbBanner';
     warn.hidden = true;

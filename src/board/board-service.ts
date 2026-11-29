@@ -289,18 +289,17 @@ export class BoardService {
         (flow.plan ? flow.nodes.find((n) => n.id === flow.plan!.nodeId)?.title : undefined) ??
         titel ??
         `Task ${task.slice(0, 8)}`,
-      // One project (also the old single format): the department exactly as before projects.
-      abt:
-        ps.list.length < 2
-          ? (tw?.project?.replace(/^neon\./, '') ?? flow.plan?.abt ?? null)
-          : ((fromTw && !fromTw.unklar ? fromTw.abt : null) ?? flow.plan?.abt ?? (fromTw?.abt || null)),
+      // The old single format: the department exactly as before projects.
+      abt: ps.legacy
+        ? (tw?.project?.replace(/^neon\./, '') ?? flow.plan?.abt ?? null)
+        : ((fromTw && !fromTw.unklar ? fromTw.abt : null) ?? flow.plan?.abt ?? (fromTw?.abt || null)),
       projekt,
       // Unclear: Taskwarrior names no configured project and the plan none either, or the plan's
       // project was removed from board.json (it then shows in the standard project, marked).
-      // With a single project nothing is unclear (the old format looks exactly as before).
+      // The old single format marks nothing unclear (it looks exactly as before). A new-format board
+      // with one project still marks foreign tasks: they must not reach its coordinator.
       projektUnklar:
-        ps.list.length > 1 &&
-        (fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt)),
+        !ps.legacy && (fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt)),
       twStatus: tw?.status ?? null,
       tags: tw?.tags ?? [],
       twMissing: !tw,

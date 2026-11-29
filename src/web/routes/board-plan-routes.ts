@@ -497,8 +497,10 @@ export function registerBoardPlanRoutes(
           titel: d.plan.titel ?? d.plan.text.split('\n')[0],
           abt: d.plan.plan?.abt ?? null,
           name: session?.name ?? from.slice(0, 8),
-          projekt: d.card.projekt,
-          twProjekt: projectByKey(deps.service.projects(), d.card.projekt).twProjekt,
+          // An unclear plan names no project: the wrapper must not file it under the standard one.
+          projekt: d.card.projektUnklar ? null : d.card.projekt,
+          projektUnklar: d.card.projektUnklar,
+          twProjekt: d.card.projektUnklar ? null : projectByKey(deps.service.projects(), d.card.projekt).twProjekt,
         },
       };
     }
