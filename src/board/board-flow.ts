@@ -15,7 +15,7 @@
  */
 
 import {
-  COMMENT_STATION_SET,
+  NO_FLOW_STATION_SET,
   type BoardAnfrage,
   type BoardAnhang,
   type BoardEntry,
@@ -142,7 +142,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
 
   for (const e of entries) {
     // Annotations live beside the flow (board-comments.ts): no node, no state, no activity.
-    if (COMMENT_STATION_SET.has(e.station)) continue;
+    if (NO_FLOW_STATION_SET.has(e.station)) continue;
     lastActivity = e.ts;
     if (e.station === 'notiz') {
       notes.push(e);

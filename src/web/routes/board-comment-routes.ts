@@ -16,7 +16,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
-import { COMMENT_STATION_SET, MAX_TEXT_CHARS, textProblem, type BoardAuthor } from '../../board/board-store.js';
+import { NO_FLOW_STATION_SET, MAX_TEXT_CHARS, textProblem, type BoardAuthor } from '../../board/board-store.js';
 import { deriveComments, oneLine, wer, type BoardKommentar } from '../../board/board-comments.js';
 import { CommentMailer, nodeLabel, recipientOf, TICK_MS } from '../../board/board-comment-mailer.js';
 import type { BoardCard } from '../../board/board-service.js';
@@ -163,7 +163,7 @@ export function registerBoardCommentRoutes(
     let ref: string | undefined;
     if (body.ref !== undefined && body.ref !== null && body.ref !== '') {
       const target = typeof body.ref === 'string' ? entries.find((e) => e.id === body.ref) : undefined;
-      if (!target || COMMENT_STATION_SET.has(target.station)) {
+      if (!target || NO_FLOW_STATION_SET.has(target.station)) {
         reply.code(400);
         return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'ref must be an entry id on this card');
       }

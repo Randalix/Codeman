@@ -359,4 +359,28 @@ describe('board projects (routes)', () => {
     expect(store.projektOf(T7)).toBe('_ohne');
     expect(service.cardNow(T7)?.card.projektUnklar).toBe(true);
   });
+
+  it('a card the board owns (head, no Taskwarrior) shows its title, department, folder project and state', async () => {
+    const T8 = '8a8a8a8a-1111-4111-8111-000000000008';
+    store.append({
+      task: T8,
+      station: 'karte',
+      text: 'neu',
+      autor: { session: OWNER, name: 'welt-w2' },
+      projekt: 'landingpage',
+      karte: { titel: 'Kalender-Widget', abt: 'web', art: 'task' },
+    });
+    store.append({ task: T8, station: 'status', text: 'aktiv', autor: null, status: { wert: 'aktiv' } });
+    const c = service.cardNow(T8)?.card;
+    expect(c).toMatchObject({
+      title: 'Kalender-Widget',
+      abt: 'web',
+      projekt: 'landingpage',
+      projektUnklar: false,
+      twMissing: true,
+      karte: { status: 'aktiv', kopf: { art: 'task' } },
+    });
+    // A Taskwarrior card has no state of its own yet.
+    expect(service.cardNow(T1)?.card.karte).toBeNull();
+  });
 });

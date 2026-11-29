@@ -15,12 +15,13 @@
 import type { BoardEntry, BoardStore } from './board-store.js';
 import { deriveDecisions, openDecisions, type BoardEntscheidung } from './board-decisions.js';
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
-import { COMMENT_STATION_SET, UUID_RE } from './board-store.js';
+import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
 import { deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProjects } from './board-projects.js';
 import { OHNE } from './board-paths.js';
+import { deriveKarte, type KarteZustand } from './board-karte.js';
 import {
   MS_FELDER_LEVEL,
   deriveSteckbrief,
@@ -55,6 +56,8 @@ export interface BoardCard {
   projekt: string;
   /** No project claims the task's Taskwarrior project: shown under the standard project. */
   projektUnklar: boolean;
+  /** The card's own state when the board owns it (Stufe 1, board-karte.ts); null for a Taskwarrior card. */
+  karte: KarteZustand | null;
   twStatus: string | null;
   tags: string[];
   /** The task is not in Taskwarrior's problem list (unknown, finished, or Taskwarrior unread). */
@@ -310,7 +313,7 @@ export class BoardService {
   card(task: string, tw: TwTask | null, entries?: BoardEntry[], entwurf: string | null = null): BoardCard {
     const all = entries ?? this.store.read(task);
     // Annotations never change a card's flow, owner, title or rework state.
-    const list = all.filter((e) => !COMMENT_STATION_SET.has(e.station));
+    const list = all.filter((e) => !NO_FLOW_STATION_SET.has(e.station));
     const joeOk = !!tw?.tags.includes('joe_ok');
     const flow = deriveFlow(list, { now: this.now() });
     const titel = [...list].reverse().find((e) => e.titel)?.titel;
@@ -352,6 +355,7 @@ export class BoardService {
         if (!vorschau && ref.kopie.mime.startsWith('video/')) vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime };
       }
     }
+    const karte = deriveKarte(all);
     const ps = this.projects();
     // Taskwarrior decides when it knows the task; a plan carries its own project.
     const fromTw = tw ? projectOfTw(ps, tw.project) : null;
@@ -359,30 +363,41 @@ export class BoardService {
     // A move (`board projekt`) decides over both: the card's folder is where someone put it.
     const moved = [...all].reverse().find((e) => e.station === 'projekt')?.wechsel?.nach;
     const movedKey = moved && ps.list.some((p) => p.key === moved) ? moved : null;
-    const projekt = movedKey ?? (fromTw && !fromTw.unklar ? fromTw.key : (planKey ?? fromTw?.key ?? ps.standard));
+    // A card the board owns lives where its folder is (Weg A); Taskwarrior does not know it.
+    const folder = karte && !tw ? this.store.projektOf(task) : null;
+    const folderKey = folder && ps.list.some((p) => p.key === folder) ? folder : null;
+    const projekt =
+      movedKey ?? folderKey ?? (fromTw && !fromTw.unklar ? fromTw.key : (planKey ?? fromTw?.key ?? ps.standard));
     return {
       task,
       // A plan's title is Joe's; an agent's --titel never replaces it.
       title:
         tw?.description ??
+        karte?.kopf.titel ??
         (flow.plan ? flow.nodes.find((n) => n.id === flow.plan!.nodeId)?.title : undefined) ??
         titel ??
         `Task ${task.slice(0, 8)}`,
       // The old single format: the department exactly as before projects.
       abt: ps.legacy
         ? (tw?.project?.replace(/^neon\./, '') ?? flow.plan?.abt ?? null)
-        : ((fromTw && !fromTw.unklar ? fromTw.abt : null) ?? flow.plan?.abt ?? (fromTw?.abt || null)),
+        : ((fromTw && !fromTw.unklar ? fromTw.abt : null) ??
+          karte?.kopf.abt ??
+          flow.plan?.abt ??
+          (fromTw?.abt || null)),
       projekt,
       // Unclear: Taskwarrior names no configured project and the plan none either, or the plan's
       // project was removed from board.json (it then shows in the standard project, marked).
       // The old single format marks nothing unclear (it looks exactly as before). A new-format board
       // with one project still marks foreign tasks: they must not reach its coordinator.
-      projektUnklar: movedKey
-        ? false
-        : moved === OHNE ||
-          (!ps.legacy && (fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt))),
+      projektUnklar:
+        movedKey || folderKey
+          ? false
+          : moved === OHNE ||
+            folder === OHNE ||
+            (!ps.legacy && (fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt))),
       twStatus: tw?.status ?? null,
       tags: tw?.tags ?? [],
+      karte,
       twMissing: !tw,
       joeOk,
       owner,

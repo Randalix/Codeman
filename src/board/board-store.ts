@@ -23,6 +23,25 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { OHNE, PROJEKT_DIR_RE, dateienDir, kartenDir, projektDir, projekteRoot, validProjekt } from './board-paths.js';
+import {
+  FESTE_TAGS,
+  JOE_TAGS,
+  KARTE_STATIONS,
+  KARTE_STATION_SET,
+  MAX_KARTE_LINES,
+  brauchtZyklus,
+  deriveKarte,
+  fehlendeChips,
+  normalizeDelta,
+  normalizeKopf,
+  normalizeStatus,
+  normalizeZustaendig,
+  type KarteDelta,
+  type KarteKopf,
+  type KarteStation,
+  type KarteStatus,
+  type KarteZustaendig,
+} from './board-karte.js';
 import { dataPath } from '../config/instance.js';
 import { MAX_JOE_SATZ_CHARS } from './joe-text.js';
 
@@ -54,7 +73,7 @@ export type AgentStation = (typeof AGENT_STATIONS)[number];
 export type ClickStation = (typeof CLICK_STATIONS)[number];
 export type SystemStation = (typeof SYSTEM_STATIONS)[number];
 export type CommentStation = (typeof COMMENT_STATIONS)[number];
-export type BoardStation = AgentStation | ClickStation | SystemStation | CommentStation;
+export type BoardStation = AgentStation | ClickStation | SystemStation | CommentStation | KarteStation;
 export const MAX_KIDS = 50;
 /** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
 export const MAX_COMMENTS_PER_PROBLEM = 300;
@@ -188,6 +207,12 @@ export interface BoardEntry {
   erneut?: boolean;
   /** projekt: the card moved from one project folder to another. */
   wechsel?: { von: string; nach: string };
+  /** karte: the head of a card the board owns (board-karte.ts). */
+  karte?: KarteKopf;
+  status?: KarteStatus;
+  zustaendig?: KarteZustaendig;
+  braucht?: KarteDelta;
+  tags?: KarteDelta;
 }
 
 export interface BoardAnfrage {
@@ -351,7 +376,15 @@ const CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-
 
 const CONTROL_RE_G = new RegExp(CONTROL_RE.source + '|\\n|\\t', 'g');
 
-const STATIONS = new Set<string>([...AGENT_STATIONS, ...CLICK_STATIONS, ...SYSTEM_STATIONS, ...COMMENT_STATIONS]);
+const STATIONS = new Set<string>([
+  ...AGENT_STATIONS,
+  ...CLICK_STATIONS,
+  ...SYSTEM_STATIONS,
+  ...COMMENT_STATIONS,
+  ...KARTE_STATIONS,
+]);
+/** Lines that never make a flow node: annotations and a card's own state (board-karte.ts). */
+export const NO_FLOW_STATION_SET: ReadonlySet<string> = new Set([...COMMENT_STATIONS, ...KARTE_STATIONS]);
 const uuidList = (v: unknown): v is string[] =>
   Array.isArray(v) && v.length > 0 && v.length <= MAX_KIDS && v.every((x) => typeof x === 'string' && UUID_RE.test(x));
 export const ABT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -542,6 +575,20 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     entry.wechsel = { von: e.wechsel.von, nach: e.wechsel.nach };
   }
   if (entry.station === 'projekt' && !entry.wechsel) return null;
+  if (KARTE_STATION_SET.has(entry.station)) {
+    const f = entry.station as KarteStation;
+    const raw = (e as Record<string, unknown>)[f];
+    const n =
+      f === 'karte'
+        ? normalizeKopf(raw)
+        : f === 'status'
+          ? normalizeStatus(raw)
+          : f === 'zustaendig'
+            ? normalizeZustaendig(raw)
+            : normalizeDelta(raw, f);
+    if ('error' in n) return null;
+    (entry as unknown as Record<string, unknown>)[f] = n;
+  }
   return entry;
 }
 
@@ -571,6 +618,12 @@ export interface AppendInput {
   erneut?: boolean;
   /** The project folder for a card's FIRST write (ignored once the card has a folder). */
   projekt?: string;
+  /** The card's own state (board-karte.ts); each only with its station. */
+  karte?: unknown;
+  status?: unknown;
+  zustaendig?: unknown;
+  braucht?: unknown;
+  tags?: unknown;
 }
 
 export class BoardInputError extends Error {
@@ -786,6 +839,59 @@ export class BoardStore {
     this.cache.delete(task);
   }
 
+  /**
+   * The rules for a card's own state (board-karte.ts), checked against its current lines:
+   * one head; state lines only on a card with a head; an imported finished card takes only
+   * annotations; fixed tags stay; joe_ok only by a click; fertig needs the chips (or a reason)
+   * unless Joe clicks; braucht never closes a loop. Returns the normalized field, or null for a
+   * line of another kind.
+   */
+  private karteLine(
+    input: AppendInput,
+    existing: BoardEntry[]
+  ): KarteKopf | KarteStatus | KarteZustaendig | KarteDelta | null {
+    const z = deriveKarte(existing);
+    if (z?.kopf.nurLesen && !COMMENT_STATION_SET.has(input.station)) {
+      throw new BoardInputError('an imported finished card is read only (comments and decisions still go)', 'full');
+    }
+    if (!KARTE_STATION_SET.has(input.station)) return null;
+    const st = input.station as KarteStation;
+    if (st === 'karte') {
+      if (existing.some((e) => e.station === 'karte')) throw new BoardInputError('card has its head already', 'full');
+      const k = normalizeKopf(input.karte);
+      if ('error' in k) throw new BoardInputError(k.error);
+      return k;
+    }
+    if (!z) throw new BoardInputError('card is still a Taskwarrior card (no board head yet)', 'full');
+    if (st === 'status') {
+      const v = normalizeStatus(input.status);
+      if ('error' in v) throw new BoardInputError(v.error);
+      if (v.wert === 'fertig' && input.autor !== null && z.kopf.art === 'task') {
+        const missing = fehlendeChips(z.tags);
+        if (missing.length && !v.ohneChips)
+          throw new BoardInputError(`fertig needs the chips ${missing.join(', ')} (or a reason: ohne chips)`);
+      }
+      return v;
+    }
+    if (st === 'zustaendig') {
+      const v = normalizeZustaendig(input.zustaendig);
+      if ('error' in v) throw new BoardInputError(v.error);
+      return v;
+    }
+    const d = normalizeDelta(st === 'braucht' ? input.braucht : input.tags, st);
+    if ('error' in d) throw new BoardInputError(d.error);
+    if (st === 'tags') {
+      const fixed = d.del.filter((t) => FESTE_TAGS.has(t));
+      if (fixed.length) throw new BoardInputError(`tags ${fixed.join(', ')} stay`);
+      if (input.autor !== null && [...d.add, ...d.del].some((t) => JOE_TAGS.has(t)))
+        throw new BoardInputError('joe_ok is set only by a click in the board');
+    } else {
+      const needsOf = (t: string) => (UUID_RE.test(t) ? (deriveKarte(this.read(t))?.braucht ?? []) : []);
+      if (brauchtZyklus(input.task, d.add, needsOf)) throw new BoardInputError('braucht would close a loop');
+    }
+    return d;
+  }
+
   /** The entries of one problem, oldest first (file order). */
   read(task: string): BoardEntry[] {
     const file = this.fileOf(task);
@@ -855,11 +961,13 @@ export class BoardStore {
     const pot = (st: string) =>
       st === 'zugestellt' || st === 'gesehen' || st === 'entschieden' || st === 'projekt'
         ? 'system'
-        : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
-          ? 'ask'
-          : COMMENT_STATION_SET.has(st)
-            ? 'comment'
-            : 'flow';
+        : KARTE_STATION_SET.has(st)
+          ? 'karte'
+          : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
+            ? 'ask'
+            : COMMENT_STATION_SET.has(st)
+              ? 'comment'
+              : 'flow';
     const mine = pot(input.station);
     if (mine === 'ask' && existing.filter((e) => pot(e.station) === 'ask').length >= MAX_ASKS_PER_CARD) {
       throw new BoardInputError(`card has ${MAX_ASKS_PER_CARD} decisions and titles already`, 'full');
@@ -870,6 +978,10 @@ export class BoardStore {
     if (mine === 'comment' && existing.filter((e) => pot(e.station) === 'comment').length >= MAX_COMMENTS_PER_PROBLEM) {
       throw new BoardInputError(`card has ${MAX_COMMENTS_PER_PROBLEM} annotations already`, 'full');
     }
+    if (mine === 'karte' && existing.filter((e) => pot(e.station) === 'karte').length >= MAX_KARTE_LINES) {
+      throw new BoardInputError(`card has ${MAX_KARTE_LINES} state lines already`, 'full');
+    }
+    const karteState = this.karteLine(input, existing);
     const entry: BoardEntry = {
       v: 1,
       id: randomUUID(),
@@ -950,6 +1062,7 @@ export class BoardStore {
       if (!input.wechsel) throw new BoardInputError('projekt needs von and nach');
       entry.wechsel = { von: input.wechsel.von, nach: input.wechsel.nach };
     }
+    if (karteState) (entry as unknown as Record<string, unknown>)[input.station] = karteState;
     mkdirSync(kartenDir(this.root, projekt), { recursive: true, mode: 0o700 });
     appendFileSync(file, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
     this.idx().set(input.task, projekt);
