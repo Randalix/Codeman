@@ -73,6 +73,10 @@ export interface BoardCard {
   meilensteinEintrag: MapKarte['meilensteinEintrag'];
   /** Taskwarrior `depends` ("braucht"); empty until the wrapper delivers it. */
   depends: string[];
+  /** The newest picture the board keeps for this card (a video when there is no picture): the thumbnail. */
+  vorschau: { kopie: string; mime: string } | null;
+  /** What waits for Joe: the open approval request or the oldest open decision (its question). */
+  wartet: { art: 'abnahme' | 'entscheidung'; text: string; ts: string; id: string } | null;
 }
 
 export interface BoardProjectView {
@@ -314,7 +318,27 @@ export class BoardService {
       };
     }
     const lastActivity = maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null);
-    const openDecided = openDecisions(deriveDecisions(all)).length;
+    const openList = openDecisions(deriveDecisions(all));
+    const openDecided = openList.length;
+    const waitNode = flow.waitNodeId ? flow.nodes.find((n) => n.id === flow.waitNodeId) : undefined;
+    const wartet: BoardCard['wartet'] = waitNode?.anfrage
+      ? { art: 'abnahme', text: waitNode.anfrage.frage, ts: waitNode.ts ?? '', id: waitNode.id }
+      : waitNode
+        ? { art: 'abnahme', text: waitNode.title, ts: waitNode.ts ?? '', id: waitNode.id }
+        : openList[0]
+          ? { art: 'entscheidung', text: openList[0].frage, ts: openList[0].ts, id: openList[0].id }
+          : null;
+    let vorschau: BoardCard['vorschau'] = null;
+    for (let i = all.length - 1; i >= 0 && !vorschau?.mime.startsWith('image/'); i--) {
+      for (const ref of all[i].refs ?? []) {
+        if (ref.art !== 'datei' || !ref.kopie) continue;
+        if (ref.kopie.mime.startsWith('image/')) {
+          vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime };
+          break;
+        }
+        if (!vorschau && ref.kopie.mime.startsWith('video/')) vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime };
+      }
+    }
     const ps = this.projects();
     // Taskwarrior decides when it knows the task; a plan carries its own project.
     const fromTw = tw ? projectOfTw(ps, tw.project) : null;
@@ -365,6 +389,8 @@ export class BoardService {
       entscheidungenOffen: openDecided,
       meilensteinEintrag: latestMilestoneEntry(all),
       depends: tw?.depends ?? [],
+      vorschau,
+      wartet,
     };
   }
 

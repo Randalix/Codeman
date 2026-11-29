@@ -192,6 +192,34 @@ describe('board routes', () => {
     expect(d2.entscheidungen[0].teile).toEqual([{ name: 'L7', zustand: 'offen', bild: k3.id }]);
   });
 
+  it('card: wartet names the open request (then the open decision), vorschau the newest picture', async () => {
+    const card = async () => (await h.app.inject({ method: 'GET', url: '/api/board' })).json().data.cards[0];
+    expect(await card()).toMatchObject({ wartet: null, vorschau: null });
+    const id = await ask();
+    const c = await card();
+    expect(c.wartet).toMatchObject({ art: 'abnahme', text: 'Sind die Ringe weg?', id });
+    expect(c.vorschau).toMatchObject({ mime: 'image/png' });
+    await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/entscheidung',
+      headers: asAgent,
+      payload: {
+        frage: 'Welche Farbe?',
+        optionen: [
+          { key: 'a', text: 'Blau' },
+          { key: 'b', text: 'Rot' },
+        ],
+      },
+    });
+    await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/klick',
+      headers: asUi,
+      payload: { art: 'abnahme', ort: 'Board', anfrage: id },
+    });
+    expect((await card()).wartet).toMatchObject({ art: 'entscheidung', text: 'Welche Farbe?' });
+  });
+
   it('lists cards and shows one by prefix', async () => {
     const list = await h.app.inject({ method: 'GET', url: '/api/board' });
     expect(list.json().data.cards[0]).toMatchObject({ task: T1, abt: 'welt', owner: { name: 'welt-w2' } });

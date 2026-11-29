@@ -634,6 +634,7 @@ Object.assign(CodemanApp.prototype, {
     if (this._boardModalEl || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
     const t = ev.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
+    if (b.view === 'fuer' && this._boardFuerKeys) return this._boardFuerKeys(ev);
     if (ev.key === 'j' || ev.key === 'k') {
       const cards = this._boardVisibleCards();
       if (!cards.length) return true;

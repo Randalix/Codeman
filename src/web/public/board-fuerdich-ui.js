@@ -1,0 +1,564 @@
+/**
+ * @fileoverview Plan Board start view "Für dich" (downstream, Randalix fork; see board-ui.js).
+ *
+ * Joe first sees one big card: the picture, the question, the buttons. He answers and the next
+ * card moves up. Beside it: "Wartet auf dich" (every card waiting for him, as a stack) and
+ * "Läuft gerade" (cards in work). Under the title one line places the card in the project
+ * ("Im Projekt: Bereich ◆ Meilenstein → … → Release") with a link into the project view.
+ *
+ * Keys (outside text fields): j/k next/previous, a arms "Abnehmen" and Enter confirms it, n opens
+ * the reason field, 1–9 picks a decision option, m opens an annotation.
+ *
+ * The focused card is the board's selected card (`_board.task`), so answers reuse the same
+ * calls as the project view (_boardClick, _boardAnswerDecision, boardPost). Same rules as
+ * board-ui.js: server text only through textContent; a click is never Joe's word for merge,
+ * deploy or deletion.
+ *
+ * @mixin Extends CodemanApp.prototype via Object.assign
+ * @dependency board-ui.js (boardEl, boardTime, boardAge, boardTeileEl), board-media-ui.js (boardUrl),
+ *   board-plan-ui.js (boardPost), board-decision-ui.js (_boardAnswerDecision)
+ * @loadorder after board-decision-ui.js
+ */
+
+Object.assign(CodemanApp.prototype, {
+  /** Cards waiting for Joe in the shown project, oldest question first. */
+  _boardFuerQueue() {
+    return this._boardProjectCards()
+      .filter((c) => c.wartet)
+      .sort((a, b) => (a.wartet.ts || '').localeCompare(b.wartet.ts || ''));
+  },
+
+  /**
+   * Called after the list loaded: in "Für dich" the selected card is the focused one. A card that
+   * no longer waits (just answered) gives way to the one now at its place.
+   */
+  _boardFuerPick() {
+    const b = this._board;
+    if (b.view !== 'fuer') return;
+    const q = this._boardFuerQueue();
+    if (q.some((c) => c.task === b.task)) {
+      b.fuerAt = q.findIndex((c) => c.task === b.task);
+      return;
+    }
+    const next = q[Math.min(b.fuerAt ?? 0, q.length - 1)];
+    b.task = next?.task ?? b.task;
+    b.nid = null;
+    b.fuerAt = next ? q.indexOf(next) : 0;
+  },
+
+  /** The project map (Zielkarte data) for the line under the title; one request per load. */
+  async _boardLoadKarte(epoch) {
+    const b = this._board;
+    const key = this._boardProjekt();
+    if (!key) return;
+    const tage = b.karteTage ?? 14;
+    const m = await this._apiJson(`/api/board/projekt/${encodeURIComponent(key)}/karte?tage=${tage}`);
+    if (epoch !== b.epoch || !b.open) return;
+    b.karte = m && m.projekt === key ? m : null;
+    if (b.view === 'fuer') this._boardRenderFuerPfad?.();
+    else this._boardRenderZiel?.();
+  },
+
+  _boardSetView(view) {
+    const b = this._board;
+    if (b.view === view) return;
+    b.view = view;
+    if (view === 'fuer') {
+      const before = b.task;
+      b.fuerAt = 0;
+      this._boardFuerPick();
+      if (b.task !== before) this._loadBoardDetail();
+    }
+    this._renderBoard();
+  },
+
+  /** Top bar: the two views, with the count of cards waiting for Joe. */
+  _boardRenderViewSwitch() {
+    const box = document.getElementById('pbViews');
+    if (!box) return;
+    const b = this._board;
+    box.replaceChildren();
+    const n = b.list ? this._boardFuerQueue().length : null;
+    for (const [k, t] of [
+      ['fuer', 'Für dich'],
+      ['projekt', 'Projekt'],
+    ]) {
+      const btn = boardEl('button', 'pb-chip pb-view', t);
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(b.view === k));
+      if (k === 'fuer' && n !== null) btn.append(boardEl('span', 'pb-n', String(n)));
+      btn.onclick = () => this._boardSetView(k);
+      box.append(btn);
+    }
+  },
+
+  /** Renders the "Für dich" view; returns false in the project view (board-ui.js renders that). */
+  _boardRenderView() {
+    const b = this._board;
+    const fuer = document.getElementById('pbFuer');
+    const app = document.getElementById('pbApp');
+    const filters = document.getElementById('pbFilters');
+    this._boardRenderViewSwitch();
+    const on = b.view === 'fuer';
+    if (fuer) fuer.hidden = !on;
+    if (app) app.hidden = on;
+    if (filters) filters.hidden = on;
+    if (!on) return false;
+    this._renderBoardTop();
+    this._boardRenderFuer();
+    return true;
+  },
+
+  _boardRenderFuer() {
+    const b = this._board;
+    const box = document.getElementById('pbFuer');
+    if (!box) return;
+    // Text Joe is typing survives the SSE re-render.
+    for (const ta of box.querySelectorAll('textarea[data-fuer]')) {
+      b.fuerDrafts = { ...(b.fuerDrafts || {}), [`${ta.dataset.task}:${ta.dataset.fuer}`]: ta.value };
+    }
+    const hadFocus = document.activeElement && box.contains(document.activeElement) ? document.activeElement.id : null;
+    box.replaceChildren();
+    const main = boardEl('section', 'pb-fuer-main');
+    const side = boardEl('aside', 'pb-fuer-side');
+    box.append(main, side);
+    if (!b.list) {
+      main.append(boardEl('p', 'pb-note', b.error || 'Lädt …'));
+      return;
+    }
+    const cards = this._boardProjectCards();
+    const q = this._boardFuerQueue();
+    const z = boardEl('div', 'pb-fuer-z');
+    const count = (n, t, cls = '') => {
+      const s = boardEl('span', `pb-fuer-zn ${cls}`);
+      s.append(boardEl('b', null, String(n)), document.createTextNode(t));
+      return s;
+    };
+    z.append(
+      count(q.length, 'warten auf dich', 'joe'),
+      count(cards.filter((c) => c.category === 'run').length, 'laufen'),
+      count(cards.filter((c) => c.category === 'plan' && !c.plan?.an).length, 'Plan ohne Zuständigen'),
+      count(cards.filter((c) => c.category === 'stuck').length, 'hängt')
+    );
+    main.append(z);
+    const card = q.find((c) => c.task === b.task);
+    if (!card) {
+      const done = boardEl('div', 'pb-fuer-card pb-fuer-fertig');
+      done.append(
+        boardEl('h2', null, 'Alles erledigt ✓'),
+        boardEl('p', 'pb-note', 'Nichts wartet mehr auf dich. Die Agenten haben deine Antworten.')
+      );
+      main.append(done);
+    } else main.append(this._boardFuerCard(card));
+    main.append(
+      boardEl(
+        'p',
+        'pb-fuer-keys',
+        'j/k nächste/vorige · a abnehmen (Enter bestätigt) · n nachbessern · 1–9 Option · m Anmerkung'
+      )
+    );
+    this._boardFuerSide(side, q, cards);
+    if (hadFocus) document.getElementById(hadFocus)?.focus();
+  },
+
+  _boardFuerThumb(c, cls) {
+    if (c.vorschau?.mime.startsWith('image/')) {
+      const img = boardEl('img', cls);
+      img.alt = '';
+      img.setAttribute('loading', 'lazy');
+      img.src = boardUrl(`/api/board/${encodeURIComponent(c.task)}/kopie/${encodeURIComponent(c.vorschau.kopie)}`);
+      return img;
+    }
+    return boardEl('span', `${cls} pb-fuer-ohne`, c.vorschau ? '▶ Video' : 'kein Bild');
+  },
+
+  _boardFuerSide(side, q, cards) {
+    const b = this._board;
+    side.append(boardEl('h3', null, 'Wartet auf dich'));
+    const stack = boardEl('div', 'pb-fuer-stack');
+    q.forEach((c, i) => {
+      const btn = boardEl('button', 'pb-fuer-mini');
+      btn.type = 'button';
+      btn.setAttribute('aria-current', String(c.task === b.task));
+      const t = boardEl('span');
+      t.append(
+        boardEl('b', null, c.titelJoe?.text || c.title),
+        boardEl(
+          'span',
+          'pb-note',
+          `${c.wartet.art === 'entscheidung' ? 'Entscheidung' : 'Abnahme'} · ${boardAge(c.wartet.ts || c.lastActivity)}`
+        )
+      );
+      btn.append(this._boardFuerThumb(c, 'pb-fuer-mini-img'), t);
+      btn.onclick = () => this._boardFuerGo(i);
+      stack.append(btn);
+    });
+    if (!q.length) stack.append(boardEl('p', 'pb-note', 'Nichts.'));
+    side.append(stack, boardEl('h3', null, 'Läuft gerade'));
+    const run = boardEl('div', 'pb-fuer-run');
+    for (const c of cards.filter((x) => x.category === 'run' || x.category === 'stuck')) {
+      const btn = boardEl('button', `pb-fuer-lk${c.category === 'stuck' ? ' stuck' : ''}`);
+      btn.type = 'button';
+      btn.title = 'Im Projekt zeigen';
+      btn.append(
+        this._boardFuerThumb(c, 'pb-fuer-lk-img'),
+        boardEl('span', 'pb-fuer-lk-t', c.titelJoe?.text || c.title),
+        this._boardAgentEl(c.owner)
+      );
+      btn.onclick = () => this._boardFuerShowInProject(c.task);
+      run.append(btn);
+    }
+    if (!run.children.length) run.append(boardEl('p', 'pb-note', 'Gerade läuft nichts.'));
+    side.append(run);
+  },
+
+  _boardFuerGo(i) {
+    const b = this._board;
+    const q = this._boardFuerQueue();
+    if (!q.length) return;
+    const k = (i + q.length) % q.length;
+    b.fuerAt = k;
+    if (q[k].task === b.task) return;
+    b.task = q[k].task;
+    b.nid = null;
+    b.fuerOpen = null;
+    this._boardRenderFuer();
+    this._loadBoardDetail();
+  },
+
+  /** "im Projekt zeigen": the project view with this card selected (the Zielkarte opens at its area). */
+  _boardFuerShowInProject(task) {
+    const b = this._board;
+    const z = b.karte?.zuordnung?.[task];
+    b.zielFokus = { task, bereich: z?.bereich ?? null, meilenstein: z?.meilenstein ?? null };
+    b.view = 'projekt';
+    if (b.task !== task) {
+      b.task = task;
+      b.nid = null;
+      this._loadBoardDetail();
+    }
+    this._renderBoard();
+  },
+
+  /** After an answer: the card slides away, the list reloads and the next one moves up. */
+  async _boardFuerAnswered(fn) {
+    const el = document.querySelector('#pbFuer .pb-fuer-card');
+    el?.classList.add('weg');
+    this._board.fuerOpen = null;
+    await fn();
+  },
+
+  _boardFuerCard(c) {
+    const b = this._board;
+    const d = this._boardCurrent();
+    const el = boardEl('article', 'pb-fuer-card');
+    if (!d) {
+      el.append(this._boardFuerThumb(c, 'pb-fuer-big'), boardEl('p', 'pb-note pb-fuer-body', 'Lädt …'));
+      return el;
+    }
+    const node = c.wartet.art === 'abnahme' ? d.flow.nodes.find((n) => n.id === d.flow.waitNodeId) : null;
+    const ent =
+      c.wartet.art === 'entscheidung'
+        ? (d.entscheidungen || []).find((e) => e.id === c.wartet.id) || (d.entscheidungen || []).find((e) => !e.antwort)
+        : null;
+    // Pictures: the request's (or the decision's), parts as tiles, else the card's thumbnail.
+    const media = boardEl('div', 'pb-fuer-media');
+    const teile = node?.anfrage?.teile || ent?.teile;
+    if (teile?.length) media.append(boardTeileEl(c.task, teile, (node || ent).refs));
+    else {
+      const list = node
+        ? (this._boardNodeMedia?.(node, c.task) ?? [])
+        : (ent?.refs || [])
+            .filter((r) => r.art === 'datei' && r.kopie?.id)
+            .map((r) => ({
+              kind: r.kopie.mime.startsWith('video/') ? 'video' : 'bild',
+              name: r.pfad.split('/').pop() || r.pfad,
+              src: boardUrl(`/api/board/${encodeURIComponent(c.task)}/kopie/${encodeURIComponent(r.kopie.id)}`),
+            }));
+      if (list.length) {
+        list.forEach((m, k) => {
+          const v = boardEl(m.kind === 'video' ? 'video' : 'img', k ? 'pb-fuer-big more' : 'pb-fuer-big');
+          if (m.kind === 'video') {
+            v.controls = true;
+            v.muted = true;
+            v.playsInline = true;
+            v.preload = 'metadata';
+          } else {
+            v.alt = m.name;
+            v.onclick = () => this._boardOpenLightbox?.(list, k);
+          }
+          v.src = m.src;
+          media.append(v);
+        });
+      } else if (c.vorschau) media.append(this._boardFuerThumb(c, 'pb-fuer-big'));
+      else
+        media.append(
+          boardEl(
+            'div',
+            'pb-fuer-big pb-fuer-ohne',
+            c.wartet.art === 'abnahme' ? 'Kein Bild an der Anfrage.' : 'Ohne Bild.'
+          )
+        );
+    }
+    el.append(media);
+    const body = boardEl('div', 'pb-fuer-body');
+    const head = boardEl('div', 'pb-fuer-head');
+    head.append(this._boardAgentEl(c.owner));
+    if (c.abt) head.append(boardEl('span', 'pb-pill', c.abt));
+    if (c.offeneAnmerkungen)
+      head.append(
+        boardEl(
+          'span',
+          'pb-pill anm',
+          `${c.offeneAnmerkungen} ${c.offeneAnmerkungen === 1 ? 'Anmerkung' : 'Anmerkungen'} offen`
+        )
+      );
+    body.append(head, boardEl('h2', null, c.titelJoe?.text || c.title));
+    if (c.titelJoe) body.append(boardEl('p', 'pb-tsub', c.title));
+    const pfad = boardEl('div', 'pb-fuer-pfad');
+    pfad.id = 'pbFuerPfad';
+    body.append(pfad);
+    if (node) this._boardFuerAbnahme(body, c, d, node);
+    else if (ent) this._boardFuerEntscheidung(body, c, ent);
+    el.append(body);
+    // The project line fills in when the map arrives.
+    setTimeout(() => this._boardRenderFuerPfad(), 0);
+    return el;
+  },
+
+  _boardFuerAbnahme(body, c, d, n) {
+    const b = this._board;
+    const q = boardEl('div', 'pb-fuer-frage');
+    q.append(boardEl('span', 'pb-fuer-art', n.anfrage ? 'Abnahme-Anfrage' : 'Abnahme'));
+    if (n.anfrage) {
+      q.append(boardEl('b', null, n.anfrage.aenderung), boardEl('p', null, n.anfrage.frage));
+    } else q.append(boardEl('p', null, n.joe || n.title));
+    body.append(q);
+    if (n.fixSeitAnfrage)
+      body.append(
+        boardEl(
+          'p',
+          'pb-note warn',
+          'Nach dieser Anfrage hat der Agent noch etwas geändert. Die Bilder zeigen vielleicht den alten Stand.'
+        )
+      );
+    if (n.anfrage?.uebersteuert?.length)
+      body.append(
+        boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${n.anfrage.uebersteuert.join(', ')}`)
+      );
+    const acts = boardEl('div', 'pb-fuer-acts');
+    const ok = boardEl('button', 'pb-btn primary', 'Abnehmen');
+    ok.type = 'button';
+    ok.id = 'pbFuerApprove';
+    this._boardArmConfirm(ok, () => this._boardFuerAnswered(() => this._boardClick('abnahme', 'Board (Für dich)')));
+    const back = boardEl('button', 'pb-btn danger', '↩ Nachbessern');
+    back.type = 'button';
+    back.onclick = () => this._boardFuerOpen('grund');
+    const anm = boardEl('button', 'pb-btn', '💬 Anmerkung');
+    anm.type = 'button';
+    anm.onclick = () => this._boardFuerOpen('anm');
+    acts.append(ok, back, anm);
+    body.append(acts);
+    if (b.fuerOpen === 'grund')
+      body.append(
+        this._boardFuerText(c, 'grund', 'Was soll anders werden?', 'Zurückgeben', async (text) =>
+          this._boardFuerAnswered(() => this._boardClick('nachbessern', 'Board (Für dich)', text))
+        )
+      );
+    if (b.fuerOpen === 'anm') body.append(this._boardFuerAnmerkung(c));
+    body.append(
+      boardEl(
+        'p',
+        'pb-note',
+        `Anfrage von ${c.owner?.name ?? 'dem Agenten'}. Die Abnahme gilt nur für dieses Bild oder Video, keine Freigabe für Merge, Deploy oder Löschen.`
+      )
+    );
+    if (n.anfrage?.technik) body.append(boardEl('p', 'pb-technik', `Technik: ${n.anfrage.technik}`));
+  },
+
+  _boardFuerEntscheidung(body, c, e) {
+    const b = this._board;
+    const q = boardEl('div', 'pb-fuer-frage');
+    q.append(boardEl('span', 'pb-fuer-art', 'Entscheidung'), boardEl('p', null, e.frage));
+    body.append(q);
+    const opts = boardEl('div', 'pb-fuer-opts');
+    e.optionen.forEach((o, i) => {
+      const btn = boardEl('button', `pb-btn pb-fuer-opt${o.key === e.empfehlung ? ' empf' : ''}`);
+      btn.type = 'button';
+      btn.dataset.key = o.key;
+      btn.append(boardEl('span', 'pb-fuer-nr', i < 9 ? String(i + 1) : '·'), boardEl('span', null, o.text));
+      if (o.key === e.empfehlung) btn.append(boardEl('span', 'pb-fuer-empf', 'Empfehlung des Agenten'));
+      btn.onclick = () => {
+        btn.disabled = true;
+        this._boardFuerAnswered(() => this._boardAnswerDecision(e.id, { option: o.key }));
+      };
+      opts.append(btn);
+    });
+    const other = boardEl('button', 'pb-btn pb-fuer-opt');
+    other.type = 'button';
+    other.append(boardEl('span', 'pb-fuer-nr', '…'), boardEl('span', null, 'Anderes …'));
+    other.onclick = () => this._boardFuerOpen('anderes');
+    opts.append(other);
+    body.append(opts);
+    if (b.fuerOpen === 'anderes')
+      body.append(
+        this._boardFuerText(c, 'anderes', 'Deine Antwort in eigenen Worten', 'Antwort senden', async (text) =>
+          this._boardFuerAnswered(() => this._boardAnswerDecision(e.id, { text }))
+        )
+      );
+    const acts = boardEl('div', 'pb-fuer-acts');
+    const anm = boardEl('button', 'pb-btn', '💬 Anmerkung');
+    anm.type = 'button';
+    anm.onclick = () => this._boardFuerOpen('anm');
+    acts.append(anm);
+    body.append(acts);
+    if (b.fuerOpen === 'anm') body.append(this._boardFuerAnmerkung(c));
+    if (e.uebersteuert?.length)
+      body.append(boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${e.uebersteuert.join(', ')}`));
+    body.append(boardEl('p', 'pb-note', 'Geht als Angabe an den Agenten, kein Beweis, nie dein Wort für Freigaben.'));
+  },
+
+  _boardFuerOpen(what) {
+    const b = this._board;
+    b.fuerOpen = b.fuerOpen === what ? null : what;
+    this._boardRenderFuer();
+    if (b.fuerOpen) setTimeout(() => document.getElementById(`pbFuer-${what}`)?.focus(), 0);
+  },
+
+  /** A text field with one send button; its draft survives re-renders. */
+  _boardFuerText(c, kind, label, sendLabel, onSend) {
+    const b = this._board;
+    const f = boardEl('form', 'pb-fuer-text');
+    const lab = boardEl('label', 'pb-field');
+    lab.htmlFor = `pbFuer-${kind}`;
+    lab.append(boardEl('span', null, label));
+    const ta = boardEl('textarea', 'pb-input');
+    ta.id = `pbFuer-${kind}`;
+    ta.dataset.fuer = kind;
+    ta.dataset.task = c.task;
+    ta.rows = 3;
+    ta.maxLength = kind === 'anm' ? 2000 : 500;
+    ta.value = (b.fuerDrafts || {})[`${c.task}:${kind}`] || '';
+    const send = boardEl('button', 'pb-btn primary', sendLabel);
+    send.type = 'submit';
+    f.append(lab, ta, send);
+    ta.onkeydown = (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) f.requestSubmit();
+    };
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const text = ta.value.trim();
+      if (!text) return;
+      send.disabled = true;
+      if (b.fuerDrafts) delete b.fuerDrafts[`${c.task}:${kind}`];
+      ta.value = '';
+      await onSend(text);
+    };
+    return f;
+  },
+
+  _boardFuerAnmerkung(c) {
+    return this._boardFuerText(c, 'anm', 'Anmerkung (geht an den Zuständigen)', 'Anmerkung senden', async (text) => {
+      const r = await boardPost(`/api/board/${encodeURIComponent(c.task)}/kommentar`, { text });
+      this._board.fuerOpen = null;
+      if (!r.ok) this._boardToast(`Nicht gespeichert: ${r.error}`);
+      else
+        this._boardToast(
+          r.data.an
+            ? `Anmerkung gespeichert, geht an ${r.data.an}.`
+            : `Anmerkung gespeichert, keine Post: ${r.data.hinweis}.`
+        );
+      await this.loadBoard();
+    });
+  },
+
+  /** "Im Projekt: ● ● ● Bereich ◆ Meilenstein → … → Release · im Projekt zeigen →". */
+  _boardRenderFuerPfad() {
+    const box = document.getElementById('pbFuerPfad');
+    const b = this._board;
+    if (!box || b.view !== 'fuer') return;
+    box.replaceChildren();
+    const m = b.karte;
+    if (!m || !b.task) return;
+    const z = m.zuordnung?.[b.task];
+    box.append(boardEl('span', 'pb-note', 'Im Projekt:'));
+    for (const x of m.bereiche) {
+      const dot = boardEl('i', `pb-fuer-zp${x.key === z?.bereich ? ' akt' : ''}`);
+      dot.style.setProperty('--zf', /^#[0-9a-f]{3,8}$/i.test(x.farbe || '') ? x.farbe : '#9fadba');
+      dot.title = x.name;
+      box.append(dot);
+    }
+    const area = m.bereiche.find((x) => x.key === z?.bereich);
+    box.append(boardEl('b', null, area ? area.kurz || area.name : 'ohne Bereich'));
+    if (z?.meilenstein) {
+      const ms = [...m.bereiche.flatMap((x) => x.meilensteine), ...m.ohneBereich.meilensteine].find(
+        (x) => x.key === z.meilenstein
+      );
+      if (ms) box.append(boardEl('span', null, `◆ ${ms.name}`));
+    }
+    // The way on: follow "baut auf" from the card's area until no area follows (no loops).
+    const chain = [];
+    let at = area;
+    while (at && at.bautAuf?.length && chain.length < 8) {
+      const next = m.bereiche.find((x) => x.key === at.bautAuf[at.bautAuf.length - 1].nach);
+      if (!next || chain.includes(next) || next === area) break;
+      chain.push(next);
+      at = next;
+    }
+    if (chain.length) box.append(boardEl('span', 'pb-note', `→ ${chain.map((x) => x.kurz || x.name).join(' → ')}`));
+    if (m.quelle === 'vorlaeufig') {
+      const v = boardEl('span', 'pb-pill', 'vorläufig');
+      v.title = 'Meilensteine aus board.json und dem Board, bis Taskwarrior sie liefert';
+      box.append(v);
+    }
+    const a = boardEl('a', 'pb-fuer-link', 'im Projekt zeigen →');
+    a.href = '#';
+    a.onclick = (ev) => {
+      ev.preventDefault();
+      this._boardFuerShowInProject(b.task);
+    };
+    box.append(a);
+  },
+
+  /** Keys in "Für dich"; true when handled. */
+  _boardFuerKeys(ev) {
+    const b = this._board;
+    const q = this._boardFuerQueue();
+    const c = q.find((x) => x.task === b.task);
+    if (ev.key === 'j' || ev.key === 'k') {
+      this._boardFuerGo((b.fuerAt ?? 0) + (ev.key === 'j' ? 1 : -1));
+      return true;
+    }
+    if (!c) return false;
+    if (ev.key === 'a' && c.wartet.art === 'abnahme') {
+      const btn = document.getElementById('pbFuerApprove');
+      if (btn && !btn.classList.contains('confirm')) btn.click();
+      return true;
+    }
+    if (ev.key === 'Enter') {
+      const btn = document.getElementById('pbFuerApprove');
+      if (btn?.classList.contains('confirm') && !btn.disabled) {
+        ev.preventDefault();
+        btn.click();
+        return true;
+      }
+      return false;
+    }
+    if (ev.key === 'n' && c.wartet.art === 'abnahme') {
+      if (b.fuerOpen !== 'grund') this._boardFuerOpen('grund');
+      ev.preventDefault();
+      return true;
+    }
+    if (ev.key === 'm') {
+      if (b.fuerOpen !== 'anm') this._boardFuerOpen('anm');
+      ev.preventDefault();
+      return true;
+    }
+    if (/^[1-9]$/.test(ev.key) && c.wartet.art === 'entscheidung') {
+      const btn = document.querySelectorAll('#pbFuer .pb-fuer-opt[data-key]')[Number(ev.key) - 1];
+      if (btn && !btn.disabled) btn.click();
+      return true;
+    }
+    return false;
+  },
+});

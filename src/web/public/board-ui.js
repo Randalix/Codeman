@@ -232,8 +232,12 @@ Object.assign(CodemanApp.prototype, {
   },
 
   openBoard() {
-    if (!this._board) this._board = { filter: 'alle', task: null, nid: null, list: null, detail: null, epoch: 0 };
+    if (!this._board)
+      this._board = { filter: 'alle', task: null, nid: null, list: null, detail: null, epoch: 0, view: 'fuer' };
     const b = this._board;
+    // Every opening starts at "Für dich" (board-fuerdich-ui.js), when that view is loaded.
+    b.view = this._boardRenderView ? 'fuer' : 'projekt';
+    b.fuerAt = 0;
     b.open = true;
     let root = document.getElementById('problemBoard');
     if (!root) root = this._buildBoardShell();
@@ -327,11 +331,20 @@ Object.assign(CodemanApp.prototype, {
     const btns = boardEl('div', 'pb-top-btns');
     const mediaToggle = this._boardMediaToggle?.();
     btns.append(neu, find, ...(mediaToggle ? [mediaToggle] : []), reload, close);
-    top.append(h1, tw, projekt, filters, btns);
+    const views = boardEl('div', 'pb-views');
+    views.id = 'pbViews';
+    views.setAttribute('role', 'group');
+    views.setAttribute('aria-label', 'Ansicht');
+    top.append(h1, views, tw, projekt, filters, btns);
     const warn = boardEl('p', 'pb-banner');
     warn.id = 'pbBanner';
     warn.hidden = true;
     const app = boardEl('main', 'pb-app');
+    app.id = 'pbApp';
+    // "Für dich" (board-fuerdich-ui.js): the start view, in place of the three columns.
+    const fuer = boardEl('main', 'pb-fuer');
+    fuer.id = 'pbFuer';
+    fuer.hidden = true;
     const list = boardEl('nav', 'pb-list');
     list.id = 'pbList';
     list.setAttribute('aria-label', 'Tasks und Pläne');
@@ -371,7 +384,7 @@ Object.assign(CodemanApp.prototype, {
     const toast = boardEl('div', 'pb-toast');
     toast.id = 'pbToast';
     toast.hidden = true;
-    root.append(top, warn, app, toast);
+    root.append(top, warn, fuer, app, toast);
     document.body.append(root);
     return root;
   },
@@ -397,6 +410,8 @@ Object.assign(CodemanApp.prototype, {
       b.task = (cards[0] || this._boardProjectCards()[0])?.task ?? null;
       b.nid = null;
     }
+    this._boardFuerPick?.();
+    this._boardLoadKarte?.(epoch);
     await this._loadBoardDetail(epoch);
   },
 
@@ -461,7 +476,17 @@ Object.assign(CodemanApp.prototype, {
     } catch {
       /* storage blocked */
     }
+    b.karte = null;
+    this._boardLoadKarte?.(b.epoch);
     if (keep) return;
+    if (b.view === 'fuer') {
+      const before = b.task;
+      b.fuerAt = 0;
+      this._boardFuerPick();
+      if (b.task !== before) this._loadBoardDetail();
+      this._renderBoard();
+      return;
+    }
     const vis = this._boardVisibleCards();
     if (!vis.some((c) => c.task === b.task)) {
       b.task = (vis[0] || this._boardProjectCards()[0])?.task ?? null;
@@ -489,6 +514,7 @@ Object.assign(CodemanApp.prototype, {
 
   _renderBoard() {
     if (!this._board?.open) return;
+    if (this._boardRenderView?.()) return;
     this._renderBoardTop();
     this._renderBoardList();
     this._renderBoardHead();
