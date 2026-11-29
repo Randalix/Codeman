@@ -236,6 +236,26 @@
   border-color: var(--pb-ink);
   box-shadow: inset 3px 0 0 var(--pb-ink);
 }
+.pb-erl-tw {
+  margin-top: 6px;
+}
+.pb-erl-tw > summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font: 600 12px/1 var(--pb-f-display);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--pb-ink-2);
+}
+.pb-erl-tw-rows {
+  display: grid;
+  gap: 6px;
+}
+.pb-erl-tw-row {
+  opacity: 0.8;
+}
 .pb-t {
   font-weight: 600;
   line-height: 1.3;

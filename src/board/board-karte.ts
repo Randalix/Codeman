@@ -191,6 +191,11 @@ export function deriveKarte(entries: readonly Line[]): KarteZustand | null {
     braucht: [],
     tags: [...(head.karte.tags ?? [])],
   };
+  // An imported finished card is finished from its head on (it takes no status line).
+  if (head.karte.nurLesen) {
+    z.status = 'fertig';
+    z.fertigTs = head.ts;
+  }
   const braucht = new Set<string>();
   const tags = new Set(z.tags);
   for (const e of entries) {

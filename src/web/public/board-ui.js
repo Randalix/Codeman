@@ -377,7 +377,7 @@ Object.assign(CodemanApp.prototype, {
     projekt.id = 'pbProjekt';
     projekt.setAttribute('aria-label', 'Projekt');
     projekt.hidden = true;
-    projekt.onchange = () => this._boardSetProjekt(projekt.value);
+    projekt.onchange = () => this._boardWahlProjekt(projekt.value);
     const filters = boardEl('div', 'pb-filters');
     filters.id = 'pbFilters';
     filters.setAttribute('role', 'group');
@@ -471,9 +471,15 @@ Object.assign(CodemanApp.prototype, {
     }
     b.error = null;
     b.list = list;
+    // The opened "Erledigt aus Taskwarrior" rows are reloaded once their count changed.
+    const er = b.erledigtTw;
+    if (er && (list.erledigtTw?.[er.key] ?? 0) !== er.gesamt) b.erledigtTw = null;
     const cards = this._boardVisibleCards();
-    // The selected card must belong to the selected project.
-    if (!b.task || !this._boardProjectCards().some((c) => c.task === b.task)) {
+    // The selected card must belong to the selected project (a finished imported one Joe opened counts).
+    const offen = (t) => !!b.erledigtTw?.zeilen?.some((z) => z.task === t);
+    // "Für dich" picks its own card below (_boardFuerPick, over every project).
+    const fuer = b.view === 'fuer' && !!this._boardFuerPick;
+    if (!fuer && (!b.task || !(this._boardProjectCards().some((c) => c.task === b.task) || offen(b.task)))) {
       b.task = (cards[0] || this._boardProjectCards()[0])?.task ?? null;
       b.nid = null;
       // The card shown in Stufe 3 is gone: back to its area, not to some other card.
@@ -570,6 +576,26 @@ Object.assign(CodemanApp.prototype, {
     this._renderBoard();
   },
 
+  /** The project choice: in "Für dich" `*` (all projects) or one project; elsewhere a project. */
+  _boardWahlProjekt(v) {
+    const b = this._board;
+    if (b.view !== 'fuer') {
+      this._boardSetProjekt(v);
+      return;
+    }
+    b.fuerAlle = v === '*';
+    // A new project: _boardSetProjekt re-picks the card and renders.
+    if (v !== '*' && v !== b.projekt) {
+      this._boardSetProjekt(v);
+      return;
+    }
+    const before = b.task;
+    b.fuerAt = 0;
+    this._boardFuerPick?.();
+    if (b.task !== before) this._loadBoardDetail();
+    this._renderBoard();
+  },
+
   /** Every card of the selected project (each card has exactly one). */
   _boardProjectCards() {
     const key = this._boardProjekt();
@@ -608,9 +634,11 @@ Object.assign(CodemanApp.prototype, {
         ? 'lädt …'
         : tw.state === 'ok'
           ? `Taskwarrior ${boardTime(new Date(tw.fetchedAt).toISOString())}`
-          : `Taskwarrior: ${tw.state}`;
+          : tw.state === 'aus'
+            ? 'Board-Speicher'
+            : `Taskwarrior: ${tw.state}`;
       badge.textContent = word;
-      badge.classList.toggle('pb-badge--warn', !!tw && tw.state !== 'ok');
+      badge.classList.toggle('pb-badge--warn', !!tw && tw.state !== 'ok' && tw.state !== 'aus');
     }
     if (banner) {
       let text = '';
@@ -628,12 +656,19 @@ Object.assign(CodemanApp.prototype, {
     const projekte = b.list?.projekte ?? [];
     if (sel) {
       sel.replaceChildren();
+      // "Für dich" shows every project together; the choice narrows it to one.
+      const fuer = b.view === 'fuer';
+      if (fuer) {
+        const o = boardEl('option', null, 'Alle Projekte');
+        o.value = '*';
+        sel.append(o);
+      }
       for (const p of projekte) {
         const o = boardEl('option', null, p.name);
         o.value = p.key;
         sel.append(o);
       }
-      sel.value = this._boardProjekt() ?? '';
+      sel.value = fuer && b.fuerAlle !== false ? '*' : (this._boardProjekt() ?? '');
       // One project: nothing to choose.
       sel.hidden = projekte.length < 2;
     }
@@ -759,7 +794,8 @@ Object.assign(CodemanApp.prototype, {
       };
       box.append(btn);
     }
-    if (box.children.length === 1) {
+    const nTw = b.list.erledigtTw?.[this._boardProjekt()] ?? 0;
+    if (box.children.length === 1 && !nTw) {
       box.append(
         boardEl(
           'p',
@@ -772,6 +808,59 @@ Object.assign(CodemanApp.prototype, {
         )
       );
     }
+    if (nTw) box.append(this._boardErledigtTwGroup(nTw));
+  },
+
+  /** Finished cards imported from Taskwarrior: one collapsed group; opening it loads the rows. */
+  _boardErledigtTwGroup(n) {
+    const b = this._board;
+    const key = this._boardProjekt();
+    const det = boardEl('details', 'pb-erl-tw');
+    det.open = b.erledigtTwOffen === key;
+    det.append(boardEl('summary', null, `Erledigt aus Taskwarrior (${n})`));
+    const rows = boardEl('div', 'pb-erl-tw-rows');
+    det.append(rows);
+    det.ontoggle = () => {
+      b.erledigtTwOffen = det.open ? key : null;
+      if (det.open) this._boardFillErledigtTw(rows, key);
+    };
+    if (det.open) this._boardFillErledigtTw(rows, key);
+    return det;
+  },
+
+  async _boardFillErledigtTw(rows, key) {
+    const b = this._board;
+    if (b.erledigtTw?.key !== key) {
+      rows.replaceChildren(boardEl('p', 'pb-note', 'Lädt …'));
+      const epoch = b.epoch;
+      const d = await this._apiJson(`/api/board/projekt/${encodeURIComponent(key)}/erledigt-tw?limit=200`);
+      if (epoch !== b.epoch || !b.open || this._boardProjekt() !== key) return;
+      if (!d) {
+        rows.replaceChildren(boardEl('p', 'pb-note', 'Konnte nicht geladen werden.'));
+        return;
+      }
+      b.erledigtTw = { key, gesamt: d.gesamt, zeilen: d.zeilen };
+    }
+    rows.replaceChildren();
+    for (const z of b.erledigtTw.zeilen) {
+      const btn = boardEl('button', 'pb-pcard pb-erl-tw-row');
+      btn.type = 'button';
+      btn.setAttribute('aria-current', String(z.task === b.task));
+      btn.append(boardEl('span', 'pb-t', z.title));
+      const meta = boardEl('span', 'pb-meta');
+      if (z.fertig) meta.append(boardEl('span', 'pb-note', `fertig ${boardAge(z.fertig)}`));
+      meta.append(boardEl('span', 'pb-mono', z.task.slice(0, 8)));
+      btn.append(meta);
+      btn.onclick = () => {
+        b.task = z.task;
+        b.nid = null;
+        this._renderBoardList();
+        this._loadBoardDetail();
+      };
+      rows.append(btn);
+    }
+    if (b.erledigtTw.gesamt > b.erledigtTw.zeilen.length)
+      rows.append(boardEl('p', 'pb-note', `die neuesten ${b.erledigtTw.zeilen.length} von ${b.erledigtTw.gesamt}`));
   },
 
   _boardCurrent() {

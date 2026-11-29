@@ -101,7 +101,7 @@ const karte = {
   zuordnung: { [U(1)]: { meilenstein: 'sicher', bereich: 'welt', herkunft: 'board' } },
 };
 
-async function boot() {
+async function boot(opts: { list?: Record<string, unknown>; rows?: unknown } = {}) {
   const dom = new JSDOM(`<!doctype html><body></body>`, { url: 'http://localhost/', runScripts: 'outside-only' });
   const win = dom.window as any;
   win.matchMedia = () => ({ matches: false });
@@ -121,7 +121,15 @@ async function boot() {
   app.sessions = new Map();
   app._apiJson = vi.fn(async (url: string) => {
     if (url === '/api/board')
-      return { tw: { state: 'ok', fetchedAt: 0 }, cards, projekte: [{ key: 'neon', name: 'Neon' }], standard: 'neon' };
+      return (
+        opts.list ?? {
+          tw: { state: 'ok', fetchedAt: 0 },
+          cards,
+          projekte: [{ key: 'neon', name: 'Neon' }],
+          standard: 'neon',
+        }
+      );
+    if (url.includes('/erledigt-tw')) return opts.rows ?? null;
     if (url.startsWith('/api/board/projekt/neon/karte')) return karte;
     return detail(decodeURIComponent(url.split('/').pop()!));
   });
@@ -229,5 +237,80 @@ describe('"Für dich" start view', () => {
     expect(app._board.zielFokus).toEqual({ task: U(1), bereich: 'welt', meilenstein: 'sicher' });
     expect((doc.getElementById('pbFuer') as HTMLElement).hidden).toBe(true);
     expect((doc.getElementById('pbApp') as HTMLElement).hidden).toBe(false);
+  });
+});
+
+describe('"Für dich" over every project, the board without Taskwarrior', () => {
+  const lp = card(9, {
+    projekt: 'lp',
+    category: 'wait',
+    wartet: { art: 'abnahme', text: 'Hero passt?', ts: '2026-11-29T08:00:00Z', id: 'n9' },
+  });
+  const list = {
+    tw: { state: 'aus', fetchedAt: null },
+    cards: [...cards, lp],
+    projekte: [
+      { key: 'neon', name: 'Neon' },
+      { key: 'lp', name: 'Landing Page' },
+    ],
+    standard: 'neon',
+    erledigtTw: { neon: 2 },
+  };
+  const rows = {
+    gesamt: 2,
+    zeilen: [
+      { task: U(20), title: 'Alte Brücke', abt: 'welt', fertig: '2026-11-20T10:00:00Z' },
+      { task: U(21), title: 'Alter Tunnel', abt: 'welt', fertig: '2026-11-19T10:00:00Z' },
+    ],
+  };
+
+  it('shows all projects together by default; the choice narrows it to one, "Alle Projekte" widens again', async () => {
+    const { app, doc, tick } = await boot({ list, rows });
+    const sel = doc.getElementById('pbProjekt') as HTMLSelectElement;
+    expect([...sel.options].map((o) => o.value)).toEqual(['*', 'neon', 'lp']);
+    expect(sel.value).toBe('*');
+    // The oldest waiting card of all projects comes first (Landing Page's).
+    expect([...doc.querySelectorAll('.pb-fuer-mini b')].map((b) => b.textContent)).toEqual([
+      'Karte 9',
+      'Karte 1',
+      'Karte 2',
+    ]);
+    expect(app._board.task).toBe(U(9));
+    sel.value = 'neon';
+    sel.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('change'));
+    for (let i = 0; i < 5; i++) await tick();
+    expect([...doc.querySelectorAll('.pb-fuer-mini b')].map((b) => b.textContent)).toEqual(['Karte 1', 'Karte 2']);
+    expect(doc.querySelector('.pb-fuer-card h2')!.textContent).toBe('Karte 1');
+    const sel2 = doc.getElementById('pbProjekt') as HTMLSelectElement;
+    sel2.value = '*';
+    sel2.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('change'));
+    for (let i = 0; i < 5; i++) await tick();
+    expect(doc.querySelectorAll('.pb-fuer-mini b')).toHaveLength(3);
+    // Taskwarrior switched off is no warning.
+    const badge = doc.getElementById('pbTwState')!;
+    expect(badge.textContent).toBe('Board-Speicher');
+    expect(badge.classList.contains('pb-badge--warn')).toBe(false);
+  });
+
+  it('finished imported Taskwarrior cards: one collapsed group, rows load only when it is opened', async () => {
+    const { app, doc, tick } = await boot({ list, rows });
+    app._boardSetView('projekt');
+    for (let i = 0; i < 5; i++) await tick();
+    // The project view renders the Zielkarte; the plain card list is what the group sits in.
+    app._renderBoardList.call(Object.assign(Object.create(app), { _boardRenderZielSeiten: () => false }));
+    const det = doc.querySelector('.pb-erl-tw') as HTMLDetailsElement;
+    expect(det).not.toBeNull();
+    expect(det.querySelector('summary')!.textContent).toBe('Erledigt aus Taskwarrior (2)');
+    expect(det.open).toBe(false);
+    const calls = () => app._apiJson.mock.calls.filter((c: string[]) => c[0].includes('erledigt-tw')).length;
+    expect(calls()).toBe(0);
+    det.open = true;
+    det.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('toggle'));
+    for (let i = 0; i < 5; i++) await tick();
+    expect(calls()).toBe(1);
+    expect([...det.querySelectorAll('.pb-erl-tw-row .pb-t')].map((x) => x.textContent)).toEqual([
+      'Alte Brücke',
+      'Alter Tunnel',
+    ]);
   });
 });

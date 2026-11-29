@@ -735,6 +735,20 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     return { success: true, data: map };
   });
 
+  // The finished cards imported from Taskwarrior of one project: the list shows them collapsed
+  // (only a count) and loads these rows when Joe opens the group.
+  app.get('/api/board/projekt/:key/erledigt-tw', async (req, reply) => {
+    const { key } = req.params as { key: string };
+    if (!deps.service.projects().list.some((p) => p.key === key)) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `no project ${key}`);
+    }
+    const q = (req.query as { limit?: string; offset?: string } | null) ?? {};
+    const limit = Math.min(Math.max(Math.trunc(Number(q.limit)) || 50, 1), 200);
+    const offset = Math.max(Math.trunc(Number(q.offset)) || 0, 0);
+    return { success: true, data: await deps.service.erledigtTw(key, limit, offset) };
+  });
+
   // Joe's title for a card (`board titel`): one line, at most 80 characters, newest wins. A board
   // entry only: Taskwarrior's description stays as it is (shown small below).
   app.post('/api/board/:task/titel', async (req, reply) => {

@@ -111,6 +111,26 @@ export interface BoardList {
   cards: BoardCard[];
   projekte: BoardProjectView[];
   standard: string;
+  /** Finished cards imported from Taskwarrior, per project: only counted here, rows on demand (`erledigtTw`). */
+  erledigtTw: Record<string, number>;
+}
+
+/** One finished imported Taskwarrior card, as the collapsed list shows it. */
+export interface ErledigtTwZeile {
+  task: string;
+  title: string;
+  abt: string | null;
+  fertig: string | null;
+}
+
+/** A finished card imported from Taskwarrior (`nurLesen`, finished from its head on): history, shown collapsed. */
+export function istErledigtTw(c: BoardCard): boolean {
+  return !!c.karte?.kopf.nurLesen;
+}
+
+/** A card the board's own status says is finished (fertig), or Joe approved. */
+function istErledigt(c: BoardCard): boolean {
+  return c.category === 'ok' || c.karte?.status === 'fertig';
 }
 
 export interface BoardDetail {
@@ -231,7 +251,7 @@ export class BoardService {
   /** Taskwarrior was read once (owners known), or is not set up at all; until then nothing routes by owner. */
   twKnown(): boolean {
     const snap = this.tw.peek();
-    return snap.fetchedAt !== null || (this.tw.attempted && snap.state === 'unconfigured');
+    return snap.fetchedAt !== null || (this.tw.attempted && (snap.state === 'unconfigured' || snap.state === 'aus'));
   }
 
   /** Every card with its entries, from the cached Taskwarrior snapshot (no Taskwarrior call). Sync. */
@@ -287,6 +307,8 @@ export class BoardService {
     const again = this.resolve(typed, fresh);
     if ('task' in again) return again;
     if (fresh.state === 'unconfigured') return { task: key };
+    // Switched off: a card only comes from `board neu` (or the import), never from a typed uuid.
+    if (fresh.state === 'aus') return again;
     if (fresh.state !== 'ok') return { error: 'unavailable' };
     return again;
   }
@@ -427,7 +449,8 @@ export class BoardService {
     };
   }
 
-  async list(): Promise<BoardList> {
+  /** Every card (finished imported ones included), with the snapshot it was built from. */
+  private async allCards(): Promise<{ snap: TwSnapshot; cards: BoardCard[] }> {
     const snap = await this.tw.get();
     const cards: BoardCard[] = [];
     const links = this.links(snap);
@@ -435,21 +458,57 @@ export class BoardService {
       const { entries, entwurf } = this.entriesOf(task, links);
       cards.push(this.card(task, tw, entries, entwurf));
     }
+    return { snap, cards };
+  }
+
+  async list(): Promise<BoardList> {
+    const { snap, cards: all } = await this.allCards();
+    const cards: BoardCard[] = [];
+    const erledigtTw: Record<string, number> = {};
+    // Finished imported Taskwarrior cards are history: counted per project, loaded when opened.
+    for (const c of all) {
+      if (istErledigtTw(c)) erledigtTw[c.projekt] = (erledigtTw[c.projekt] ?? 0) + 1;
+      else cards.push(c);
+    }
     cards.sort(
       (a, b) =>
         CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category] ||
         (b.lastActivity ?? '').localeCompare(a.lastActivity ?? '')
     );
-    return { tw: twSummary(snap), cards, projekte: this.projectViews(), standard: this.projects().standard };
+    return {
+      tw: twSummary(snap),
+      cards,
+      projekte: this.projectViews(),
+      standard: this.projects().standard,
+      erledigtTw,
+    };
+  }
+
+  /** The finished imported Taskwarrior cards of one project, newest first (the collapsed list opened). */
+  async erledigtTw(projekt: string, limit = 50, offset = 0): Promise<{ gesamt: number; zeilen: ErledigtTwZeile[] }> {
+    const { cards } = await this.allCards();
+    const rows = cards
+      .filter((c) => c.projekt === projekt && istErledigtTw(c))
+      .map((c) => ({
+        task: c.task,
+        title: c.titelJoe?.text ?? c.title,
+        abt: c.abt,
+        fertig: c.karte?.fertigTs ?? null,
+      }))
+      .sort((a, b) => (b.fertig ?? '').localeCompare(a.fertig ?? '') || a.task.localeCompare(b.task));
+    return { gesamt: rows.length, zeilen: rows.slice(offset, offset + limit) };
   }
 
   /** The project map (Zielkarte) of one project; null for an unknown project. */
   async projectMap(key: string, tage = 14): Promise<ProjectMap | null> {
     const projekt = this.projects().list.find((p) => p.key === key);
     if (!projekt) return null;
-    const { cards } = await this.list();
+    const { cards } = await this.allCards();
     const own = cards.filter((c) => c.projekt === key);
     const [ms, done] = await Promise.all([this.tw.meilensteine(), this.tw.erledigt(tage)]);
+    // The board's own finished cards: Joe approved them, or their status line says fertig (in the window).
+    const since = this.now() - Math.min(Math.max(Math.round(tage) || 14, 1), 30) * 86_400_000;
+    const fertigTs = (c: BoardCard) => c.karte?.fertigTs ?? null;
     // The wrapper answers for every project: keep this project's tasks (same rule as the cards).
     const ps = this.projects();
     const mine = (t: TwTask) => projectOfTw(ps, t.project).key === key;
@@ -457,7 +516,7 @@ export class BoardService {
       projekt,
       // Approved cards are finished: they count under Erledigtes, not as open work on the map.
       karten: own
-        .filter((c) => c.category !== 'ok')
+        .filter((c) => !istErledigt(c))
         .map((c) => ({
           task: c.task,
           title: c.titelJoe?.text ?? c.title,
@@ -469,8 +528,15 @@ export class BoardService {
       twMeilensteine: ms.state === 'ok' ? ms.tasks.filter(mine) : null,
       twErledigt: done.state === 'ok' ? { ...done, tasks: done.tasks.filter(mine) } : done,
       boardErledigt: own
-        .filter((c) => c.category === 'ok')
-        .map((c) => ({ task: c.task, title: c.titelJoe?.text ?? c.title, ts: c.lastActivity })),
+        .filter((c) => {
+          if (c.category === 'ok' && c.karte?.status !== 'fertig') return true;
+          const ts = fertigTs(c);
+          return !!ts && Date.parse(ts) >= since;
+        })
+        .map((c) => ({ task: c.task, title: c.titelJoe?.text ?? c.title, ts: fertigTs(c) ?? c.lastActivity })),
+      fertigKarten: own
+        .filter((c) => istErledigt(c))
+        .map((c) => ({ task: c.task, meilenstein: c.meilensteinEintrag?.key ?? null })),
     });
     const mit = new Set(this.msInfo?.keys(key) ?? []);
     for (const m of allMilestones(map)) m.steckbrief = mit.has(m.key) && !!this.msInfo?.read(key, m.key).length;
@@ -498,7 +564,7 @@ export class BoardService {
     const found = await this.meilensteinOf(projekt, key);
     if (!found) return null;
     const { ms, felder } = found;
-    const { cards } = await this.list();
+    const { cards } = await this.allCards();
     const own = cards.filter((c) => c.projekt === projekt);
     const titleOf = (task: string) => {
       const c = own.find((x) => x.task === task);

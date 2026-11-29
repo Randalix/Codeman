@@ -153,6 +153,9 @@ describe('card state lines', () => {
     }
     put(T1, 'kommentar');
     expect(store.read(T1).map((e) => e.station)).toEqual(['karte', 'kommentar']);
+    // Finished from its head on.
+    expect(zustand(T1)?.status).toBe('fertig');
+    expect(zustand(T1)?.fertigTs).toBe(store.read(T1)[0].ts);
   });
 
   it('state lines never make a flow node', () => {

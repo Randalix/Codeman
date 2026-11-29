@@ -14,6 +14,8 @@
  * Configuration: `<data-dir>/board.json`, `{ "taskwarrior": { "argv": [...], "limit": 200 } }`.
  * `argv` is the full command, run without a shell (e.g. ssh with the read-only key the
  * platform hands out). Without it the source answers `unconfigured` and reads nothing.
+ * `"taskwarrior": "aus"` (after the import, Stufe 2) switches it off for good: the source answers
+ * `aus`, never reads, and the board's own store is the only truth.
  */
 
 import { spawn } from 'node:child_process';
@@ -39,14 +41,14 @@ export interface TwTask {
 /** Recently finished problem tasks for the project map: read on demand, cached. */
 export interface TwDoneSnapshot {
   /** `nicht-unterstuetzt`: the wrapper has no such command yet (or answered with other tasks). */
-  state: 'ok' | 'nicht-unterstuetzt' | 'error' | 'unconfigured';
+  state: 'ok' | 'nicht-unterstuetzt' | 'error' | 'unconfigured' | 'aus';
   tasks: TwTask[];
   fetchedAt: number | null;
   tage: number;
   error?: string;
 }
 
-export type TwState = 'ok' | 'stale' | 'error' | 'unconfigured';
+export type TwState = 'ok' | 'stale' | 'error' | 'unconfigured' | 'aus';
 
 export interface TwSnapshot {
   state: TwState;
@@ -57,7 +59,8 @@ export interface TwSnapshot {
 }
 
 export interface BoardConfig {
-  taskwarrior?: { argv?: string[]; limit?: number };
+  /** `"aus"`: Taskwarrior is switched off (the board's store is the only source). */
+  taskwarrior?: { argv?: string[]; limit?: number } | 'aus';
   /** Session (name or 8+ id prefix) that gets a copy of a rework when the owner sleeps or is gone. */
   koordinator?: string;
   /** cc for board assignments (a session name); falls back to the coordinator. */
@@ -125,6 +128,21 @@ export function loadBoardConfig(path: string = dataPath('board.json')): BoardCon
   } catch {
     return null;
   }
+}
+
+/** Taskwarrior switched off in board.json (`"taskwarrior": "aus"`). */
+export function twAus(cfg: BoardConfig | null): boolean {
+  return cfg?.taskwarrior === 'aus';
+}
+
+/** The wrapper command and list limit, or null (not configured, or switched off). */
+function twArgv(cfg: BoardConfig | null): { argv: string[]; limit: number } | null {
+  const tw = cfg?.taskwarrior;
+  if (!tw || typeof tw !== 'object') return null;
+  const argv = tw.argv;
+  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string' && a.length > 0))
+    return null;
+  return { argv, limit: Math.min(Math.max(Number(tw.limit) || 200, 1), 200) };
 }
 
 /** Only the exact form the wrapper and `start --owner` write: one token, nothing after it (no free-text notes). */
@@ -265,11 +283,10 @@ export class TwSource {
     if (hit?.inFlight) return hit.inFlight;
     if (hit && this.now() - hit.at < TwSource.SIDE_TTL_MS) return hit.snap;
     const cfg = this.loadConfig();
-    const argv = cfg?.taskwarrior?.argv;
-    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string' && a.length > 0)) {
-      return { state: 'unconfigured', tasks: [], fetchedAt: null, tage };
-    }
-    const limit = Math.min(Math.max(Number(cfg?.taskwarrior?.limit) || 200, 1), 200);
+    if (twAus(cfg)) return { state: 'aus', tasks: [], fetchedAt: null, tage };
+    const conf = twArgv(cfg);
+    if (!conf) return { state: 'unconfigured', tasks: [], fetchedAt: null, tage };
+    const { argv, limit } = conf;
     const at = this.now();
     this.reads++;
     const run = (async (): Promise<TwDoneSnapshot> => {
@@ -346,13 +363,14 @@ export class TwSource {
 
   private async readOnce(): Promise<TwSnapshot> {
     const cfg = this.loadConfig();
-    const argv = cfg?.taskwarrior?.argv;
-    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string' && a.length > 0)) {
-      this.last = { state: 'unconfigured', tasks: [], fetchedAt: null };
+    // Switched off: nothing from the last read survives (no second truth next to the store).
+    const conf = twAus(cfg) ? null : twArgv(cfg);
+    if (!conf) {
+      this.last = { state: twAus(cfg) ? 'aus' : 'unconfigured', tasks: [], fetchedAt: null };
       this.lastAttemptAt = null; // a config written later is picked up on the next request
       return this.last;
     }
-    const limit = Math.min(Math.max(Number(cfg?.taskwarrior?.limit) || 200, 1), 200);
+    const { argv, limit } = conf;
     this.lastAttemptAt = this.now();
     this.reads++;
     const res = await this.exec(argv, JSON.stringify({ cmd: 'list', tag: 'problem', limit }), this.timeoutMs);

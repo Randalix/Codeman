@@ -478,6 +478,7 @@ Object.assign(CodemanApp.prototype, {
     );
     if (ms.quelle) q.append(document.createTextNode(` ${ms.quelle}`));
     if (ms.unbekannt) q.append(document.createTextNode(` · +${ms.unbekannt} ohne Karte`));
+    if (ms.kartenFertig) q.append(document.createTextNode(` · ${ms.kartenFertig} fertig`));
     h.append(q);
     return h;
   },

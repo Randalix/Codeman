@@ -41,6 +41,8 @@ export interface MapMeilenstein extends BoardQuelle {
   karten: string[];
   /** Dependencies Taskwarrior names that the board does not know (finished long ago, other project). */
   unbekannt: number;
+  /** Finished cards (status fertig or approved) that name this milestone: the "n fertig" counter. */
+  kartenFertig: number;
   /** Part names whose card tiles show in the profile (board.json `teile`). */
   teile: string[];
   konzept: string | null;
@@ -87,6 +89,8 @@ export interface ProjectMapInput {
   twErledigt: TwDoneSnapshot | null;
   /** Cards the board approved itself (shown under Erledigtes while TW cannot list finished tasks). */
   boardErledigt: { task: string; title: string; ts: string | null }[];
+  /** Every finished card of the project (any age) with its milestone: the per-milestone counter. */
+  fertigKarten?: { task: string; meilenstein: string | null }[];
 }
 
 const OHNE = null;
@@ -116,6 +120,7 @@ export function deriveProjectMap(input: ProjectMapInput): ProjectMap {
       tw: t.uuid,
       karten: deps.filter((d) => cardIds.has(d)),
       unbekannt: deps.length - known.length,
+      kartenFertig: 0,
       teile: placed?.teile ?? [],
       konzept: placed?.konzept ?? null,
       steckbrief: false,
@@ -136,12 +141,18 @@ export function deriveProjectMap(input: ProjectMapInput): ProjectMap {
       tw: m.tw,
       karten: [],
       unbekannt: 0,
+      kartenFertig: 0,
       teile: m.teile,
       konzept: m.konzept,
       steckbrief: false,
       quelle: m.quelle,
       abgeleitet: m.abgeleitet,
     });
+  }
+
+  for (const f of input.fertigKarten ?? []) {
+    const m = f.meilenstein ? ms.find((x) => x.key === f.meilenstein) : undefined;
+    if (m) m.kartenFertig++;
   }
 
   // 2. Each card's milestone: TW (a milestone depends on it) wins over the board entry.

@@ -22,8 +22,13 @@
 
 Object.assign(CodemanApp.prototype, {
   /** Cards waiting for Joe in the shown project, oldest question first. */
+  /** The cards "Für dich" shows: every project's (the default, "Alle Projekte") or the chosen one's. */
+  _boardFuerCards() {
+    return this._board.fuerAlle === false ? this._boardProjectCards() : (this._board.list?.cards ?? []);
+  },
+
   _boardFuerQueue() {
-    return this._boardProjectCards()
+    return this._boardFuerCards()
       .filter((c) => c.wartet)
       .sort((a, b) => (a.wartet.ts || '').localeCompare(b.wartet.ts || ''));
   },
@@ -42,7 +47,7 @@ Object.assign(CodemanApp.prototype, {
     }
     const next = q[Math.min(b.fuerAt ?? 0, q.length - 1)];
     // Nothing waits: keep the card only while it belongs to the shown project.
-    const keep = this._boardProjectCards().some((c) => c.task === b.task) ? b.task : null;
+    const keep = this._boardFuerCards().some((c) => c.task === b.task) ? b.task : null;
     b.task = next?.task ?? keep;
     b.nid = null;
     b.fuerAt = next ? q.indexOf(next) : 0;
@@ -141,7 +146,7 @@ Object.assign(CodemanApp.prototype, {
       main.append(boardEl('p', 'pb-note', b.error || 'Lädt …'));
       return;
     }
-    const cards = this._boardProjectCards();
+    const cards = this._boardFuerCards();
     const q = this._boardFuerQueue();
     const z = boardEl('div', 'pb-fuer-z');
     const count = (n, t, cls = '') => {
@@ -244,6 +249,9 @@ Object.assign(CodemanApp.prototype, {
   /** "im Projekt zeigen": the project view with this card selected (the Zielkarte opens at its area). */
   _boardFuerShowInProject(task) {
     const b = this._board;
+    // "Alle Projekte": the card may live in another project than the one chosen.
+    const card = (b.list?.cards ?? []).find((c) => c.task === task);
+    if (card?.projekt && card.projekt !== this._boardProjekt()) this._boardSetProjekt(card.projekt, true);
     const z = b.karte?.zuordnung?.[task];
     b.zielFokus = { task, bereich: z?.bereich ?? null, meilenstein: z?.meilenstein ?? null };
     b.view = 'projekt';
