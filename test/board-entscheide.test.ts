@@ -6,9 +6,10 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { registerBoardRoutes } from '../src/web/routes/board-routes.js';
 import { BoardStore } from '../src/board/board-store.js';
 import { BoardService } from '../src/board/board-service.js';
@@ -198,5 +199,53 @@ describe('Entscheide', () => {
       unklar: false,
     });
     expect(k).toMatchObject({ herkunft: 'import', belegt: true });
+  });
+});
+
+describe('scripts/board/entscheide-bulk.mjs (the real run as a Joe script)', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'board-bulk-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (...a: string[]) =>
+    spawnSync(process.execPath, ['--import', 'tsx', resolve('scripts/board/entscheide-bulk.mjs'), ...a], {
+      encoding: 'utf8',
+      env: { ...process.env, BOARD_UMZUG_SRC: '1' },
+    });
+
+  it('probe writes nothing; echt backs up first, writes once; a second run adds nothing; zurueck restores', () => {
+    const daten = join(dir, 'board');
+    const k = join(dir, 'k.jsonl');
+    writeFileSync(k, [kandidat('k1'), kandidat('k2', { unklar: true, unklar_grund: 'vage' }), '{kaputt'].join('\n'));
+    const base = ['--daten', daten, '--projekt', 'neon'];
+    const file = join(daten, 'projekte', 'neon', 'entscheide.jsonl');
+    const probe = run(...base, '--datei', k, '--probe');
+    expect(probe.status, probe.stderr).toBe(0);
+    expect(probe.stdout).toContain('Probe: neu 2 (belegt 1, Vorschlag unbelegt 1), schon da 0, abgelehnt 1');
+    expect(existsSync(file)).toBe(false);
+    expect(run(...base, '--datei', k, '--echt').status).toBe(2);
+    const b1 = join(dir, 'b1');
+    const echt = run(...base, '--datei', k, '--echt', '--backup', b1);
+    expect(echt.status, echt.stderr).toBe(0);
+    expect(echt.stdout).toContain('Geschrieben: neu 2');
+    expect(readFileSync(b1, 'utf8')).toBe('');
+    const rows = readFileSync(file, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    expect(rows.map((r) => [r.herkunft, r.belegt])).toEqual([
+      ['extraktor', true],
+      ['extraktor', false],
+    ]);
+    // An existing backup is never overwritten; a second run with a new one adds nothing.
+    expect(run(...base, '--datei', k, '--echt', '--backup', b1).status).toBe(1);
+    const again = run(...base, '--datei', k, '--echt', '--backup', join(dir, 'b2'));
+    expect(again.stdout).toContain('neu 0');
+    expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(2);
+    const zur = run(...base, '--zurueck', b1);
+    expect(zur.status, zur.stderr).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe('');
+    expect(zur.stdout).toContain('vor-zurueck-');
   });
 });

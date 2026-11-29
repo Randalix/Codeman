@@ -1,0 +1,12 @@
+{
+  "neon": {
+    "level": "gameplay-leitung",
+    "polizei": "gameplay-leitung",
+    "heli": "gameplay-leitung",
+    "fahrzeuge": "fahrzeuge-leitung-2",
+    "welt": "welt-leitung",
+    "ui": "ui-meta-leitung",
+    "release": "qa-leitung",
+    "fundament": "werkmeister"
+  }
+}
