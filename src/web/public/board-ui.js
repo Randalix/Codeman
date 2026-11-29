@@ -77,36 +77,87 @@ const BOARD_TEIL_ST = {
  * tiles below with name, state and thumbnail; a tap swaps the big picture and shows the part's
  * sentence, a second tap goes back to the overview.
  */
-function boardTeileEl(task, teile, refs) {
+/** The tile picked per set of parts, so an SSE re-render does not jump back to the overview. */
+const BOARD_TEIL_AT = new Map();
+
+/**
+ * Parts of a request or decision: a big picture, a line for the picked part, a tile per part, and
+ * after them every other picture or video of the entry (nothing the agent attached gets hidden).
+ * A tap on a tile swaps the big picture; `onOpen(list, k)` opens the lightbox for a big picture.
+ */
+function boardTeileEl(task, teile, refs, onOpen) {
   const src = (id) => boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`);
   const copies = (refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
+  const isVideo = (id) => !!copies.find((r) => r.kopie.id === id)?.kopie.mime.startsWith('video/');
   const teilIds = new Set(teile.map((t) => t.bild).filter(Boolean));
   const overview = copies.find((r) => !teilIds.has(r.kopie.id) && r.kopie.mime.startsWith('image/'));
+  const extras = copies.filter((r) => !teilIds.has(r.kopie.id) && r !== overview);
+  const key = `${task}:${teile.map((t) => t.name).join('|')}`;
   const wrap = boardEl('div', 'pb-teile-w');
   const big = boardEl('div', 'pb-teil-big');
   const line = boardEl('div', 'pb-teil-line');
   const tiles = boardEl('div', 'pb-teile');
-  let at = -1;
+  // 0..n-1 a part, n.. an extra picture, -1 the overview.
+  let at = Math.min(BOARD_TEIL_AT.get(key) ?? -1, teile.length + extras.length - 1);
+  const thumb = (id) => {
+    if (isVideo(id)) return boardEl('span', 'pb-teil-ohne', '▶ Video');
+    const img = boardEl('img');
+    img.alt = '';
+    img.setAttribute('loading', 'lazy');
+    img.src = src(id);
+    return img;
+  };
   const show = () => {
+    BOARD_TEIL_AT.set(key, at);
     big.replaceChildren();
     line.replaceChildren();
-    const t = at >= 0 ? teile[at] : null;
-    const id = t ? t.bild : (overview?.kopie.id ?? teile.find((x) => x.bild)?.bild);
+    const t = at >= 0 && at < teile.length ? teile[at] : null;
+    const extra = at >= teile.length ? extras[at - teile.length] : null;
+    const id = t ? t.bild : extra ? extra.kopie.id : (overview?.kopie.id ?? teile.find((x) => x.bild)?.bild);
     if (id) {
-      const ref = copies.find((r) => r.kopie.id === id);
-      const m = boardEl(ref?.kopie.mime.startsWith('video/') ? 'video' : 'img', 'pb-abig-m');
+      const m = boardEl(isVideo(id) ? 'video' : 'img', 'pb-abig-m');
       if (m.tagName === 'VIDEO') {
         m.controls = true;
         m.muted = true;
         m.playsInline = true;
-      } else m.alt = t ? t.name : 'Alle Teile auf einen Blick';
+        m.preload = 'metadata';
+      } else {
+        m.alt = t ? t.name : extra ? extra.pfad.split('/').pop() || '' : 'Alle Teile auf einen Blick';
+        if (onOpen) {
+          const pics = copies.filter((r) => r.kopie.mime.startsWith('image/'));
+          const list = pics.map((r) => ({
+            kind: 'bild',
+            name: r.pfad.split('/').pop() || r.pfad,
+            src: src(r.kopie.id),
+          }));
+          m.tabIndex = 0;
+          m.setAttribute('role', 'button');
+          m.title = 'Groß ansehen';
+          m.onclick = () =>
+            onOpen(
+              list,
+              Math.max(
+                0,
+                pics.findIndex((r) => r.kopie.id === id)
+              )
+            );
+          m.onkeydown = (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              m.onclick();
+            }
+          };
+        }
+      }
       m.src = src(id);
       big.append(m);
     } else big.append(boardEl('div', 'pb-teil-ohne', t ? `${t.name}: kein Bild` : 'Kein Gesamtbild'));
-    if (t) {
-      const st = BOARD_TEIL_ST[t.zustand] ?? BOARD_TEIL_ST.offen;
-      line.append(boardEl('b', null, t.name), boardEl('span', `pb-teil-st ${st.cls}`, st.label));
-      if (t.text) line.append(boardEl('span', null, t.text));
+    if (t || extra) {
+      if (t) {
+        const st = BOARD_TEIL_ST[t.zustand] ?? BOARD_TEIL_ST.offen;
+        line.append(boardEl('b', null, t.name), boardEl('span', `pb-teil-st ${st.cls}`, st.label));
+        if (t.text) line.append(boardEl('span', null, t.text));
+      } else line.append(boardEl('b', null, extra.pfad.split('/').pop() || 'Weiteres Bild'));
       const back = boardEl('button', 'pb-btn pb-teil-back', 'Alle zeigen');
       back.type = 'button';
       back.onclick = () => {
@@ -115,28 +166,35 @@ function boardTeileEl(task, teile, refs) {
       };
       line.append(back);
     }
-    line.hidden = !t;
+    line.hidden = !(t || extra);
     [...tiles.children].forEach((b, k) => b.classList.toggle('akt', k === at));
+  };
+  const pick = (k) => {
+    at = at === k ? -1 : k;
+    show();
   };
   teile.forEach((t, k) => {
     const st = BOARD_TEIL_ST[t.zustand] ?? BOARD_TEIL_ST.offen;
     const b = boardEl('button', `pb-teil ${st.cls}`);
     b.type = 'button';
     b.setAttribute('aria-label', `${t.name}: ${st.label}`);
-    if (t.bild) {
-      const img = boardEl('img');
-      img.alt = '';
-      img.setAttribute('loading', 'lazy');
-      img.src = src(t.bild);
-      b.append(img);
-    } else b.append(boardEl('span', 'pb-teil-ohne', '–'));
+    b.append(t.bild ? thumb(t.bild) : boardEl('span', 'pb-teil-ohne', '–'));
     const tn = boardEl('span', 'pb-teil-n');
     tn.append(boardEl('span', null, t.name), boardEl('span', 'pb-teil-st', st.label));
     b.append(tn);
-    b.onclick = () => {
-      at = at === k ? -1 : k;
-      show();
-    };
+    b.onclick = () => pick(k);
+    tiles.append(b);
+  });
+  extras.forEach((r, k) => {
+    const name = r.pfad.split('/').pop() || 'Weiteres Bild';
+    const b = boardEl('button', 'pb-teil mehr');
+    b.type = 'button';
+    b.setAttribute('aria-label', `Weiteres Bild: ${name}`);
+    b.append(thumb(r.kopie.id));
+    const tn = boardEl('span', 'pb-teil-n');
+    tn.append(boardEl('span', null, name));
+    b.append(tn);
+    b.onclick = () => pick(teile.length + k);
     tiles.append(b);
   });
   wrap.append(big, line, tiles);
@@ -248,6 +306,8 @@ Object.assign(CodemanApp.prototype, {
     // Every opening starts at "Für dich" (board-fuerdich-ui.js), when that view is loaded.
     b.view = this._boardRenderView ? 'fuer' : 'projekt';
     b.fuerAt = 0;
+    b.zielStufe = 1;
+    b.zielMark = null;
     b.open = true;
     let root = document.getElementById('problemBoard');
     if (!root) root = this._buildBoardShell();
@@ -414,6 +474,8 @@ Object.assign(CodemanApp.prototype, {
     if (!b.task || !this._boardProjectCards().some((c) => c.task === b.task)) {
       b.task = (cards[0] || this._boardProjectCards()[0])?.task ?? null;
       b.nid = null;
+      // The card shown in Stufe 3 is gone: back to its area, not to some other card.
+      if (b.zielStufe === 3) b.zielStufe = 2;
     }
     this._boardFuerPick?.();
     this._boardLoadKarte?.(epoch);
@@ -875,7 +937,8 @@ Object.assign(CodemanApp.prototype, {
     else if (c.category === 'plan') text = 'Ein Plan, noch kein Task.';
     else text = 'Der Agent arbeitet daran.';
     box.append(boardEl('p', 'pb-nt', text));
-    if (du && this._boardSetView) {
+    // Only a card the "Für dich" queue holds (the list's `wartet`), else the jump lands elsewhere.
+    if (du && this._boardSetView && (this._boardFuerQueue?.() ?? []).some((x) => x.task === c.task)) {
       const go = boardEl('button', 'pb-btn primary', 'In „Für dich“ öffnen');
       go.type = 'button';
       go.onclick = () => {
@@ -1058,7 +1121,8 @@ Object.assign(CodemanApp.prototype, {
         )
       );
     const media = a.teile?.length ? [] : (this._boardNodeMedia?.(n, d.card.task) ?? []);
-    if (a.teile?.length) box.append(boardTeileEl(d.card.task, a.teile, n.refs));
+    if (a.teile?.length)
+      box.append(boardTeileEl(d.card.task, a.teile, n.refs, (list, k) => this._boardOpenLightbox?.(list, k)));
     if (media.length) {
       const all = this._boardCardMedia(d.flow.nodes, d.card.task);
       const g = boardEl('div', 'pb-abig');
@@ -1142,7 +1206,7 @@ Object.assign(CodemanApp.prototype, {
     if (!res || !res.ok || !body?.success) {
       this._boardToast(`Nicht gespeichert: ${body?.error || 'Server nicht erreichbar'}`);
       this._renderBoard();
-      return;
+      return false;
     }
     const owner = b.detail?.card.owner?.name ?? 'den Zuständigen';
     if (art === 'abnahme') this._boardToast('Abgenommen (Board). Keine Freigabe für Merge/Deploy/Löschen.');
@@ -1151,6 +1215,7 @@ Object.assign(CodemanApp.prototype, {
     else this._boardToast('Nachbessern gespeichert. Kein Mailbox-Post: keine passende Codeman-Session.');
     b.nid = null;
     await this.loadBoard();
+    return true;
   },
 
   _boardToast(msg) {

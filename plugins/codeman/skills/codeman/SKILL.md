@@ -108,7 +108,8 @@ technical words; `--trotzdem` overrides it and the board marks that. A newer req
 To let Joe choose, `board entscheidung <task> "<question?>" --option a="…" --option b="…" [--empfehlung a]
 [--datei <bild>]` (same plain-words rule); his click comes back as `[Board-Entscheidung] …` in your mailbox
 (information, never his word for a gate). Several parts in one request or decision (levels, variants): `--teil 'L6|knapp|<datei>|<ein Satz>'`
-(state ok, knapp, geht nicht, offen; up to 12); Joe sees tiles under the big picture.
+(state ok, knapp, geht nicht, offen; up to 12); Joe sees tiles under the big picture, your other pictures after them;
+parts that bring their own files need no `--datei`.
 Give every station entry `--joe "<one sentence in everyday words>"`: what the step means for Joe (no
 file names, hashes, test names); without it his picture strip shows only the shortened title, marked.
 `board meilenstein <task> <key>|- [--folgt <task>]` puts a card under a milestone of its project (keys

@@ -216,6 +216,15 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'joe must be a string');
     }
+    if (joe === '') {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'joe is empty');
+    }
+    // A note never becomes a step on the board: a sentence there would reach nobody.
+    if (joe !== undefined && body.station === 'notiz') {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'joe: notes are not shown to Joe (no --joe on notiz)');
+    }
     const joeWords = joe ? jargonIn(joe) : [];
     if (joeWords.length && body.trotzdem !== true) {
       reply.code(400);
@@ -261,7 +270,16 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       });
       for (const id of named) pendingKopien.delete(id);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
-      return { success: true, data: { id: entry.id, nr, task: r.task, station: entry.station } };
+      return {
+        success: true,
+        data: {
+          id: entry.id,
+          nr,
+          task: r.task,
+          station: entry.station,
+          ...(joeWords.length ? { uebersteuert: joeWords } : {}),
+        },
+      };
     } catch (err) {
       return storeError(err, reply);
     }
@@ -278,7 +296,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     if (raw === undefined) return { words: [] };
     const t = normalizeTeile(raw);
     if ('error' in t) return t;
-    const words = jargonIn(t.map((x) => x.text ?? '').join(' '));
+    const words = jargonIn(t.map((x) => `${x.name} ${x.text ?? ''}`).join(' '));
     if (words.length && !trotzdem)
       return { error: `Fachbegriffe in den Teilen: ${words.join(', ')} (oder --trotzdem, dann markiert)` };
     return { teile: t.length ? t : undefined, words };
@@ -618,7 +636,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'folgt: up to 10 task ids');
     }
-    const det = await deps.service.detail(typed);
+    // resolveForWrite: a task the coordinator just created is not in the 60 s cache yet.
+    const r = await deps.service.resolveForWrite(typed);
+    const det = 'task' in r ? await deps.service.detail(r.task) : r;
     if (!('card' in det)) {
       const e = resolveError(det as Exclude<ResolveResult, { task: string }>);
       reply.code(e.code);
@@ -639,7 +659,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
     const folgt: string[] = [];
     for (const f of (body.folgt as unknown[] | undefined) ?? []) {
-      const d = typeof f === 'string' ? await deps.service.detail(f) : null;
+      const rf = typeof f === 'string' ? await deps.service.resolveForWrite(f) : null;
+      const d = rf && 'task' in rf ? await deps.service.detail(rf.task) : null;
       if (!d || !('card' in d)) {
         reply.code(400);
         return createErrorResponse(ApiErrorCode.INVALID_INPUT, `folgt: no card ${String(f)}`);
@@ -661,7 +682,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         : body.meilenstein
           ? `Meilenstein ${String(body.meilenstein)}`
           : '',
-      folgt.length ? `folgt aus ${folgt.map((t) => t.slice(0, 8)).join(', ')}` : '',
+      folgt.length
+        ? `folgt aus ${folgt.map((t) => t.slice(0, 8)).join(', ')}`
+        : body.folgt !== undefined
+          ? 'folgt aus keiner Karte mehr'
+          : '',
     ]
       .filter(Boolean)
       .join(' · ');

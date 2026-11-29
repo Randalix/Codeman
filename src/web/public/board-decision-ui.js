@@ -38,7 +38,8 @@ Object.assign(CodemanApp.prototype, {
     if (e.autor?.name) top.append(boardEl('span', null, e.autor.name));
     el.append(top, boardEl('p', 'pb-frage', e.frage));
     const pics = e.teile?.length ? [] : (e.refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
-    if (e.teile?.length) el.append(boardTeileEl(d.card.task, e.teile, e.refs));
+    if (e.teile?.length)
+      el.append(boardTeileEl(d.card.task, e.teile, e.refs, (list, k) => this._boardOpenLightbox?.(list, k)));
     if (pics.length) {
       const media = pics.map((r) => ({
         kind: r.kopie.mime.startsWith('video/') ? 'video' : 'bild',
@@ -141,12 +142,13 @@ Object.assign(CodemanApp.prototype, {
     if (!res || !res.ok || !body?.success) {
       this._boardToast?.(`Nicht gespeichert: ${body?.error || 'Server nicht erreichbar'}`);
       this._renderBoard?.();
-      return;
+      return false;
     }
     this._boardToast?.(
       body.data.posted?.ok ? 'Antwort gespeichert und an den Agenten geschickt.' : 'Antwort gespeichert.'
     );
     await this.loadBoard?.();
     if (this._entDrafts) delete this._entDrafts[id];
+    return true;
   },
 });

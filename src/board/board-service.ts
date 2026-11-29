@@ -417,18 +417,24 @@ export class BoardService {
     const { cards } = await this.list();
     const own = cards.filter((c) => c.projekt === key);
     const [ms, done] = await Promise.all([this.tw.meilensteine(), this.tw.erledigt(tage)]);
+    // The wrapper answers for every project: keep this project's tasks (same rule as the cards).
+    const ps = this.projects();
+    const mine = (t: TwTask) => projectOfTw(ps, t.project).key === key;
     return deriveProjectMap({
       projekt,
-      karten: own.map((c) => ({
-        task: c.task,
-        title: c.titelJoe?.text ?? c.title,
-        category: c.category,
-        abt: c.abt,
-        meilensteinEintrag: c.meilensteinEintrag,
-        depends: c.depends,
-      })),
-      twMeilensteine: ms.state === 'ok' ? ms.tasks : null,
-      twErledigt: done,
+      // Approved cards are finished: they count under Erledigtes, not as open work on the map.
+      karten: own
+        .filter((c) => c.category !== 'ok')
+        .map((c) => ({
+          task: c.task,
+          title: c.titelJoe?.text ?? c.title,
+          category: c.category,
+          abt: c.abt,
+          meilensteinEintrag: c.meilensteinEintrag,
+          depends: c.depends,
+        })),
+      twMeilensteine: ms.state === 'ok' ? ms.tasks.filter(mine) : null,
+      twErledigt: done.state === 'ok' ? { ...done, tasks: done.tasks.filter(mine) } : done,
       boardErledigt: own
         .filter((c) => c.category === 'ok')
         .map((c) => ({ task: c.task, title: c.titelJoe?.text ?? c.title, ts: c.lastActivity })),

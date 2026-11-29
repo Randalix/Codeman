@@ -31,7 +31,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
 import { describeFailure, type AgentDeps } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
-import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS } from './board/joe-text.js';
+import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS, MAX_JOE_SATZ_CHARS } from './board/joe-text.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
 export const BOARD_EXIT = { ok: 0, error: 1, unknown: 3, refused: 4, rateLimited: 5 } as const;
@@ -715,9 +715,15 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
     return failWith(deps, 'beleg needs --datei <pfad> (image, video, log)', BOARD_EXIT.refused);
   }
   const joe = o.joe?.trim();
+  if (joe !== undefined && o.verb === 'notiz')
+    return failWith(deps, '--joe gibt es nicht bei notiz: Notizen sieht Joe nicht als Schritt', BOARD_EXIT.refused);
   if (joe !== undefined) {
-    if (!joe || joe.length > 160 || /[\n\t]/.test(joe))
-      return failWith(deps, '--joe: ein Satz auf einer Zeile, höchstens 160 Zeichen', BOARD_EXIT.refused);
+    if (!joe || joe.length > MAX_JOE_SATZ_CHARS || /[\n\t]/.test(joe))
+      return failWith(
+        deps,
+        `--joe: ein Satz auf einer Zeile, höchstens ${MAX_JOE_SATZ_CHARS} Zeichen`,
+        BOARD_EXIT.refused
+      );
     const words = jargonIn(joe);
     if (words.length && !o.trotzdem)
       return failWith(
@@ -762,8 +768,9 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
     return failWith(deps, unknownTaskText(o.task), BOARD_EXIT.unknown);
   }
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
-  const d = res.json.data as { nr: number; task: string; station: string };
+  const d = res.json.data as { nr: number; task: string; station: string; uebersteuert?: string[] };
   const kopien = refs.filter((r) => r.kopie).length;
+  const trotzdemLeer = !!o.trotzdem && !joe;
   if (deps.json) {
     deps.io.out(
       JSON.stringify({
@@ -772,13 +779,14 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
         ...(notes.length ? { hinweise: notes } : {}),
         ...(warn ? { warning: 'fix without --commit' } : {}),
         ...(!joe && o.verb !== 'notiz' ? { hinweis: 'ohne --joe: Joe sieht nur den gekürzten Titel' } : {}),
+        ...(trotzdemLeer ? { trotzdemOhneJoe: true } : {}),
       })
     );
     return BOARD_EXIT.ok;
   }
   out(
     deps,
-    `ok ${d.station} #${d.nr} (${d.task.slice(0, 8)})${kopien ? ` – ${kopien} Bild(er) im Board gespeichert` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}${warn ? ' – Warnung: fix ohne --commit, Karte zeigt gelb' : ''}${!joe && o.verb !== 'notiz' ? ' – Tipp: --joe "<ein Satz für Joe>", sonst sieht er nur den gekürzten Titel' : ''}`
+    `ok ${d.station} #${d.nr} (${d.task.slice(0, 8)})${kopien ? ` – ${kopien} Bild(er) im Board gespeichert` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}${warn ? ' – Warnung: fix ohne --commit, Karte zeigt gelb' : ''}${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${trotzdemLeer ? ' – --trotzdem ohne --joe hat nichts bewirkt' : ''}${!joe && o.verb !== 'notiz' ? ' – Tipp: --joe "<ein Satz für Joe>", sonst sieht er nur den gekürzten Titel' : ''}`
   );
   return BOARD_EXIT.ok;
 }
@@ -1060,9 +1068,9 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     )
     .requiredOption('--aenderung <text>', 'What changes for Joe, everyday words, at most 80 characters')
     .requiredOption('--frage <text>', 'What Joe should do: exactly one question (ends with ?)')
-    .requiredOption(
+    .option(
       '--datei <pfad>',
-      'Picture or video (png, jpg, webp, gif, mp4, webm; up to 10 MB), repeatable; copied into the board',
+      'Picture or video (png, jpg, webp, gif, mp4, webm; up to 10 MB), repeatable; copied into the board. Needed unless a --teil brings one',
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option('--technik <text>', 'Technical detail (commit, branch, test), shown small')
@@ -1079,7 +1087,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         opts: {
           aenderung: string;
           frage: string;
-          datei: string[];
+          datei?: string[];
           technik?: string;
           teil?: string[];
           trotzdem?: boolean;
@@ -1091,7 +1099,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             task,
             aenderung: opts.aenderung,
             frage: opts.frage,
-            dateien: opts.datei,
+            dateien: opts.datei ?? [],
             technik: opts.technik,
             teile: opts.teil,
             trotzdem: opts.trotzdem,

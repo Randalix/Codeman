@@ -408,6 +408,27 @@ describe('agent board abnahme (ask Joe)', () => {
     });
   });
 
+  it('--teil: each tile names the copy of its own file; parts alone are enough without --datei', async () => {
+    const x = routed(ok);
+    let n = 0;
+    const inner = x.d.request;
+    x.d.request = async (ctx, o) => {
+      if (!o.path.endsWith('/kopie')) return inner(ctx, o);
+      x.calls.push(o);
+      n += 1;
+      const id = `c${n}c0c0c0-1111-4222-8333-444455556666`;
+      return { status: 200, text: '', json: { success: true, data: { kopie: { ...KOPIE, id } } } as never };
+    };
+    expect(await agentBoardAbnahme(x.d, { ...base, dateien: [], teile: ['L6|knapp|l6.png|', 'L8|ok|l8.png|'] })).toBe(
+      0
+    );
+    const body = x.calls.find((c) => c.path.endsWith('/anfrage'))!.body as { teile: { bild: string }[] };
+    expect(body.teile.map((t) => t.bild)).toEqual([
+      'c1c0c0c0-1111-4222-8333-444455556666',
+      'c2c0c0c0-1111-4222-8333-444455556666',
+    ]);
+  });
+
   it('copies the picture, then sends the request; one line back', async () => {
     const x = routed(ok);
     expect(await agentBoardAbnahme(x.d, { ...base, technik: 'commit a1b2c3d' })).toBe(0);
@@ -564,6 +585,27 @@ describe('agent board write --joe', () => {
       trotzdem: true,
     });
     expect(z.calls[0].body).toMatchObject({ joe: 'cone_ring.wgsl repariert', trotzdem: true });
+  });
+
+  it('refuses --joe on notiz and over the length; says when --trotzdem did nothing; prints the override', async () => {
+    const n = deps(okWrite);
+    expect(await agentBoardWrite(n.d, { verb: 'notiz', task: '3f2a', text: 'x', joe: 'Ein Satz.' })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(n.calls).toHaveLength(0);
+    const l = deps(okWrite);
+    expect(await agentBoardWrite(l.d, { verb: 'fix', task: '3f2a', text: 'x', joe: 'a'.repeat(161) })).toBe(
+      BOARD_EXIT.refused
+    );
+    const t = deps(okWrite);
+    await agentBoardWrite(t.d, { verb: 'ursache', task: '3f2a', text: 'x', trotzdem: true });
+    expect(t.calls[0].body).not.toHaveProperty('trotzdem');
+    expect(t.out[0]).toContain('--trotzdem ohne --joe hat nichts bewirkt');
+    const u = deps({
+      json: { success: true, data: { nr: 2, task: T1, station: 'ursache', uebersteuert: ['renderFlow'] } },
+    });
+    await agentBoardWrite(u.d, { verb: 'ursache', task: '3f2a', text: 'x', joe: 'renderFlow kaputt', trotzdem: true });
+    expect(u.out[0]).toContain('Prüfer übersteuert: renderFlow');
   });
 });
 

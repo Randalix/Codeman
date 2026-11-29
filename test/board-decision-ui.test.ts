@@ -119,4 +119,34 @@ describe('parts (teile) in the board UI', () => {
     expect(big().querySelector('img')!.getAttribute('src')).toContain(K(1));
     expect((box.querySelector('.pb-teil-line') as HTMLElement).hidden).toBe(true);
   });
+
+  it('other pictures and a video stay reachable after the parts; the picked tile survives a re-render', () => {
+    const more = {
+      ...withParts,
+      refs: [
+        ...withParts.refs,
+        { art: 'datei', host: 'albus', pfad: '/x/fahrt.mp4', kopie: { id: K(3), mime: 'video/mp4', size: 8 } },
+        { art: 'datei', host: 'albus', pfad: '/x/nachher.png', kopie: { id: K(4), mime: 'image/png', size: 8 } },
+      ],
+      teile: [...withParts.teile, { name: 'L8', zustand: 'ok', bild: K(3) }],
+    };
+    const { app, box } = boot([more]);
+    const tiles = () => [...box.querySelectorAll<HTMLButtonElement>('.pb-teil')];
+    expect(tiles().map((t) => t.getAttribute('aria-label'))).toEqual([
+      'L6: knapp',
+      'L7: geht nicht',
+      'L8: ok',
+      'Weiteres Bild: nachher.png',
+    ]);
+    // A part whose file is a video: a play mark on the tile, a video in the big view.
+    expect(tiles()[2].querySelector('img')).toBeNull();
+    expect(tiles()[2].textContent).toContain('▶ Video');
+    tiles()[2].click();
+    expect(box.querySelector('.pb-teil-big video')).not.toBeNull();
+    tiles()[3].click();
+    expect(box.querySelector('.pb-teil-big img')!.getAttribute('src')).toContain(K(4));
+    app._boardRenderDecisions();
+    expect(box.querySelector('.pb-teil-big img')!.getAttribute('src')).toContain(K(4));
+    expect(tiles()[3].classList.contains('akt')).toBe(true);
+  });
 });

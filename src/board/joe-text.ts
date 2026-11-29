@@ -58,6 +58,8 @@ export function jargonIn(text: string): string[] {
 
 export const MAX_AENDERUNG_CHARS = 80;
 export const MAX_FRAGE_CHARS = 300;
+/** `--joe`: one sentence for Joe on a board entry (store, route and CLI share it). */
+export const MAX_JOE_SATZ_CHARS = 160;
 export const MAX_TECHNIK_CHARS = 500;
 
 /** Shape rules for a request (before jargon): the reason in German, or null. */

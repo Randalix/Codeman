@@ -232,6 +232,8 @@ Object.assign(CodemanApp.prototype, {
       if (projekt.value) this._boardSetProjekt?.(projekt.value, true);
       b.task = task;
       b.nid = null;
+      // In the project view the saved plan opens as its card (Stufe 3), not behind the map.
+      if (b.view === 'projekt') b.zielStufe = 3;
       b.filter = 'alle';
       this._boardToast(
         failed.length ? `Plan gespeichert. Nicht hochgeladen: ${failed.join('; ')}` : 'Plan gespeichert.'
@@ -535,6 +537,7 @@ Object.assign(CodemanApp.prototype, {
       b.task = c.task;
       b.nid = null;
       if (b.filter !== 'alle' && c.category !== b.filter) b.filter = 'alle';
+      if (b.view === 'projekt') b.zielStufe = 3;
       this._renderBoard();
       this._loadBoardDetail();
     };

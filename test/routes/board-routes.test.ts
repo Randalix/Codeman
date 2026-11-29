@@ -53,14 +53,21 @@ async function createHarness(limiter?: BoardRateLimiter, projects?: () => BoardP
     { uuid: T1, description: 'Kegel-Ringe', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' },
   ];
   const twFail = { on: false };
+  // Answers for the map's side reads (milestones, finished); null = the plain task list.
+  const twSide: { ms: Record<string, unknown>[] | null; done: Record<string, unknown>[] | null } = {
+    ms: null,
+    done: null,
+  };
   const clock = { t: Date.parse('2026-11-29T10:00:00Z') };
   const tw = new TwSource({
     loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
     now: () => clock.t,
-    exec: async () =>
-      twFail.on
-        ? { code: 255, stdout: '', stderr: 'ssh: connect timed out' }
-        : { code: 0, stdout: JSON.stringify({ ok: true, ergebnis: twTasks }), stderr: '' },
+    exec: async (_argv: string[], input: string) => {
+      if (twFail.on) return { code: 255, stdout: '', stderr: 'ssh: connect timed out' };
+      const p = JSON.parse(input) as { tag?: string; status?: string };
+      const side = p.tag === 'meilenstein' ? twSide.ms : p.status === 'completed' ? twSide.done : null;
+      return { code: 0, stdout: JSON.stringify({ ok: true, ergebnis: side ?? twTasks }), stderr: '' };
+    },
   });
   const service = new BoardService(
     store,
@@ -86,7 +93,7 @@ async function createHarness(limiter?: BoardRateLimiter, projects?: () => BoardP
   });
   installRouteErrorHandler(app);
   await app.ready();
-  return { app, ctx, store, dir, nudges, tw, service, twTasks, twFail, clock };
+  return { app, ctx, store, dir, nudges, tw, service, twTasks, twFail, twSide, clock };
 }
 
 const asAgent = { 'x-codeman-parent-session': AGENT };
@@ -163,6 +170,13 @@ describe('board routes', () => {
     expect(bad.json().error).toContain('teil.bild');
     expect((await send([{ name: 'L6', zustand: 'super' }])).statusCode).toBe(400);
     expect((await send([{ name: 'L6', zustand: 'ok', text: 'renderFlow kaputt' }])).statusCode).toBe(400);
+    // The name is checked too; names are trimmed, so "L6" and "L6 " are one part.
+    expect((await send([{ name: 'cone_ring.wgsl', zustand: 'ok' }])).statusCode).toBe(400);
+    const twice = await send([
+      { name: 'L6', zustand: 'ok' },
+      { name: 'L6 ', zustand: 'ok' },
+    ]);
+    expect(twice.json().error).toContain('twice');
     const teile = [
       { name: 'L6', zustand: 'knapp', bild: k1.id, text: 'Die Kurve am Hafen ist eng.' },
       { name: 'L7', zustand: 'geht-nicht' },
@@ -267,6 +281,25 @@ describe('board routes', () => {
       'renderFlow kaputt',
     ]);
     expect(own[1].joeUebersteuert).toEqual(['renderFlow']);
+  });
+
+  it('entry: --joe refused empty, too long, not a string, on a note; the override goes back to the agent', async () => {
+    const j = (payload: Record<string, unknown>, station = 'ursache') =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/eintrag',
+        headers: asAgent,
+        payload: { station, text: 'U', ...payload },
+      });
+    expect((await j({ joe: '   ' })).json().error).toContain('joe is empty');
+    expect((await j({ joe: 'x'.repeat(161) })).statusCode).toBe(400);
+    expect((await j({ joe: 'Zeile\nzwei' })).statusCode).toBe(400);
+    expect((await j({ joe: 7 })).statusCode).toBe(400);
+    expect((await j({ joe: 'Ein Satz.' }, 'notiz')).statusCode).toBe(400);
+    expect(h.store.read(T1)).toHaveLength(0);
+    const ok = await j({ joe: 'renderFlow kaputt', trotzdem: true });
+    expect(ok.json().data.uebersteuert).toEqual(['renderFlow']);
+    expect((await j({ joe: 'Alles ruhig.', trotzdem: true })).json().data.uebersteuert).toBeUndefined();
   });
 
   it('entry: an unknown full uuid opens no card (fresh Taskwarrior read first), a prefix neither', async () => {
@@ -892,6 +925,7 @@ describe('board milestones (meilenstein) and the project map', () => {
               { key: 'sicher', bereich: 'welt', name: 'Karte sicher', status: 'fertig' },
             ],
           },
+          zweit: { name: 'Zweites Spiel', tw_projekt: 'anderes' },
         },
       })
     );
@@ -929,6 +963,57 @@ describe('board milestones (meilenstein) and the project map', () => {
     const card = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
     expect(card.meilensteinEintrag).toMatchObject({ key: null, folgt: [T2], autor: 'welt-w2' });
     expect((await h.app.inject({ method: 'GET', url: '/api/board/projekt/gibtsnicht/karte' })).statusCode).toBe(404);
+  });
+
+  it('Taskwarrior milestones and finished tasks of another project stay off the map', async () => {
+    const O = (n: number) => `0${n}0${n}0${n}0${n}-1111-4222-8333-444455556666`;
+    h.twSide.ms = [
+      {
+        uuid: O(1),
+        description: 'MS Neon',
+        project: 'neon.welt',
+        tags: ['meilenstein'],
+        status: 'pending',
+        depends: [T2],
+      },
+      { uuid: O(2), description: 'MS fremd', project: 'anderes', tags: ['meilenstein'], status: 'pending' },
+    ];
+    h.twSide.done = [
+      {
+        uuid: O(3),
+        description: 'Neon fertig',
+        project: 'neon',
+        tags: ['problem'],
+        status: 'completed',
+        end: '2026-11-28T10:00:00Z',
+      },
+      {
+        uuid: O(4),
+        description: 'Fremd fertig',
+        project: 'anderes.x',
+        tags: ['problem'],
+        status: 'completed',
+        end: '2026-11-28T10:00:00Z',
+      },
+    ];
+    const m = await map();
+    expect(m.quelle).toBe('tw');
+    expect(m.ohneBereich.meilensteine.map((x: { name: string }) => x.name)).toEqual(['MS Neon']);
+    expect(m.erledigt).toMatchObject({ state: 'ok', karten: [{ task: O(3), title: 'Neon fertig' }] });
+  });
+
+  it('a milestone on a task created a moment ago (not yet in the cache) is accepted', async () => {
+    await h.app.inject({ method: 'GET', url: '/api/board' });
+    const FRESH = 'f1f1f1f1-1111-4222-8333-444455556666';
+    h.twTasks.push({ uuid: FRESH, description: 'Neu', project: 'neon.welt', tags: ['problem'] });
+    h.clock.t += 6_000;
+    const r = await setMs(FRESH, { meilenstein: 'l6-10', folgt: [T2] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().data.task).toBe(FRESH);
+    // An empty folgt clears the arrows (with a readable label).
+    const c = await setMs(FRESH, { folgt: [] });
+    expect(c.statusCode).toBe(200);
+    expect(c.json().data.meilenstein).toEqual({ folgt: [] });
   });
 
   it('a Taskwarrior milestone task is not a card', async () => {

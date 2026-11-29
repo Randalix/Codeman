@@ -41,7 +41,9 @@ Object.assign(CodemanApp.prototype, {
       return;
     }
     const next = q[Math.min(b.fuerAt ?? 0, q.length - 1)];
-    b.task = next?.task ?? b.task;
+    // Nothing waits: keep the card only while it belongs to the shown project.
+    const keep = this._boardProjectCards().some((c) => c.task === b.task) ? b.task : null;
+    b.task = next?.task ?? keep;
     b.nid = null;
     b.fuerAt = next ? q.indexOf(next) : 0;
   },
@@ -54,6 +56,8 @@ Object.assign(CodemanApp.prototype, {
     const tage = b.karteTage ?? 14;
     const m = await this._apiJson(`/api/board/projekt/${encodeURIComponent(key)}/karte?tage=${tage}`);
     if (epoch !== b.epoch || !b.open) return;
+    // A slower answer for the project Joe just left must not overwrite the current one.
+    if (key !== this._boardProjekt()) return;
     b.karte = m && m.projekt === key ? m : null;
     if (b.view === 'fuer') this._boardRenderFuerPfad?.();
     else this._renderBoard();
@@ -63,6 +67,11 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     if (b.view === view) return;
     b.view = view;
+    // The project view opens at its overview each time.
+    if (view === 'projekt') {
+      b.zielStufe = 1;
+      b.zielMark = null;
+    }
     if (view === 'fuer') {
       const before = b.task;
       b.fuerAt = 0;
@@ -245,12 +254,28 @@ Object.assign(CodemanApp.prototype, {
     this._renderBoard();
   },
 
-  /** After an answer: the card slides away, the list reloads and the next one moves up. */
-  async _boardFuerAnswered(fn) {
+  /**
+   * After an answer: the card slides away, the list reloads and the next one moves up. `task` is
+   * the card the answer was given on: if the board moved on meanwhile (a reload picked the next
+   * card), nothing is sent. Returns false when nothing was saved.
+   */
+  async _boardFuerAnswered(fn, task) {
+    if (task && this._board.task !== task) {
+      this._boardToast('Die Karte hat gewechselt, nichts gesendet. Bitte noch einmal.');
+      this._boardRenderFuer();
+      return false;
+    }
     const el = document.querySelector('#pbFuer .pb-fuer-card');
     el?.classList.add('weg');
+    const was = this._board.fuerOpen;
     this._board.fuerOpen = null;
-    await fn();
+    const ok = await fn();
+    if (ok === false) {
+      el?.classList.remove('weg');
+      this._board.fuerOpen = was;
+      this._boardRenderFuer();
+    }
+    return ok;
   },
 
   _boardFuerCard(c) {
@@ -269,7 +294,8 @@ Object.assign(CodemanApp.prototype, {
     // Pictures: the request's (or the decision's), parts as tiles, else the card's thumbnail.
     const media = boardEl('div', 'pb-fuer-media');
     const teile = node?.anfrage?.teile || ent?.teile;
-    if (teile?.length) media.append(boardTeileEl(c.task, teile, (node || ent).refs));
+    if (teile?.length)
+      media.append(boardTeileEl(c.task, teile, (node || ent).refs, (list, k) => this._boardOpenLightbox?.(list, k)));
     else {
       const list = node
         ? (this._boardNodeMedia?.(node, c.task) ?? [])
@@ -355,7 +381,9 @@ Object.assign(CodemanApp.prototype, {
     const ok = boardEl('button', 'pb-btn primary', 'Abnehmen');
     ok.type = 'button';
     ok.id = 'pbFuerApprove';
-    this._boardArmConfirm(ok, () => this._boardFuerAnswered(() => this._boardClick('abnahme', 'Board (Für dich)')));
+    this._boardArmConfirm(ok, () =>
+      this._boardFuerAnswered(() => this._boardClick('abnahme', 'Board (Für dich)'), c.task)
+    );
     const back = boardEl('button', 'pb-btn danger', '↩ Nachbessern');
     back.type = 'button';
     back.onclick = () => this._boardFuerOpen('grund');
@@ -367,7 +395,7 @@ Object.assign(CodemanApp.prototype, {
     if (b.fuerOpen === 'grund')
       body.append(
         this._boardFuerText(c, 'grund', 'Was soll anders werden?', 'Zurückgeben', async (text) =>
-          this._boardFuerAnswered(() => this._boardClick('nachbessern', 'Board (Für dich)', text))
+          this._boardFuerAnswered(() => this._boardClick('nachbessern', 'Board (Für dich)', text), c.task)
         )
       );
     if (b.fuerOpen === 'anm') body.append(this._boardFuerAnmerkung(c));
@@ -408,7 +436,7 @@ Object.assign(CodemanApp.prototype, {
     if (b.fuerOpen === 'anderes')
       body.append(
         this._boardFuerText(c, 'anderes', 'Deine Antwort in eigenen Worten', 'Antwort senden', async (text) =>
-          this._boardFuerAnswered(() => this._boardAnswerDecision(e.id, { text }))
+          this._boardFuerAnswered(() => this._boardAnswerDecision(e.id, { text }), c.task)
         )
       );
     const acts = boardEl('div', 'pb-fuer-acts');
@@ -455,9 +483,12 @@ Object.assign(CodemanApp.prototype, {
       const text = ta.value.trim();
       if (!text) return;
       send.disabled = true;
-      if (b.fuerDrafts) delete b.fuerDrafts[`${c.task}:${kind}`];
-      ta.value = '';
-      await onSend(text);
+      // The draft stays until the server saved it: a refused answer keeps the text.
+      const key = `${c.task}:${kind}`;
+      b.fuerDrafts = { ...(b.fuerDrafts || {}), [key]: text };
+      const ok = await onSend(text);
+      if (ok !== false && b.fuerDrafts) delete b.fuerDrafts[key];
+      send.disabled = false;
     };
     return f;
   },
@@ -465,15 +496,18 @@ Object.assign(CodemanApp.prototype, {
   _boardFuerAnmerkung(c) {
     return this._boardFuerText(c, 'anm', 'Anmerkung (geht an den Zuständigen)', 'Anmerkung senden', async (text) => {
       const r = await boardPost(`/api/board/${encodeURIComponent(c.task)}/kommentar`, { text });
+      if (!r.ok) {
+        this._boardToast(`Nicht gespeichert: ${r.error}`);
+        return false;
+      }
       this._board.fuerOpen = null;
-      if (!r.ok) this._boardToast(`Nicht gespeichert: ${r.error}`);
-      else
-        this._boardToast(
-          r.data.an
-            ? `Anmerkung gespeichert, geht an ${r.data.an}.`
-            : `Anmerkung gespeichert, keine Post: ${r.data.hinweis}.`
-        );
+      this._boardToast(
+        r.data.an
+          ? `Anmerkung gespeichert, geht an ${r.data.an}.`
+          : `Anmerkung gespeichert, keine Post: ${r.data.hinweis}.`
+      );
       await this.loadBoard();
+      return true;
     });
   },
 
@@ -542,7 +576,10 @@ Object.assign(CodemanApp.prototype, {
     }
     if (ev.key === 'Enter') {
       const btn = document.getElementById('pbFuerApprove');
-      if (btn?.classList.contains('confirm') && !btn.disabled) {
+      // Only where Enter means nothing else: focus on another button (Nachbessern, a card in the
+      // stack, a link) is Joe moving on, not confirming.
+      const free = ev.target === btn || [document, document.body, document.documentElement].includes(ev.target);
+      if (free && btn?.classList.contains('confirm') && !btn.disabled) {
         ev.preventDefault();
         btn.click();
         return true;

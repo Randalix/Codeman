@@ -329,6 +329,10 @@
 .pb-teil.akt {
   border-color: #e5e7eb;
 }
+/* Other pictures of the entry, after the parts: nothing attached stays hidden. */
+.pb-teil.mehr {
+  border-style: dashed;
+}
 .pb-teil img,
 .pb-teil > .pb-teil-ohne {
   display: grid;

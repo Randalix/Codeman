@@ -126,8 +126,10 @@ async function boot() {
     return detail(decodeURIComponent(url.split('/').pop()!));
   });
   const posts: { url: string; body: unknown }[] = [];
+  const fail = { on: false };
   win.fetch = vi.fn(async (url: string, o: { body: string }) => {
     posts.push({ url, body: JSON.parse(o.body) });
+    if (fail.on) return { ok: false, json: async () => ({ success: false, error: 'newer approval request arrived' }) };
     return { ok: true, json: async () => ({ success: true, data: { posted: { ok: true } } }) };
   });
   app.openBoard();
@@ -138,7 +140,7 @@ async function boot() {
     doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true }));
     for (let i = 0; i < 5; i++) await tick();
   };
-  return { app, doc, posts, key, tick, win };
+  return { app, doc, posts, key, tick, win, fail };
 }
 
 describe('"Für dich" start view', () => {
@@ -179,6 +181,30 @@ describe('"Für dich" start view', () => {
     });
     await key('n');
     expect(doc.getElementById('pbFuer-grund')).not.toBeNull();
+  });
+
+  it('Enter on another focused button does not confirm the armed approval', async () => {
+    const { doc, posts, key, win, tick } = await boot();
+    await key('a');
+    const back = [...doc.querySelectorAll('.pb-fuer-acts button')].find((x) => x.textContent === '↩ Nachbessern')!;
+    (back as HTMLElement).focus();
+    back.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    for (let i = 0; i < 5; i++) await tick();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('a refused send-back keeps the reason and the field open', async () => {
+    const { doc, posts, key, fail, tick } = await boot();
+    fail.on = true;
+    await key('n');
+    const ta = doc.getElementById('pbFuer-grund') as HTMLTextAreaElement;
+    ta.value = 'Die Ringe sind noch da, links unten.';
+    (ta.form as HTMLFormElement).requestSubmit();
+    for (let i = 0; i < 6; i++) await tick();
+    expect(posts[0]).toMatchObject({ body: { art: 'nachbessern', text: 'Die Ringe sind noch da, links unten.' } });
+    expect((doc.getElementById('pbFuer-grund') as HTMLTextAreaElement).value).toBe(
+      'Die Ringe sind noch da, links unten.'
+    );
   });
 
   it('j moves to the decision; 2 answers with the second option; m opens an annotation', async () => {

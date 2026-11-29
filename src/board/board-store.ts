@@ -21,6 +21,7 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync } from '
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dataPath } from '../config/instance.js';
+import { MAX_JOE_SATZ_CHARS } from './joe-text.js';
 
 /** Stations an agent writes (CLI). */
 export const AGENT_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'notiz'] as const;
@@ -53,8 +54,8 @@ export type BoardStation = AgentStation | ClickStation | SystemStation | Comment
 export const MAX_KIDS = 50;
 /** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
 export const MAX_COMMENTS_PER_PROBLEM = 300;
-/** `--joe`: one sentence for Joe on a board entry. */
-export const MAX_JOE_SATZ_CHARS = 160;
+/** `--joe`: one sentence for Joe on a board entry (defined in joe-text.ts, shared with the CLI). */
+export { MAX_JOE_SATZ_CHARS };
 /** Agent decisions and Joe titles per card, a pot of their own (Joe's comments keep theirs). */
 export const MAX_ASKS_PER_CARD = 200;
 
@@ -213,7 +214,10 @@ export function normalizeTeile(raw: unknown): BoardTeil[] | { error: string } {
   if (!Array.isArray(raw) || raw.length > MAX_TEILE) return { error: `teile: up to ${MAX_TEILE}` };
   const out: BoardTeil[] = [];
   for (const t of raw) {
-    const x = (t ?? {}) as Record<string, unknown>;
+    const x = { ...((t ?? {}) as Record<string, unknown>) };
+    // Trimmed first: "L6" and "L6 " are the same part.
+    if (typeof x.name === 'string') x.name = x.name.trim();
+    if (typeof x.text === 'string') x.text = x.text.trim() || undefined;
     const why =
       textProblem(x.name, 24, 'teil.name') ?? (x.text !== undefined ? textProblem(x.text, 200, 'teil.text') : null);
     if (why) return { error: why };
@@ -478,8 +482,14 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   if (typeof e.ort === 'string') entry.ort = e.ort;
   if (typeof e.titel === 'string') entry.titel = e.titel;
   if (typeof e.joe === 'string' && e.joe.length <= MAX_JOE_SATZ_CHARS) entry.joe = e.joe;
-  if (Array.isArray(e.joeUebersteuert))
-    entry.joeUebersteuert = e.joeUebersteuert.filter((x): x is string => typeof x === 'string').slice(0, 8);
+  // The override mark belongs to a sentence: without one (dropped or never there) it goes too.
+  if (entry.joe && Array.isArray(e.joeUebersteuert)) {
+    const w = e.joeUebersteuert
+      .filter((x): x is string => typeof x === 'string')
+      .slice(0, 8)
+      .map((x) => x.slice(0, 80));
+    if (w.length) entry.joeUebersteuert = w;
+  }
   if (e.klick && typeof e.klick === 'object' && (e.klick.quelle === 'browser-ui' || e.klick.quelle === 'api')) {
     entry.klick = { quelle: e.klick.quelle };
     if (typeof e.klick.ua === 'string') entry.klick.ua = e.klick.ua;
@@ -706,7 +716,8 @@ export class BoardStore {
     if (input.ort !== undefined) entry.ort = input.ort;
     if (input.titel !== undefined) entry.titel = input.titel;
     if (input.joe !== undefined) entry.joe = input.joe;
-    if (input.joeUebersteuert?.length) entry.joeUebersteuert = input.joeUebersteuert.slice(0, 8);
+    if (entry.joe && input.joeUebersteuert?.length)
+      entry.joeUebersteuert = input.joeUebersteuert.slice(0, 8).map((x) => x.slice(0, 80));
     if (input.klick) {
       entry.klick = { quelle: input.klick.quelle };
       // Header values are untrusted: strip control characters and cap them.

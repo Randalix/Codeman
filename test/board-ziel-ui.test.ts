@@ -142,7 +142,7 @@ const karte = {
   },
 };
 
-async function boot() {
+async function boot(map: typeof karte = karte) {
   const dom = new JSDOM(`<!doctype html><body></body>`, { url: 'http://localhost/', runScripts: 'outside-only' });
   const win = dom.window as any;
   win.matchMedia = () => ({ matches: false });
@@ -165,7 +165,7 @@ async function boot() {
   app._apiJson = vi.fn(async (url: string) => {
     if (url === '/api/board')
       return { tw: { state: 'ok', fetchedAt: 0 }, cards, projekte: [{ key: 'neon', name: 'Neon' }], standard: 'neon' };
-    if (url.startsWith('/api/board/projekt/neon/karte')) return karte;
+    if (url.startsWith('/api/board/projekt/neon/karte')) return map;
     return detail(decodeURIComponent(url.split('/').pop()!));
   });
   win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: {} }) }));
@@ -287,6 +287,51 @@ describe('Zielkarte', () => {
     await click('#pbFlow .pb-sch.du button');
     expect(hidden('pbFuer')).toBe(false);
     expect(doc.querySelector('.pb-fuer-card h2')!.textContent).toBe(LANG);
+  });
+
+  it('Escape: an open picture preview keeps it; at Stufe 1 it closes the board; the view reopens at Stufe 1', async () => {
+    const { doc, toProjekt, click, key, hidden } = await boot();
+    await toProjekt();
+    await click('.pb-ziele [data-n="welt"]');
+    const ov = doc.createElement('div');
+    ov.id = 'filePreviewOverlay';
+    ov.className = 'visible';
+    doc.body.append(ov);
+    await key('Escape');
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('2 Meilensteine');
+    ov.remove();
+    // Back to "Für dich" and again to the project: the overview, not the old area.
+    await click([...doc.querySelectorAll('#pbViews button')].find((b) => b.textContent!.startsWith('Für dich'))!);
+    await toProjekt();
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('1 Bereiche');
+    await key('Escape');
+    expect(hidden('problemBoard')).toBe(true);
+  });
+
+  it('a search hit in the project view opens the card (Stufe 3), not behind the map', async () => {
+    const { app, doc, toProjekt, click, hidden } = await boot();
+    await toProjekt();
+    app._boardOpenSearch();
+    const hit = [...doc.querySelectorAll('.pb-hit')].find((h) => h.textContent!.startsWith('Brücke'))!;
+    await click(hit);
+    expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('3 Schritte');
+    expect(hidden('pbApp')).toBe(false);
+    expect(app._board.task).toBe(U(3));
+  });
+
+  it('areas that build on each other in a circle still render, each once', async () => {
+    const ring = {
+      ...karte,
+      bereiche: karte.bereiche.map((a) =>
+        a.key === 'release' ? { ...a, bautAuf: [{ nach: 'welt', quelle: null, abgeleitet: false }] } : a
+      ),
+    };
+    const { doc, toProjekt } = await boot(ring);
+    await toProjekt();
+    const keys = [...doc.querySelectorAll('.pb-ziel [data-n]')]
+      .map((e) => (e as HTMLElement).dataset.n)
+      .filter((n) => n === 'welt' || n === 'release');
+    expect(keys.sort()).toEqual(['release', 'welt']);
   });
 
   it('"im Projekt zeigen" opens the map at the card\'s area with its tile marked', async () => {

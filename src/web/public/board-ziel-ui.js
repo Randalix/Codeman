@@ -71,9 +71,11 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** Go to a zoom level. `bereich` null means "ohne Bereich" on Stufe 2. */
-  _boardZielGo(stufe, bereich, task) {
+  /** `mark`: the card whose tile Stufe 2 highlights (and scrolls to); any other move clears it. */
+  _boardZielGo(stufe, bereich, task, mark) {
     const b = this._board;
     b.zielStufe = stufe;
+    b.zielMark = mark ?? null;
     if (stufe >= 2) b.zielBereich = bereich ?? null;
     if (stufe === 3 && task && task !== b.task) {
       b.task = task;
@@ -299,7 +301,7 @@ Object.assign(CodemanApp.prototype, {
     const auf = b.zielErlAuf === key;
     const n = list.length + fertigeMs.length;
     const box = boardEl('div', 'pb-erl');
-    box.dataset.n = 'ms-fertig';
+    box.dataset.n = 'erledigt-box';
     const head = boardEl('button', 'pb-erl-h');
     head.type = 'button';
     head.setAttribute('aria-expanded', String(auf));
@@ -465,10 +467,7 @@ Object.assign(CodemanApp.prototype, {
       boardEl('small', null, `${BOARD_ZIEL_ST[st]}${who ? ` · ${who}` : ''} · vor ${boardAge(c.lastActivity)}`)
     );
     t.append(tx);
-    t.onclick = () => {
-      b.zielMark = null;
-      this._boardZielGo(3, bereich, c.task);
-    };
+    t.onclick = () => this._boardZielGo(3, bereich, c.task);
     return t;
   },
 
@@ -576,10 +575,7 @@ Object.assign(CodemanApp.prototype, {
           ghost(
             `Meilenstein: ${ms.name}`,
             ms.vorlaeufig ? 'vorläufig' : ms.abgeleitet ? 'abgeleitet' : 'abgelesen',
-            () => {
-              b.zielMark = b.task;
-              this._boardZielGo(2, z.bereich);
-            }
+            () => this._boardZielGo(2, z.bereich, null, b.task)
           )
         );
       for (const p of m.pfeile.filter((x) => x.nach === b.task))
@@ -606,9 +602,11 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     if (b.view !== 'projekt') return false;
     const stufe = this._boardZielStufe();
+    // An open picture preview takes Escape for itself.
+    if (document.getElementById('filePreviewOverlay')?.classList.contains('visible')) return false;
     if ((ev.key === 'Escape' || ev.key === '-') && stufe > 1) {
       const z = b.task ? b.karte?.zuordnung?.[b.task] : null;
-      if (stufe === 3) this._boardZielGo(2, z ? z.bereich : b.zielBereich);
+      if (stufe === 3) this._boardZielGo(2, z ? z.bereich : b.zielBereich, null, b.task);
       else this._boardZielGo(1);
       return true;
     }
