@@ -55,6 +55,85 @@ function boardEl(tag, cls, txt) {
   return e;
 }
 
+const BOARD_TEIL_ST = {
+  ok: { label: 'ok', cls: 'ok' },
+  knapp: { label: 'knapp', cls: 'knapp' },
+  'geht-nicht': { label: 'geht nicht', cls: 'nein' },
+  offen: { label: 'offen', cls: 'offen' },
+};
+
+/**
+ * Parts of a request or decision (`--teil`): one big picture (the overview, else the first part's),
+ * tiles below with name, state and thumbnail; a tap swaps the big picture and shows the part's
+ * sentence, a second tap goes back to the overview.
+ */
+function boardTeileEl(task, teile, refs) {
+  const src = (id) => boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`);
+  const copies = (refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
+  const teilIds = new Set(teile.map((t) => t.bild).filter(Boolean));
+  const overview = copies.find((r) => !teilIds.has(r.kopie.id) && r.kopie.mime.startsWith('image/'));
+  const wrap = boardEl('div', 'pb-teile-w');
+  const big = boardEl('div', 'pb-teil-big');
+  const line = boardEl('div', 'pb-teil-line');
+  const tiles = boardEl('div', 'pb-teile');
+  let at = -1;
+  const show = () => {
+    big.replaceChildren();
+    line.replaceChildren();
+    const t = at >= 0 ? teile[at] : null;
+    const id = t ? t.bild : (overview?.kopie.id ?? teile.find((x) => x.bild)?.bild);
+    if (id) {
+      const ref = copies.find((r) => r.kopie.id === id);
+      const m = boardEl(ref?.kopie.mime.startsWith('video/') ? 'video' : 'img', 'pb-abig-m');
+      if (m.tagName === 'VIDEO') {
+        m.controls = true;
+        m.muted = true;
+        m.playsInline = true;
+      } else m.alt = t ? t.name : 'Alle Teile auf einen Blick';
+      m.src = src(id);
+      big.append(m);
+    } else big.append(boardEl('div', 'pb-teil-ohne', t ? `${t.name}: kein Bild` : 'Kein Gesamtbild'));
+    if (t) {
+      const st = BOARD_TEIL_ST[t.zustand] ?? BOARD_TEIL_ST.offen;
+      line.append(boardEl('b', null, t.name), boardEl('span', `pb-teil-st ${st.cls}`, st.label));
+      if (t.text) line.append(boardEl('span', null, t.text));
+      const back = boardEl('button', 'pb-btn pb-teil-back', 'Alle zeigen');
+      back.type = 'button';
+      back.onclick = () => {
+        at = -1;
+        show();
+      };
+      line.append(back);
+    }
+    line.hidden = !t;
+    [...tiles.children].forEach((b, k) => b.classList.toggle('akt', k === at));
+  };
+  teile.forEach((t, k) => {
+    const st = BOARD_TEIL_ST[t.zustand] ?? BOARD_TEIL_ST.offen;
+    const b = boardEl('button', `pb-teil ${st.cls}`);
+    b.type = 'button';
+    b.setAttribute('aria-label', `${t.name}: ${st.label}`);
+    if (t.bild) {
+      const img = boardEl('img');
+      img.alt = '';
+      img.setAttribute('loading', 'lazy');
+      img.src = src(t.bild);
+      b.append(img);
+    } else b.append(boardEl('span', 'pb-teil-ohne', '–'));
+    const tn = boardEl('span', 'pb-teil-n');
+    tn.append(boardEl('span', null, t.name), boardEl('span', 'pb-teil-st', st.label));
+    b.append(tn);
+    b.onclick = () => {
+      at = at === k ? -1 : k;
+      show();
+    };
+    tiles.append(b);
+  });
+  wrap.append(big, line, tiles);
+  show();
+  return wrap;
+}
+
 function boardTime(iso, withDate) {
   if (!iso) return '';
   const d = new Date(iso);
@@ -1016,7 +1095,8 @@ Object.assign(CodemanApp.prototype, {
           'Nach dieser Anfrage hat der Agent noch etwas geändert. Die Bilder zeigen vielleicht den alten Stand.'
         )
       );
-    const media = this._boardNodeMedia?.(n, d.card.task) ?? [];
+    const media = a.teile?.length ? [] : (this._boardNodeMedia?.(n, d.card.task) ?? []);
+    if (a.teile?.length) box.append(boardTeileEl(d.card.task, a.teile, n.refs));
     if (media.length) {
       const all = this._boardCardMedia(d.flow.nodes, d.card.task);
       const g = boardEl('div', 'pb-abig');

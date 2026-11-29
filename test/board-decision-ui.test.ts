@@ -86,3 +86,37 @@ describe('decisions in the board UI', () => {
     expect(boot([]).box.hidden).toBe(true);
   });
 });
+
+describe('parts (teile) in the board UI', () => {
+  const K = (n: number) => `c${n}c0c0c0-1111-4222-8333-444455556666`;
+  const withParts = {
+    ...open,
+    refs: [1, 2].map((n) => ({
+      art: 'datei',
+      host: 'albus',
+      pfad: `/x/${n}.png`,
+      kopie: { id: K(n), mime: 'image/png', size: 8 },
+    })),
+    teile: [
+      { name: 'L6', zustand: 'knapp', bild: K(2), text: 'Die Kurve am Hafen ist eng.' },
+      { name: 'L7', zustand: 'geht-nicht' },
+    ],
+  };
+  it('tiles below the overview picture; a tap swaps the picture and shows the sentence, again goes back', () => {
+    const { box } = boot([withParts]);
+    const big = () => box.querySelector('.pb-teil-big')!;
+    const tiles = [...box.querySelectorAll<HTMLButtonElement>('.pb-teil')];
+    expect(tiles.map((t) => t.getAttribute('aria-label'))).toEqual(['L6: knapp', 'L7: geht nicht']);
+    expect(big().querySelector('img')!.getAttribute('src')).toContain(K(1));
+    expect(box.querySelectorAll('.pb-abig')).toHaveLength(0);
+    tiles[0].click();
+    expect(big().querySelector('img')!.getAttribute('src')).toContain(K(2));
+    expect(box.querySelector('.pb-teil-line')!.textContent).toContain('Die Kurve am Hafen ist eng.');
+    expect(tiles[0].classList.contains('akt')).toBe(true);
+    tiles[1].click();
+    expect(big().textContent).toBe('L7: kein Bild');
+    tiles[1].click();
+    expect(big().querySelector('img')!.getAttribute('src')).toContain(K(1));
+    expect((box.querySelector('.pb-teil-line') as HTMLElement).hidden).toBe(true);
+  });
+});

@@ -37,7 +37,8 @@ Object.assign(CodemanApp.prototype, {
     if (e.ts) top.append(boardEl('span', 'pb-mono', boardTime(e.ts, false)));
     if (e.autor?.name) top.append(boardEl('span', null, e.autor.name));
     el.append(top, boardEl('p', 'pb-frage', e.frage));
-    const pics = (e.refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
+    const pics = e.teile?.length ? [] : (e.refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
+    if (e.teile?.length) el.append(boardTeileEl(d.card.task, e.teile, e.refs));
     if (pics.length) {
       const media = pics.map((r) => ({
         kind: r.kopie.mime.startsWith('video/') ? 'video' : 'bild',

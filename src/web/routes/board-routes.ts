@@ -49,9 +49,11 @@ import {
   MAX_ANHANG_BYTES,
   MAX_JOE_TITLE_CHARS,
   MAX_KARTE_BYTES,
+  normalizeTeile,
   sniffOk,
   textProblem,
   type AgentStation,
+  type BoardTeil,
   type BoardStore,
 } from '../../board/board-store.js';
 import { sendFileBody } from './file-routes.js';
@@ -267,6 +269,23 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   // An agent's approval request (`board abnahme`): what changes for Joe (≤ 80), what he should do
   // (one question), at least one picture or video the board keeps a copy of, technique small.
+  // Parts (`--teil`) of a request or decision: shape from the store, sentences through the plain-words
+  // check, each picture one of the copies this entry names.
+  const teileCheck = (
+    raw: unknown,
+    trotzdem: boolean
+  ): { teile?: BoardTeil[]; words: string[] } | { error: string } => {
+    if (raw === undefined) return { words: [] };
+    const t = normalizeTeile(raw);
+    if ('error' in t) return t;
+    const words = jargonIn(t.map((x) => x.text ?? '').join(' '));
+    if (words.length && !trotzdem)
+      return { error: `Fachbegriffe in den Teilen: ${words.join(', ')} (oder --trotzdem, dann markiert)` };
+    return { teile: t.length ? t : undefined, words };
+  };
+  const teilBilderOk = (teile: BoardTeil[] | undefined, named: string[]) =>
+    (teile ?? []).every((t) => !t.bild || named.includes(t.bild));
+
   // Only a request opens the decision; a newer one replaces the open one.
   app.post('/api/board/:task/anfrage', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
@@ -284,6 +303,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       technik?: unknown;
       trotzdem?: unknown;
       refs?: unknown;
+      teile?: unknown;
     };
     const aenderung = typeof body.aenderung === 'string' ? body.aenderung.trim() : body.aenderung;
     const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
@@ -301,6 +321,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         `Fachbegriffe im Text für Joe: ${words.join(', ')} – in --technik schreiben (oder --trotzdem, dann markiert)`
       );
     }
+    const tc = teileCheck(body.teile, body.trotzdem === true);
+    if ('error' in tc) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, tc.error);
+    }
+    for (const w of tc.words) if (!words.includes(w)) words.push(w);
     if (!Array.isArray(body.refs)) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'refs must be an array');
@@ -327,6 +353,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         'ref kopie is not a copy this session uploaded for this card'
       );
     }
+    if (!teilBilderOk(tc.teile, named)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'teil.bild must be one of the copies this entry names');
+    }
     if (!named.some((id) => /^(image|video)\//.test(pendingKopien.get(id)?.mime ?? ''))) {
       reply.code(400);
       return createErrorResponse(
@@ -349,6 +379,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           aenderung,
           frage,
           ...(technik ? { technik } : {}),
+          ...(tc.teile ? { teile: tc.teile } : {}),
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {
@@ -386,6 +417,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       empfehlung?: unknown;
       refs?: unknown;
       trotzdem?: unknown;
+      teile?: unknown;
     };
     const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
     const shape =
@@ -405,6 +437,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         `Fachbegriffe im Text für Joe: ${words.join(', ')} (oder --trotzdem, dann markiert)`
       );
     }
+    const tc = teileCheck(body.teile, body.trotzdem === true);
+    if ('error' in tc) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, tc.error);
+    }
+    for (const w of tc.words) if (!words.includes(w)) words.push(w);
     const refs = body.refs ?? [];
     if (!Array.isArray(refs)) {
       reply.code(400);
@@ -424,6 +462,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         'ref kopie is not a copy this session uploaded for this card'
       );
     }
+    if (!teilBilderOk(tc.teile, named)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'teil.bild must be one of the copies this entry names');
+    }
     if (!limiter.take(from)) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
@@ -438,6 +480,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         entscheidung: {
           optionen: body.optionen,
           ...(body.empfehlung !== undefined ? { empfehlung: body.empfehlung } : {}),
+          ...(tc.teile ? { teile: tc.teile } : {}),
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {

@@ -18,6 +18,7 @@ import {
   agentBoardAbnahme,
   agentBoardEntscheidung,
   agentBoardMeilenstein,
+  parseTeile,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -375,6 +376,37 @@ describe('agent board abnahme (ask Joe)', () => {
     readFile: () => Buffer.from('89504e470d0a1a0a', 'hex'),
   };
   const ok = { status: 200, json: { success: true, data: { id: 'x', task: T1 } } };
+
+  it('--teil: parsed, its file copied, the tile names the copy; bad state, too many and jargon refused', async () => {
+    const x = routed(ok);
+    expect(
+      await agentBoardAbnahme(x.d, {
+        ...base,
+        teile: ['L6|knapp|l6.png|Die Kurve ist eng.', 'L7|geht nicht||', 'L8|ok|l8.png|'],
+      })
+    ).toBe(0);
+    const uploads = x.calls.filter((c) => c.path.endsWith('/kopie'));
+    expect(uploads).toHaveLength(2); // l6.png once (also --datei), l8.png
+    const body = x.calls.find((c) => c.path.endsWith('/anfrage'))!.body as { teile: unknown };
+    expect(body.teile).toEqual([
+      { name: 'L6', zustand: 'knapp', bild: KOPIE.id, text: 'Die Kurve ist eng.' },
+      { name: 'L7', zustand: 'geht-nicht' },
+      { name: 'L8', zustand: 'ok', bild: KOPIE.id },
+    ]);
+    for (const teile of [
+      ['L6|super||'],
+      ['L6|ok||', 'L6|ok||'],
+      Array.from({ length: 13 }, (_, i) => `L${i}|ok||`),
+      ['L6|ok||cone_ring.wgsl ist kaputt'],
+    ]) {
+      const y = routed(ok);
+      expect(await agentBoardAbnahme(y.d, { ...base, teile })).toBe(BOARD_EXIT.refused);
+      expect(y.calls).toHaveLength(0);
+    }
+    expect(parseTeile(['L6|ok|weg.png|'], { fileExists: () => false, cwd: '/w', host: 'albus' })).toEqual({
+      error: '--teil L6: Datei nicht gefunden (albus): /w/weg.png',
+    });
+  });
 
   it('copies the picture, then sends the request; one line back', async () => {
     const x = routed(ok);

@@ -192,6 +192,45 @@ export interface BoardAnfrage {
   technik?: string;
   /** The jargon check was overridden (`--trotzdem`): the words it found. */
   uebersteuert?: string[];
+  /** Parts of the change (e.g. levels L6..L10), each with its own picture and state. */
+  teile?: BoardTeil[];
+}
+
+export const TEIL_ZUSTAENDE = ['ok', 'knapp', 'geht-nicht', 'offen'] as const;
+export type TeilZustand = (typeof TEIL_ZUSTAENDE)[number];
+export const MAX_TEILE = 12;
+
+/** One part of a request or decision: name, state, an optional picture (a kopie id of the same entry), a sentence. */
+export interface BoardTeil {
+  name: string;
+  zustand: TeilZustand;
+  bild?: string;
+  text?: string;
+}
+
+/** Parts as sent; `bild` must name one of the entry's copies (checked by the route). */
+export function normalizeTeile(raw: unknown): BoardTeil[] | { error: string } {
+  if (!Array.isArray(raw) || raw.length > MAX_TEILE) return { error: `teile: up to ${MAX_TEILE}` };
+  const out: BoardTeil[] = [];
+  for (const t of raw) {
+    const x = (t ?? {}) as Record<string, unknown>;
+    const why =
+      textProblem(x.name, 24, 'teil.name') ?? (x.text !== undefined ? textProblem(x.text, 200, 'teil.text') : null);
+    if (why) return { error: why };
+    if (/[\n\t|]/.test(x.name as string)) return { error: 'teil.name: one line, no |' };
+    if (!TEIL_ZUSTAENDE.includes(x.zustand as TeilZustand))
+      return { error: `teil.zustand: ${TEIL_ZUSTAENDE.join(', ')}` };
+    if (x.bild !== undefined && (typeof x.bild !== 'string' || !UUID_RE.test(x.bild)))
+      return { error: 'teil.bild must be a kopie id' };
+    if (out.some((o) => o.name === x.name)) return { error: `teil ${String(x.name)} twice` };
+    out.push({
+      name: x.name as string,
+      zustand: x.zustand as TeilZustand,
+      ...(typeof x.bild === 'string' ? { bild: x.bild } : {}),
+      ...(typeof x.text === 'string' ? { text: x.text } : {}),
+    });
+  }
+  return out;
 }
 
 function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
@@ -204,6 +243,11 @@ function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
   if (why) return { error: why };
   const out: BoardAnfrage = { aenderung: a.aenderung as string, frage: a.frage as string };
   if (typeof a.technik === 'string') out.technik = a.technik;
+  if (a.teile !== undefined) {
+    const t = normalizeTeile(a.teile);
+    if ('error' in t) return t;
+    if (t.length) out.teile = t;
+  }
   if (Array.isArray(a.uebersteuert)) {
     const w = a.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));
     if (w.length) out.uebersteuert = w.slice(0, 8);
@@ -215,6 +259,7 @@ export interface BoardEntscheidungFelder {
   optionen: { key: string; text: string }[];
   empfehlung?: string;
   uebersteuert?: string[];
+  teile?: BoardTeil[];
 }
 
 export const OPTION_KEY_RE = /^[a-z0-9]{1,8}$/;
@@ -238,6 +283,11 @@ function normalizeEntscheidung(raw: unknown): BoardEntscheidungFelder | { error:
     if (typeof r.empfehlung !== 'string' || !optionen.some((o) => o.key === r.empfehlung))
       return { error: 'empfehlung must name an option' };
     out.empfehlung = r.empfehlung;
+  }
+  if (r.teile !== undefined) {
+    const t = normalizeTeile(r.teile);
+    if ('error' in t) return t;
+    if (t.length) out.teile = t;
   }
   if (Array.isArray(r.uebersteuert)) {
     const w = r.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));

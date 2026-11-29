@@ -234,6 +234,60 @@ export async function agentBoardAnmerkungen(deps: AgentDeps, options: { alle?: b
   return BOARD_EXIT.ok;
 }
 
+/** One `--teil 'L6|knapp|<datei>|<Satz>'` as parsed here; the file becomes a board copy, its id the tile's picture. */
+interface TeilEingabe {
+  name: string;
+  zustand: 'ok' | 'knapp' | 'geht-nicht' | 'offen';
+  datei?: string;
+  text?: string;
+}
+
+const TEIL_ZUSTAND: Record<string, TeilEingabe['zustand']> = {
+  ok: 'ok',
+  knapp: 'knapp',
+  'geht nicht': 'geht-nicht',
+  'geht-nicht': 'geht-nicht',
+  gehtnicht: 'geht-nicht',
+  offen: 'offen',
+};
+
+/** `--teil` values: name|zustand|datei|satz (datei and satz may be empty); up to 12, names unique. */
+export function parseTeile(
+  raw: string[] | undefined,
+  o: { cwd?: string; fileExists?: (p: string) => boolean; host?: string }
+): TeilEingabe[] | { error: string } {
+  const list = raw ?? [];
+  if (list.length > 12) return { error: '--teil: höchstens 12' };
+  const exists = o.fileExists ?? existsSync;
+  const out: TeilEingabe[] = [];
+  for (const v of list) {
+    const [name = '', zustandRaw = '', datei = '', ...rest] = v.split('|').map((x) => x.trim());
+    const text = rest.join('|').trim();
+    const zustand = TEIL_ZUSTAND[zustandRaw.toLowerCase()];
+    if (!name || name.length > 24 || !zustand)
+      return { error: `--teil ${v}: so angeben: 'L6|knapp|bild.png|Ein Satz' (Zustand ok, knapp, geht nicht, offen)` };
+    if (text.length > 200) return { error: `--teil ${name}: Satz höchstens 200 Zeichen` };
+    if (out.some((t) => t.name === name)) return { error: `--teil ${name} doppelt` };
+    let abs: string | undefined;
+    if (datei) {
+      abs = resolvePath(o.cwd ?? process.cwd(), datei);
+      if (!exists(abs)) return { error: `--teil ${name}: Datei nicht gefunden (${o.host ?? hostname()}): ${abs}` };
+      if (!KOPIE_TYPES[(abs.split('.').pop() ?? '').toLowerCase()])
+        return { error: `--teil ${name}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)` };
+    }
+    out.push({ name, zustand, ...(abs ? { datei: abs } : {}), ...(text ? { text } : {}) });
+  }
+  return out;
+}
+
+/** The tiles as sent: each picture is the copy made of its file (a file the board would not keep: no picture). */
+function teileBody(teile: TeilEingabe[], refs: Record<string, unknown>[]) {
+  return teile.map((t) => {
+    const k = t.datei ? (refs.find((r) => r.pfad === t.datei)?.kopie as { id: string } | undefined) : undefined;
+    return { name: t.name, zustand: t.zustand, ...(k ? { bild: k.id } : {}), ...(t.text ? { text: t.text } : {}) };
+  });
+}
+
 export interface BoardAbnahmeOptions {
   task: string;
   aenderung: string;
@@ -241,6 +295,8 @@ export interface BoardAbnahmeOptions {
   dateien: string[];
   technik?: string;
   trotzdem?: boolean;
+  /** `L6|knapp|<datei>|<Satz>`: parts with their own picture and state (up to 12). */
+  teile?: string[];
   /** Injectable for tests. */
   host?: string;
   fileExists?: (p: string) => boolean;
@@ -260,7 +316,9 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   const technik = o.technik?.trim() || undefined;
   const shape = anfrageProblem(aenderung, frage, technik);
   if (shape) return failWith(deps, shape, BOARD_EXIT.refused);
-  const words = jargonIn(`${aenderung} ${frage}`);
+  const teile = parseTeile(o.teile, o);
+  if ('error' in teile) return failWith(deps, teile.error, BOARD_EXIT.refused);
+  const words = jargonIn([aenderung, frage, ...teile.map((t) => t.text ?? '')].join(' '));
   if (words.length && !o.trotzdem) {
     return failWith(
       deps,
@@ -279,6 +337,7 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     }
     files.push(abs);
   }
+  for (const t of teile) if (t.datei && !files.includes(t.datei)) files.push(t.datei);
   if (!files.length) return failWith(deps, 'abnahme braucht --datei <bild|video>', BOARD_EXIT.refused);
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
@@ -302,7 +361,14 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   const res = await deps.request(deps.ctx, {
     method: 'POST',
     path: `/api/board/${encodeURIComponent(o.task)}/anfrage`,
-    body: { aenderung, frage, ...(technik ? { technik } : {}), ...(o.trotzdem ? { trotzdem: true } : {}), refs },
+    body: {
+      aenderung,
+      frage,
+      ...(technik ? { technik } : {}),
+      ...(o.trotzdem ? { trotzdem: true } : {}),
+      ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
+      refs,
+    },
   });
   if (!res.json?.success) {
     for (const r of copies) {
@@ -335,6 +401,7 @@ export interface BoardEntscheidungOptions {
   empfehlung?: string;
   dateien?: string[];
   trotzdem?: boolean;
+  teile?: string[];
   host?: string;
   fileExists?: (p: string) => boolean;
   fileSize?: (p: string) => number;
@@ -375,7 +442,9 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
   const empfehlung = o.empfehlung?.trim().toLowerCase();
   if (empfehlung && !optionen.some((x) => x.key === empfehlung))
     return failWith(deps, `--empfehlung ${empfehlung}: keine solche Option`, BOARD_EXIT.refused);
-  const words = jargonIn([frage, ...optionen.map((x) => x.text)].join(' '));
+  const teile = parseTeile(o.teile, o);
+  if ('error' in teile) return failWith(deps, teile.error, BOARD_EXIT.refused);
+  const words = jargonIn([frage, ...optionen.map((x) => x.text), ...teile.map((t) => t.text ?? '')].join(' '));
   if (words.length && !o.trotzdem) {
     return failWith(
       deps,
@@ -393,6 +462,7 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
       return failWith(deps, `--datei ${abs}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)`, BOARD_EXIT.refused);
     files.push(abs);
   }
+  for (const t of teile) if (t.datei && !files.includes(t.datei)) files.push(t.datei);
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
@@ -409,7 +479,14 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
   const res = await deps.request(deps.ctx, {
     method: 'POST',
     path: `/api/board/${encodeURIComponent(o.task)}/entscheidung`,
-    body: { frage, optionen, ...(empfehlung ? { empfehlung } : {}), ...(o.trotzdem ? { trotzdem: true } : {}), refs },
+    body: {
+      frage,
+      optionen,
+      ...(empfehlung ? { empfehlung } : {}),
+      ...(o.trotzdem ? { trotzdem: true } : {}),
+      ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
+      refs,
+    },
   });
   if (!res.json?.success) {
     for (const r of refs) {
@@ -989,6 +1066,11 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option('--technik <text>', 'Technical detail (commit, branch, test), shown small')
+    .option(
+      '--teil <teil>',
+      "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12)",
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
     .action(
@@ -999,6 +1081,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           frage: string;
           datei: string[];
           technik?: string;
+          teil?: string[];
           trotzdem?: boolean;
           json?: boolean;
         }
@@ -1010,6 +1093,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             frage: opts.frage,
             dateien: opts.datei,
             technik: opts.technik,
+            teile: opts.teil,
             trotzdem: opts.trotzdem,
           })
         )
@@ -1031,13 +1115,25 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       'Picture or video for the question (repeatable; copied into the board)',
       (v: string, prev: string[] = []) => [...prev, v]
     )
+    .option(
+      '--teil <teil>',
+      "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12)",
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
     .action(
       (
         task: string,
         words: string[],
-        opts: { option: string[]; empfehlung?: string; datei?: string[]; trotzdem?: boolean; json?: boolean }
+        opts: {
+          option: string[];
+          empfehlung?: string;
+          datei?: string[];
+          teil?: string[];
+          trotzdem?: boolean;
+          json?: boolean;
+        }
       ) =>
         run(Boolean(opts.json), (deps) =>
           agentBoardEntscheidung(deps, {
@@ -1046,6 +1142,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             optionen: opts.option,
             empfehlung: opts.empfehlung,
             dateien: opts.datei,
+            teile: opts.teil,
             trotzdem: opts.trotzdem,
           })
         )

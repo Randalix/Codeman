@@ -137,6 +137,61 @@ describe('board routes', () => {
     return ask();
   };
 
+  it('parts (teile): pictures must be copies this entry names, sentences checked, shown on request and decision', async () => {
+    const up = async () => {
+      const m = multipartFile('l6.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+      const r = await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/kopie',
+        payload: m.body,
+        headers: { ...asAgent, 'content-type': m.contentType },
+      });
+      return r.json().data.kopie as { id: string };
+    };
+    const k1 = await up();
+    const k2 = await up();
+    const refs = [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie: k1 }];
+    const send = (teile: unknown, url = '/api/board/3f2a/anfrage', extra: Record<string, unknown> = {}) =>
+      h.app.inject({
+        method: 'POST',
+        url,
+        headers: asAgent,
+        payload: { aenderung: 'Strecken L6 bis L10', frage: 'Passen die Strecken?', refs, teile, ...extra },
+      });
+    const bad = await send([{ name: 'L6', zustand: 'ok', bild: k2.id }]);
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toContain('teil.bild');
+    expect((await send([{ name: 'L6', zustand: 'super' }])).statusCode).toBe(400);
+    expect((await send([{ name: 'L6', zustand: 'ok', text: 'renderFlow kaputt' }])).statusCode).toBe(400);
+    const teile = [
+      { name: 'L6', zustand: 'knapp', bild: k1.id, text: 'Die Kurve am Hafen ist eng.' },
+      { name: 'L7', zustand: 'geht-nicht' },
+    ];
+    expect((await send(teile)).statusCode).toBe(200);
+    const det = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+    const node = det.flow.nodes.find((n: { anfrage?: unknown }) => n.anfrage);
+    expect(node.anfrage.teile).toEqual(teile);
+    // A decision carries parts too.
+    const k3 = await up();
+    const ent = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/entscheidung',
+      headers: asAgent,
+      payload: {
+        frage: 'Welche Strecke zuerst?',
+        optionen: [
+          { key: 'a', text: 'L6' },
+          { key: 'b', text: 'L7' },
+        ],
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/l7.png', kopie: k3 }],
+        teile: [{ name: 'L7', zustand: 'offen', bild: k3.id }],
+      },
+    });
+    expect(ent.statusCode).toBe(200);
+    const d2 = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+    expect(d2.entscheidungen[0].teile).toEqual([{ name: 'L7', zustand: 'offen', bild: k3.id }]);
+  });
+
   it('lists cards and shows one by prefix', async () => {
     const list = await h.app.inject({ method: 'GET', url: '/api/board' });
     expect(list.json().data.cards[0]).toMatchObject({ task: T1, abt: 'welt', owner: { name: 'welt-w2' } });
