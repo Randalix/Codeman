@@ -45,6 +45,8 @@ export interface FlowNode {
   via?: string;
   /** A click's origin: the board UI, or a direct API call. */
   klick?: 'browser-ui' | 'api';
+  /** Way the click came in (domain or lokal); absent on clicks stored before the Leitplanke. */
+  klickWeg?: 'domain' | 'lokal';
   /** plan node: the draft's attachments. */
   anhaenge?: BoardAnhang[];
   /** An agent's approval request (abnahme column). */
@@ -160,7 +162,10 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       node.ts = e.ts;
       node.autor = e.autor;
       node.via = e.ort ?? 'Board';
-      if (e.klick) node.klick = e.klick.quelle;
+      if (e.klick) {
+        node.klick = e.klick.quelle;
+        if (e.klick.weg) node.klickWeg = e.klick.weg;
+      }
       if (e.plan?.anhaenge?.length) node.anhaenge = e.plan.anhaenge;
       else delete node.anhaenge;
       if (!existing) {
@@ -232,7 +237,10 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         state: e.station === 'abnahme' ? 'ok' : 'bad',
         via: e.ort ?? 'Board',
       };
-      if (e.klick) node.klick = e.klick.quelle;
+      if (e.klick) {
+        node.klick = e.klick.quelle;
+        if (e.klick.weg) node.klickWeg = e.klick.weg;
+      }
       if (e.anfrageId) node.anfrageId = e.anfrageId;
       nodes.push(node);
       openReq = null;

@@ -70,6 +70,7 @@ import type {
 } from '../../board/board-service.js';
 import { deriveFlow } from '../../board/board-flow.js';
 import { cardProjekt } from '../../board/board-projects.js';
+import { klickWeg } from '../../board/board-leitplanke.js';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
@@ -1095,7 +1096,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         text: body.art === 'abnahme' ? 'Board-Abnahme – keine Freigabe für Merge/Deploy/Löschen' : grund,
         autor: null,
         ort,
-        klick: { quelle: clickOrigin(req), ...(typeof ua === 'string' ? { ua } : {}), ip: req.ip },
+        klick: {
+          quelle: clickOrigin(req),
+          weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host),
+          ...(typeof ua === 'string' ? { ua } : {}),
+          ip: req.ip,
+        },
         anfrageId: openId,
       });
       let posted: PostResult | null = null;
@@ -1126,6 +1132,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           task: card.task,
           art: body.art,
           quelle: entry.klick?.quelle,
+          weg: entry.klick?.weg,
           posted,
           cc,
           category: flow.category,

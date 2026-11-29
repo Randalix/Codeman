@@ -1084,11 +1084,20 @@ Object.assign(CodemanApp.prototype, {
     else if (n.via) row('Von', n.via);
     if (n.ts) row('Zeit', boardTime(n.ts, true));
     // Codeman has no password: the board's header marks the origin, a curl call can copy it.
-    if (n.klick)
-      row(
-        'Herkunft',
-        n.klick === 'browser-ui' ? 'Board im Browser (Angabe, kein Beweis)' : 'direkter API-Aufruf (ohne Board-Kennung)'
-      );
+    if (n.klick) {
+      // Same wording as board-leitplanke.ts herkunftText(): API calls and local ones show red.
+      const api = n.klick !== 'browser-ui';
+      const rot = api || n.klickWeg === 'lokal';
+      const text = api
+        ? 'direkter API-Aufruf (ohne Board-Kennung)'
+        : n.klickWeg === 'domain'
+          ? 'Oberfläche über Domain (Angabe, kein Beweis)'
+          : n.klickWeg === 'lokal'
+            ? 'Oberfläche, lokal (Angabe, kein Beweis)'
+            : 'Board im Browser (Angabe, kein Beweis)';
+      row('Herkunft', text);
+      if (rot) kv.lastChild.classList.add('pb-herkunft-rot');
+    }
     row('Task', c.task);
     box.append(kv);
 

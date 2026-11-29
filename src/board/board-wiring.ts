@@ -6,8 +6,10 @@
 import type { Session } from '../session.js';
 import { BoardStore } from './board-store.js';
 import { BoardService, type BoardSessionView } from './board-service.js';
-import { TwSource } from './tw-source.js';
+import { TwSource, loadBoardConfig } from './tw-source.js';
 import { EntscheidStore } from './board-entscheide.js';
+import { Abendliste } from './board-abendliste.js';
+import { dataPath } from '../config/instance.js';
 import { MsInfoStore } from './board-ms-info.js';
 
 export function sessionView(s: Session): BoardSessionView {
@@ -51,4 +53,27 @@ export function createBoard(sessions: () => Iterable<Session>): {
     koordinator: (projekt?: string | null) => service.koordinatorOf(projekt),
     gf: (projekt?: string | null) => service.gfOf(projekt),
   };
+}
+
+/** How often the server looks at the clock for the evening list (it decides itself what is due). */
+export const ABENDLISTE_TICK_MS = 60_000;
+
+/** The evening list over this board; the server calls `tick()` on its own interval and stops it with its cleanup. */
+export function createAbendliste(
+  board: Pick<ReturnType<typeof createBoard>, 'store' | 'service' | 'koordinator'>,
+  io: {
+    push: (event: string, data: Record<string, unknown>) => void | Promise<void>;
+    post: (to: string, text: string) => void;
+  }
+): Abendliste {
+  return new Abendliste({
+    store: board.store,
+    config: () => loadBoardConfig(),
+    titel: (task) => board.service.cardNow(task)?.card.title ?? '',
+    koordinatorId: (projekt) => (projekt ? (board.koordinator(projekt)?.id ?? null) : null),
+    post: io.post,
+    push: io.push,
+    root: dataPath('board'),
+    now: () => new Date(),
+  });
 }

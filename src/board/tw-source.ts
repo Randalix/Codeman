@@ -68,6 +68,8 @@ export interface BoardConfig {
   /** Projects (board-projects.ts); without it the top-level koordinator/gf are project `neon`. */
   projekte?: Record<string, unknown>;
   standard?: string;
+  /** Evening list time "HH:MM" (server-local); absent = 21:00, `null` = off (board-abendliste.ts). */
+  abendliste?: string | null;
 }
 
 export interface ExecResult {
