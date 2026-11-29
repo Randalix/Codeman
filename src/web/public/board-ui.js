@@ -244,7 +244,8 @@ Object.assign(CodemanApp.prototype, {
     close.setAttribute('aria-label', 'Plan Board schließen');
     close.onclick = () => this.closeBoard();
     const btns = boardEl('div', 'pb-top-btns');
-    btns.append(neu, find, reload, close);
+    const mediaToggle = this._boardMediaToggle?.();
+    btns.append(neu, find, ...(mediaToggle ? [mediaToggle] : []), reload, close);
     top.append(h1, tw, projekt, filters, btns);
     const warn = boardEl('p', 'pb-banner');
     warn.id = 'pbBanner';
@@ -666,6 +667,7 @@ Object.assign(CodemanApp.prototype, {
     svg.classList.add('pb-edges');
     flow.append(svg);
     const els = {};
+    const media = this._boardCardMedia?.(nodes, d.card.task) ?? [];
     for (const n of nodes) {
       const col = cols.indexOf(n.station);
       const btn = boardEl('button', 'pb-node');
@@ -694,7 +696,11 @@ Object.assign(CodemanApp.prototype, {
       if (anm) nb.append(boardEl('span', 'pb-anm-n', `💬 ${anm}`));
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
       if (nb.childNodes.length) btn.append(nb);
-      const files = (n.refs || []).filter((r) => r.art === 'datei');
+      // Pictures and videos as a real preview (board-media-ui.js); the chips list only the rest.
+      const shown = !n.empty && this._boardAppendNodeMedia?.(btn, n, d.card.task, media);
+      const files = (n.refs || []).filter(
+        (r) => r.art === 'datei' && !(shown && ['bild', 'video'].includes(boardFileKind(r.pfad)))
+      );
       if (files.length) {
         const m = boardEl('span', 'pb-mini');
         files.slice(0, 3).forEach((f) => m.append(boardEl('span', `pb-thumb ${boardFileKind(f.pfad)}`)));
