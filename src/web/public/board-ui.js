@@ -280,7 +280,11 @@ Object.assign(CodemanApp.prototype, {
     const comments = boardEl('section', 'pb-comments');
     comments.id = 'pbComments';
     comments.setAttribute('aria-label', 'Anmerkungen');
-    board.append(head, scroll, legend, comments);
+    // Decisions an agent asked (board-decision-ui.js): above the flowchart, hidden when none.
+    const ents = boardEl('div', 'pb-ents');
+    ents.id = 'pbEnts';
+    ents.hidden = true;
+    board.append(head, ents, scroll, legend, comments);
     const detail = boardEl('aside', 'pb-detail');
     detail.id = 'pbDetail';
     detail.setAttribute('aria-label', 'Details');
@@ -410,6 +414,7 @@ Object.assign(CodemanApp.prototype, {
     this._renderBoardList();
     this._renderBoardHead();
     this._renderBoardFlow();
+    this._boardRenderDecisions?.();
     this._renderBoardDetail();
     this._boardRenderComments?.();
   },
@@ -539,6 +544,14 @@ Object.assign(CodemanApp.prototype, {
       meta.append(this._boardCatPill(c), this._boardAgentEl(c.owner), boardEl('span', 'pb-mono', c.task.slice(0, 8)));
       if (c.joeOk) meta.append(boardEl('span', 'pb-pill tw', 'joe_ok'));
       if (c.neuSeitAbnahme) meta.append(boardEl('span', 'pb-pill wait', 'neu seit Abnahme'));
+      if (c.entscheidungenOffen)
+        meta.append(
+          boardEl(
+            'span',
+            'pb-pill wait',
+            c.entscheidungenOffen > 1 ? `Entscheidung ×${c.entscheidungenOffen}` : 'Entscheidung'
+          )
+        );
       if (c.projektUnklar) {
         const u = boardEl('span', 'pb-pill warn', 'Projekt unklar');
         u.title =

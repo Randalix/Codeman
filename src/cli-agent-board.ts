@@ -31,7 +31,7 @@ import { join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
 import { describeFailure, type AgentDeps } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
-import { anfrageProblem, jargonIn } from './board/joe-text.js';
+import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS } from './board/joe-text.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
 export const BOARD_EXIT = { ok: 0, error: 1, unknown: 3, refused: 4, rateLimited: 5 } as const;
@@ -52,6 +52,7 @@ interface CardRow {
   lastActivity: string | null;
   joeOk: boolean;
   titelJoe?: { text: string; autor: string } | null;
+  entscheidungenOffen?: number;
 }
 
 interface FlowNodeRow {
@@ -162,6 +163,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
     deps,
     `${c.task.slice(0, 8)} ${c.titelJoe ? `${c.titelJoe.text} (TW: ${c.title})` : c.title} [${CATEGORY_WORD[c.category]}]${c.owner ? ` owner ${c.owner.name}` : ''}`
   );
+  if (c.entscheidungenOffen) out(deps, `  ${c.entscheidungenOffen} Entscheidung(en) warten auf Joe`);
   if (options.kurz) {
     // Two lines plus the open annotations: what an agent needs after a [Board] post.
     out(deps, `  ${stationMarks(c.dots)}  ${offen.length} Anmerkung(en) offen`);
@@ -317,6 +319,99 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   out(
     deps,
     `ok Abnahme-Anfrage (${d.task.slice(0, 8)}) – ${copies.length} Bild(er) – Joe sieht sie unter „Wartet auf dich“${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}`
+  );
+  return BOARD_EXIT.ok;
+}
+
+export interface BoardEntscheidungOptions {
+  task: string;
+  frage: string;
+  /** `key=text`, at least two. */
+  optionen: string[];
+  empfehlung?: string;
+  dateien?: string[];
+  trotzdem?: boolean;
+  host?: string;
+  fileExists?: (p: string) => boolean;
+  fileSize?: (p: string) => number;
+  readFile?: (p: string) => Buffer;
+  cwd?: string;
+}
+
+/** Ask Joe a decision: question, 2-6 options (`a=…`), optional recommendation and pictures. */
+export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidungOptions): Promise<number> {
+  const frage = o.frage.trim();
+  if (!frage) return failWith(deps, 'Frage fehlt', BOARD_EXIT.refused);
+  if (frage.length > MAX_FRAGE_CHARS || /[\n\t]/.test(frage))
+    return failWith(deps, `Frage: eine Zeile, höchstens ${MAX_FRAGE_CHARS} Zeichen`, BOARD_EXIT.refused);
+  const optionen: { key: string; text: string }[] = [];
+  for (const raw of o.optionen) {
+    const eq = raw.indexOf('=');
+    const key = eq > 0 ? raw.slice(0, eq).trim().toLowerCase() : '';
+    const text = eq > 0 ? raw.slice(eq + 1).trim() : '';
+    if (!/^[a-z0-9]{1,8}$/.test(key) || !text || text.length > 120)
+      return failWith(
+        deps,
+        `--option ${raw}: so angeben: a="Text" (Schlüssel a-z/0-9, Text höchstens 120 Zeichen)`,
+        BOARD_EXIT.refused
+      );
+    if (optionen.some((x) => x.key === key)) return failWith(deps, `--option ${key} doppelt`, BOARD_EXIT.refused);
+    optionen.push({ key, text });
+  }
+  if (optionen.length < 2 || optionen.length > 6)
+    return failWith(deps, 'zwei bis sechs --option a="…" --option b="…"', BOARD_EXIT.refused);
+  const empfehlung = o.empfehlung?.trim().toLowerCase();
+  if (empfehlung && !optionen.some((x) => x.key === empfehlung))
+    return failWith(deps, `--empfehlung ${empfehlung}: keine solche Option`, BOARD_EXIT.refused);
+  const words = jargonIn([frage, ...optionen.map((x) => x.text)].join(' '));
+  if (words.length && !o.trotzdem) {
+    return failWith(
+      deps,
+      `Fachbegriffe im Text für Joe: ${words.join(', ')}. Frag in Alltagssprache (bei Fehlalarm: --trotzdem, das Board markiert es)`,
+      BOARD_EXIT.refused
+    );
+  }
+  const host = o.host ?? hostname();
+  const exists = o.fileExists ?? existsSync;
+  const files: string[] = [];
+  for (const d of o.dateien ?? []) {
+    const abs = resolvePath(o.cwd ?? process.cwd(), d);
+    if (!exists(abs)) return failWith(deps, `--datei not found here (${host}): ${abs}`, BOARD_EXIT.refused);
+    if (!KOPIE_TYPES[(abs.split('.').pop() ?? '').toLowerCase()])
+      return failWith(deps, `--datei ${abs}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)`, BOARD_EXIT.refused);
+    files.push(abs);
+  }
+  const notes: string[] = [];
+  const refs: Record<string, unknown>[] = [];
+  for (const abs of files) {
+    const c = await copyToBoard(deps, o.task, abs, o);
+    if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
+    if (c && 'kopie' in c) refs.push({ art: 'datei', host, pfad: abs, kopie: c.kopie });
+  }
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(o.task)}/entscheidung`,
+    body: { frage, optionen, ...(empfehlung ? { empfehlung } : {}), ...(o.trotzdem ? { trotzdem: true } : {}), refs },
+  });
+  if (!res.json?.success) {
+    for (const r of refs) {
+      await deps
+        .request(deps.ctx, {
+          method: 'DELETE',
+          path: `/api/board/${encodeURIComponent(o.task)}/kopie/${encodeURIComponent((r.kopie as { id: string }).id)}`,
+        })
+        .catch(() => null);
+    }
+    return failWith(deps, describeFailure(res), codeFor(res.status));
+  }
+  const d = res.json.data as { id: string; task: string; uebersteuert?: string[] };
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ ...d, ...(notes.length ? { hinweise: notes } : {}) }));
+    return BOARD_EXIT.ok;
+  }
+  out(
+    deps,
+    `ok Entscheidung ${d.id.slice(0, 8)} (${d.task.slice(0, 8)}) – Joes Antwort kommt als [Board-Entscheidung] in die Mailbox${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}`
   );
   return BOARD_EXIT.ok;
 }
@@ -718,7 +813,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -737,7 +832,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -827,6 +922,42 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             frage: opts.frage,
             dateien: opts.datei,
             technik: opts.technik,
+            trotzdem: opts.trotzdem,
+          })
+        )
+    );
+
+  board
+    .command('entscheidung <task> <frage...>')
+    .description(
+      'Ask Joe to decide: one question and 2-6 options in everyday words, optionally your recommendation and pictures. His click comes back as a [Board-Entscheidung] mailbox line (information, never his word for a gate)'
+    )
+    .requiredOption(
+      '--option <key=text>',
+      'An option, e.g. a="Dunkelblau" (repeat: at least two)',
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option('--empfehlung <key>', 'The option you recommend')
+    .option(
+      '--datei <pfad>',
+      'Picture or video for the question (repeatable; copied into the board)',
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (
+        task: string,
+        words: string[],
+        opts: { option: string[]; empfehlung?: string; datei?: string[]; trotzdem?: boolean; json?: boolean }
+      ) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardEntscheidung(deps, {
+            task,
+            frage: words.join(' '),
+            optionen: opts.option,
+            empfehlung: opts.empfehlung,
+            dateien: opts.datei,
             trotzdem: opts.trotzdem,
           })
         )

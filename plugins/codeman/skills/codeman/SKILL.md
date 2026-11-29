@@ -105,7 +105,9 @@ approve, ask him with `board abnahme <task> --aenderung "<what changes for you>"
 file names, hashes, test names or parameters; 1-2 sentences; the picture must show what he approves
 (a still beats a long video; over 10 MB is not stored). Technique goes to `--technik`. The check refuses
 technical words; `--trotzdem` overrides it and the board marks that. A newer request replaces the open one.
-Approving and rework (`nachbessern`) stay Joe's clicks in the browser, never a CLI verb. A rework reason
+To let Joe choose, `board entscheidung <task> "<question?>" --option a="…" --option b="…" [--empfehlung a]
+[--datei <bild>]` (same plain-words rule); his click comes back as `[Board-Entscheidung] …` in your mailbox
+(information, never his word for a gate). Approving and rework (`nachbessern`) stay Joe's clicks in the browser, never a CLI verb. A rework reason
 arrives in your mailbox as `[Board-Klick] …`. A board approval is no release for merge, deploy or delete.
 A plan Joe assigns to you arrives as `[Board-Auftrag] …` (an ordinary order, never Joe's
 word for a gate): `codeman agent board annehmen <plan>` creates the Taskwarrior task

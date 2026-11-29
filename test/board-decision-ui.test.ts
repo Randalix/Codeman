@@ -1,0 +1,80 @@
+/**
+ * @fileoverview Decisions in the board UI (board-decision-ui.js): one button per option (the
+ * recommended one marked), "Anderes …" with own words; answered ones show the answer, no buttons.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const read = (f: string) => readFileSync(join(__dirname, '..', 'src', 'web', 'public', f), 'utf8');
+const T = '3f2a91c0-1111-4222-8333-444455556666';
+
+function boot(entscheidungen: Record<string, unknown>[]) {
+  const dom = new JSDOM(`<!doctype html><body><div id="pbEnts" hidden></div></body>`, {
+    url: 'http://localhost/',
+    runScripts: 'outside-only',
+  });
+  const win = dom.window as any;
+  win.matchMedia = () => ({ matches: false });
+  win.eval(
+    `class CodemanApp {}\n${read('board-ui.js')}\n${read('board-media-ui.js')}\n${read('board-decision-ui.js')}\nwindow.__App = CodemanApp;`
+  );
+  const app = Object.create(win.__App.prototype);
+  app._boardCurrent = () => ({ card: { task: T }, flow: { nodes: [] }, entscheidungen });
+  const calls: { url: string; body: unknown }[] = [];
+  win.fetch = vi.fn(async (url: string, o: { body: string }) => {
+    calls.push({ url, body: JSON.parse(o.body) });
+    return { ok: true, json: async () => ({ success: true, data: { posted: { ok: true } } }) };
+  });
+  app._boardToast = () => {};
+  app.loadBoard = async () => {};
+  app._boardRenderDecisions();
+  return { app, doc: win.document as Document, calls, box: win.document.getElementById('pbEnts') as HTMLElement };
+}
+
+const open = {
+  id: 'e1e1e1e1-1111-4222-8333-444455556666',
+  ts: '2026-11-29T10:00:00Z',
+  frage: 'Welche Farbe soll der Himmel nachts haben?',
+  optionen: [
+    { key: 'a', text: 'Dunkelblau' },
+    { key: 'b', text: 'Schwarz mit Sternen' },
+  ],
+  empfehlung: 'b',
+  refs: [],
+  autor: { name: 'welt-w2', session: 's' },
+  antwort: null,
+};
+
+describe('decisions in the board UI', () => {
+  it('one button per option, the recommendation marked, an option click answers', async () => {
+    const { box, calls } = boot([open]);
+    expect(box.hidden).toBe(false);
+    expect(box.querySelector('.pb-frage')!.textContent).toBe(open.frage);
+    const btns = [...box.querySelectorAll('button')];
+    expect(btns.map((b) => b.textContent)).toEqual(['Dunkelblau', 'Schwarz mit Sternen', 'Anderes …']);
+    expect(btns[1].classList.contains('primary')).toBe(true);
+    btns[1].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual([{ url: `/api/board/entscheidung/${open.id}/antwort`, body: { option: 'b' } }]);
+  });
+
+  it('"Anderes …" opens a text field (≤ 500) and sends own words', async () => {
+    const { box, calls } = boot([open]);
+    (box.querySelectorAll('button')[2] as HTMLButtonElement).click();
+    const ta = box.querySelector('textarea') as HTMLTextAreaElement;
+    expect(ta.maxLength).toBe(500);
+    ta.value = 'Nur bei Vollmond';
+    ([...box.querySelectorAll('button')].find((b) => b.textContent === 'Antwort senden') as HTMLButtonElement).click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls[0].body).toEqual({ text: 'Nur bei Vollmond' });
+  });
+
+  it('answered: no buttons, the answer shows; none: the box is hidden', () => {
+    const { box } = boot([{ ...open, antwort: { option: 'a', text: 'Dunkelblau', ts: '2026-11-29T10:05:00Z' } }]);
+    expect(box.querySelectorAll('button')).toHaveLength(0);
+    expect(box.querySelector('.pb-ent-a')!.textContent).toMatch(/^Deine Antwort: Dunkelblau · /);
+    expect(boot([]).box.hidden).toBe(true);
+  });
+});

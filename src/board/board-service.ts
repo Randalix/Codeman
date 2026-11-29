@@ -13,6 +13,7 @@
  */
 
 import type { BoardEntry, BoardStore } from './board-store.js';
+import { deriveDecisions, openDecisions, type BoardEntscheidung } from './board-decisions.js';
 import { COMMENT_STATION_SET, UUID_RE } from './board-store.js';
 import { deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
@@ -65,6 +66,8 @@ export interface BoardCard {
   offeneAnmerkungen: number;
   /** The newest `board titel` (any session): shown big, the Taskwarrior title small below. */
   titelJoe: { text: string; autor: string; ts: string } | null;
+  /** Decisions an agent asked and Joe has not answered yet. */
+  entscheidungenOffen: number;
 }
 
 export interface BoardProjectView {
@@ -92,6 +95,7 @@ export interface BoardDetail {
   card: BoardCard;
   flow: Flow;
   kommentare: BoardKommentar[];
+  entscheidungen: BoardEntscheidung[];
 }
 
 export type ResolveResult =
@@ -304,6 +308,7 @@ export class BoardService {
       };
     }
     const lastActivity = maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null);
+    const openDecided = openDecisions(deriveDecisions(all)).length;
     const ps = this.projects();
     // Taskwarrior decides when it knows the task; a plan carries its own project.
     const fromTw = tw ? projectOfTw(ps, tw.project) : null;
@@ -334,10 +339,13 @@ export class BoardService {
       joeOk,
       owner,
       // A problem without a new entry (nor a Taskwarrior change) for 48 h is stuck, entries or not.
+      // An open decision waits for Joe like an open approval (a draft stays in the plan column).
       category:
-        flow.category === 'run' && lastActivity && this.now() - Date.parse(lastActivity) > STUCK_MS
-          ? 'stuck'
-          : flow.category,
+        openDecided > 0 && flow.category !== 'plan'
+          ? 'wait'
+          : flow.category === 'run' && lastActivity && this.now() - Date.parse(lastActivity) > STUCK_MS
+            ? 'stuck'
+            : flow.category,
       dots: flow.dots,
       lastActivity,
       entries: list.length,
@@ -347,6 +355,7 @@ export class BoardService {
       neuSeitAbnahme: flow.neuSeitAbnahme,
       offeneAnmerkungen: openComments(deriveComments(all)).length,
       titelJoe: joeTitle(all),
+      entscheidungenOffen: openDecided,
     };
   }
 
@@ -373,7 +382,12 @@ export class BoardService {
     const tw = snap.tasks.find((t) => t.uuid === r.task) ?? null;
     const { entries, entwurf } = this.entriesOf(r.task, this.links(snap));
     const card = this.card(r.task, tw, entries, entwurf);
-    return { card, flow: deriveFlow(entries, { now: this.now() }), kommentare: deriveComments(entries) };
+    return {
+      card,
+      flow: deriveFlow(entries, { now: this.now() }),
+      kommentare: deriveComments(entries),
+      entscheidungen: deriveDecisions(entries),
+    };
   }
 }
 

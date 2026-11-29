@@ -55,7 +55,8 @@ import {
   type BoardStore,
 } from '../../board/board-store.js';
 import { sendFileBody } from './file-routes.js';
-import { anfrageProblem, jargonIn } from '../../board/joe-text.js';
+import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS } from '../../board/joe-text.js';
+import { deriveDecisions } from '../../board/board-decisions.js';
 import type {
   BoardDetail,
   BoardList,
@@ -331,6 +332,179 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         success: true,
         data: { id: entry.id, nr, task: r.task, ...(words.length ? { uebersteuert: words } : {}) },
       };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // A decision an agent asks Joe (`board entscheidung`): one question, 2-6 options (one may be
+  // recommended), optional pictures. Several may be open per card; the card waits for Joe.
+  app.post('/api/board/:task/entscheidung', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'decisions come from a Codeman session (codeman agent board entscheidung)'
+      );
+    }
+    const body = (req.body ?? {}) as {
+      frage?: unknown;
+      optionen?: unknown;
+      empfehlung?: unknown;
+      refs?: unknown;
+      trotzdem?: unknown;
+    };
+    const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
+    const shape =
+      textProblem(frage, MAX_FRAGE_CHARS, 'frage') ??
+      (/[\n\t]/.test(frage as string) ? 'frage must be one line' : null);
+    if (shape) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, shape);
+    }
+    const optionen = Array.isArray(body.optionen) ? body.optionen : [];
+    const texts = optionen.map((o) => String((o as { text?: unknown } | null)?.text ?? ''));
+    const words = jargonIn([frage as string, ...texts].join(' '));
+    if (words.length && body.trotzdem !== true) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `Fachbegriffe im Text für Joe: ${words.join(', ')} (oder --trotzdem, dann markiert)`
+      );
+    }
+    const refs = body.refs ?? [];
+    if (!Array.isArray(refs)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'refs must be an array');
+    }
+    const r = await deps.service.resolveForWrite(typed);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    const named = claimKopien(refs, r.task, from);
+    if (!named) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        'ref kopie is not a copy this session uploaded for this card'
+      );
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    try {
+      const { entry } = deps.store.append({
+        task: r.task,
+        station: 'entscheidung',
+        text: frage as string,
+        refs,
+        entscheidung: {
+          optionen: body.optionen,
+          ...(body.empfehlung !== undefined ? { empfehlung: body.empfehlung } : {}),
+          ...(words.length ? { uebersteuert: words } : {}),
+        },
+        autor: {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        },
+      });
+      for (const id of named) pendingKopien.delete(id);
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
+      return {
+        success: true,
+        data: { id: entry.id, task: r.task, ...(words.length ? { uebersteuert: words } : {}) },
+      };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // Joe answers a decision with one click: an option, or "Anderes …" with his own words (≤ 500).
+  // The answer goes to the card's owner (else the asker) as one mailbox line; never Joe's word for gates.
+  app.post('/api/board/entscheidung/:id/antwort', async (req, reply) => {
+    const { id: typed } = req.params as { id: string };
+    const body = (req.body ?? {}) as { option?: unknown; text?: unknown };
+    if (parentHeader(req)) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'decisions are answered by Joe in the browser, not by a session'
+      );
+    }
+    const key = typed.trim().toLowerCase();
+    if (!/^[0-9a-f-]{8,36}$/.test(key)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'decision id must be 8-36 hex characters');
+    }
+    await deps.service.snapshot();
+    const hits = deps.service
+      .cardsNow()
+      .flatMap(({ card, entries }) => deriveDecisions(entries).map((d) => ({ d, card })))
+      .filter((x) => x.d.id.startsWith(key));
+    if (hits.length !== 1) {
+      reply.code(hits.length ? 409 : 404);
+      return createErrorResponse(
+        hits.length ? ApiErrorCode.CONFLICT : ApiErrorCode.NOT_FOUND,
+        hits.length ? 'ambiguous decision id' : 'no such decision'
+      );
+    }
+    const { d, card } = hits[0];
+    const option = typeof body.option === 'string' ? d.optionen.find((o) => o.key === body.option) : undefined;
+    const own = typeof body.text === 'string' ? body.text.trim() : '';
+    if (body.option !== undefined && !option) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'no such option');
+    }
+    if (!option) {
+      const why = textProblem(own, 500, 'text');
+      if (why) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `Anderes: ${why}`);
+      }
+    }
+    if (d.antwort) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'already answered');
+    }
+    if (!limiter.take('browser')) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
+    }
+    // Re-check without an await before the append: two answers racing must not both land.
+    if (deriveDecisions(deps.store.read(d.task)).find((x) => x.id === d.id)?.antwort) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'already answered');
+    }
+    const ua = req.headers['user-agent'];
+    try {
+      const text = option ? option.text : own;
+      const { entry } = deps.store.append({
+        task: d.task,
+        station: 'entschieden',
+        text,
+        autor: null,
+        ref: d.id,
+        wahl: { text, ...(option ? { option: option.key } : {}) },
+        ort: 'Board (Entscheidung)',
+        klick: { quelle: clickOrigin(req), ...(typeof ua === 'string' ? { ua } : {}), ip: req.ip },
+      });
+      const flat = (t: string, n: number) => {
+        const one = t.replace(/\s+/g, ' ').trim();
+        return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+      };
+      const antwort = option ? `${option.key}) ${flat(option.text, 200)}` : `Anderes: ${flat(own, 500)}`;
+      const line = `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Angabe, kein Beweis, nie Joes Wort für Gates)`;
+      const to = card.owner?.session?.id ?? d.autor?.session;
+      const posted = to ? postTo(to, line, deps) : null;
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+      return { success: true, data: { id: entry.id, task: card.task, quelle: entry.klick?.quelle, posted } };
     } catch (err) {
       return storeError(err, reply);
     }

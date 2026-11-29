@@ -16,6 +16,7 @@ import {
   multipartFile,
   agentBoardTitel,
   agentBoardAbnahme,
+  agentBoardEntscheidung,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -305,6 +306,7 @@ describe('agent board commands', () => {
       'erledigt',
       'kommentar',
       'abnahme',
+      'entscheidung',
       'titel',
       'annehmen',
       'ursache',
@@ -420,6 +422,50 @@ describe('agent board abnahme (ask Joe)', () => {
       'POST /api/board/3f2a/anfrage',
       `DELETE /api/board/3f2a/kopie/${KOPIE.id}`,
     ]);
+  });
+});
+
+describe('agent board entscheidung', () => {
+  const ok = { success: true, data: { id: 'e1e1e1e1-1111-4222-8333-444455556666', task: T1 } };
+  const base = {
+    task: '3f2a',
+    frage: 'Welche Farbe soll der Himmel nachts haben?',
+    optionen: ['a=Dunkelblau', 'b=Schwarz mit Sternen'],
+  };
+
+  it('parses key=text options and the recommendation; one POST; one line back', async () => {
+    const x = deps({ json: ok });
+    expect(await agentBoardEntscheidung(x.d, { ...base, empfehlung: 'B' })).toBe(0);
+    expect(x.calls[0]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/3f2a/entscheidung',
+      body: {
+        frage: base.frage,
+        optionen: [
+          { key: 'a', text: 'Dunkelblau' },
+          { key: 'b', text: 'Schwarz mit Sternen' },
+        ],
+        empfehlung: 'b',
+        refs: [],
+      },
+    });
+    expect(x.out[0]).toBe(
+      'ok Entscheidung e1e1e1e1 (3f2a91c0) – Joes Antwort kommt als [Board-Entscheidung] in die Mailbox'
+    );
+  });
+
+  it('refuses before any request: one option, bad form, unknown recommendation, jargon', async () => {
+    for (const bad of [
+      { optionen: ['a=Dunkelblau'] },
+      { optionen: ['Dunkelblau', 'b=Schwarz'] },
+      { empfehlung: 'c' },
+      { optionen: ['a=sky_shader.wgsl', 'b=Schwarz'] },
+      { frage: 'Zeile eins\nZeile zwei' },
+    ]) {
+      const x = deps({ json: ok });
+      expect(await agentBoardEntscheidung(x.d, { ...base, ...bad })).toBe(BOARD_EXIT.refused);
+      expect(x.calls).toHaveLength(0);
+    }
   });
 });
 

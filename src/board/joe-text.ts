@@ -35,7 +35,8 @@ export function jargonIn(text: string): string[] {
       if (w && !out.includes(w)) out.push(w);
     }
   }
-  return out.slice(0, 8);
+  // "sky_shader.wgsl" also matches as "sky_shader": name the longer one only.
+  return out.filter((w) => !out.some((o) => o !== w && o.includes(w))).slice(0, 8);
 }
 
 export const MAX_AENDERUNG_CHARS = 80;

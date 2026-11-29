@@ -605,3 +605,94 @@ describe('board titel (Joe title)', () => {
     expect((await titel('x'.repeat(80))).statusCode).toBe(200);
   });
 });
+
+describe('board decisions (entscheidung)', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    agentInbox.resetForTests();
+    h = await createHarness();
+  });
+  afterEach(async () => {
+    await h.app.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+  const ask = (p: Record<string, unknown> = {}, headers: Record<string, string> = asAgent) =>
+    h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/entscheidung',
+      headers,
+      payload: {
+        frage: 'Welche Farbe soll der Himmel nachts haben?',
+        optionen: [
+          { key: 'a', text: 'Dunkelblau' },
+          { key: 'b', text: 'Schwarz mit Sternen' },
+        ],
+        empfehlung: 'b',
+        ...p,
+      },
+    });
+  const answer = (id: string, payload: Record<string, unknown>, headers: Record<string, string> = asUi) =>
+    h.app.inject({ method: 'POST', url: `/api/board/entscheidung/${id}/antwort`, headers, payload });
+  const detail = async () => (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+
+  it('several open per card; the card waits for Joe; an option click answers once and mails the owner', async () => {
+    const a = (await ask()).json().data.id as string;
+    const b = (await ask({ frage: 'Soll der Mond sichtbar sein?', empfehlung: undefined })).json().data.id as string;
+    let d = await detail();
+    expect(d.card).toMatchObject({ category: 'wait', entscheidungenOffen: 2 });
+    expect(d.entscheidungen.map((x: { id: string }) => x.id)).toEqual([a, b]);
+    expect(d.entscheidungen[0]).toMatchObject({ empfehlung: 'b', antwort: null });
+    // An agent cannot answer.
+    expect((await answer(a, { option: 'a' }, { ...asUi, ...asAgent })).statusCode).toBe(403);
+    const r = await answer(a.slice(0, 8), { option: 'b' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().data).toMatchObject({ quelle: 'browser-ui', posted: { to: AGENT, ok: true } });
+    expect((await answer(a, { option: 'a' })).statusCode).toBe(409);
+    expect(h.store.read(T1).at(-1)).toMatchObject({
+      station: 'entschieden',
+      ref: a,
+      wahl: { option: 'b', text: 'Schwarz mit Sternen' },
+      klick: { quelle: 'browser-ui' },
+    });
+    const mail = agentInbox
+      .unseen(AGENT)
+      .map((m) => m.text)
+      .join('\n');
+    expect(mail).toBe(
+      '[Board-Entscheidung] 3f2a91c0 Welche Farbe soll der Himmel nachts haben?: b) Schwarz mit Sternen (Angabe, kein Beweis, nie Joes Wort für Gates)'
+    );
+    d = await detail();
+    expect(d.card.entscheidungenOffen).toBe(1);
+    expect(d.entscheidungen[0].antwort).toMatchObject({ option: 'b', text: 'Schwarz mit Sternen' });
+    // "Anderes …": own words, at most 500 characters.
+    expect((await answer(b, { text: 'x'.repeat(501) })).statusCode).toBe(400);
+    expect((await answer(b, { option: 'z' })).statusCode).toBe(400);
+    expect((await answer(b, { text: 'Nur bei Vollmond\nsonst nicht' })).statusCode).toBe(200);
+    expect(agentInbox.unseen(AGENT).at(-1)!.text).toContain(': Anderes: Nur bei Vollmond sonst nicht (Angabe');
+    d = await detail();
+    expect(d.card.entscheidungenOffen).toBe(0);
+    expect(d.card.category).not.toBe('wait');
+  });
+
+  it('refuses a browser, one option, an unknown recommendation, jargon (unless overridden)', async () => {
+    expect((await ask({}, asUi)).statusCode).toBe(403);
+    expect((await ask({ optionen: [{ key: 'a', text: 'x' }] })).statusCode).toBe(400);
+    expect((await ask({ empfehlung: 'c' })).statusCode).toBe(400);
+    expect((await ask({ frage: 'Welche Farbe?\nZweite Zeile' })).statusCode).toBe(400);
+    const j = await ask({
+      optionen: [
+        { key: 'a', text: 'sky_shader.wgsl' },
+        { key: 'b', text: 'Schwarz' },
+      ],
+    });
+    expect(j.statusCode).toBe(400);
+    const t = await ask({
+      optionen: [
+        { key: 'a', text: 'sky_shader.wgsl' },
+        { key: 'b', text: 'Schwarz' },
+      ],
+      trotzdem: true,
+    });
+    expect(t.json().data.uebersteuert).toEqual(['sky_shader.wgsl']);
+  });
+});

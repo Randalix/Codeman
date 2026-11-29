@@ -33,7 +33,16 @@ export const SYSTEM_STATIONS = ['annahme', 'erinnerung', 'anfrage'] as const;
  * answer and "done" for one, and the server's delivery and "seen" records. They never make a
  * flow node and never change a card's owner or state.
  */
-export const COMMENT_STATIONS = ['kommentar', 'antwort', 'erledigt', 'zugestellt', 'gesehen', 'joetitel'] as const;
+export const COMMENT_STATIONS = [
+  'kommentar',
+  'antwort',
+  'erledigt',
+  'zugestellt',
+  'gesehen',
+  'joetitel',
+  'entscheidung',
+  'entschieden',
+] as const;
 export const COMMENT_STATION_SET: ReadonlySet<string> = new Set(COMMENT_STATIONS);
 export type AgentStation = (typeof AGENT_STATIONS)[number];
 export type ClickStation = (typeof CLICK_STATIONS)[number];
@@ -143,6 +152,10 @@ export interface BoardEntry {
   anfrage?: BoardAnfrage;
   /** abnahme/nachbessern: the request this decision answers. */
   anfrageId?: string;
+  /** entscheidung: the options an agent offers Joe (the question is the text). */
+  entscheidung?: BoardEntscheidungFelder;
+  /** entschieden: Joe's choice (ref = the decision's id). */
+  wahl?: { option?: string; text: string };
   /** plan: the draft's fields. */
   plan?: BoardPlan;
   /** zuweisung: the session the draft was assigned to. */
@@ -185,6 +198,51 @@ function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
     if (w.length) out.uebersteuert = w.slice(0, 8);
   }
   return out;
+}
+
+export interface BoardEntscheidungFelder {
+  optionen: { key: string; text: string }[];
+  empfehlung?: string;
+  uebersteuert?: string[];
+}
+
+export const OPTION_KEY_RE = /^[a-z0-9]{1,8}$/;
+
+function normalizeEntscheidung(raw: unknown): BoardEntscheidungFelder | { error: string } {
+  if (!raw || typeof raw !== 'object') return { error: 'entscheidung must be an object' };
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.optionen) || r.optionen.length < 2 || r.optionen.length > 6)
+    return { error: 'entscheidung needs 2-6 options' };
+  const optionen: { key: string; text: string }[] = [];
+  for (const o of r.optionen) {
+    const x = (o ?? {}) as Record<string, unknown>;
+    if (typeof x.key !== 'string' || !OPTION_KEY_RE.test(x.key)) return { error: 'option key: 1-8 of a-z, 0-9' };
+    const why = textProblem(x.text, 120, `option ${x.key}`);
+    if (why) return { error: why };
+    if (optionen.some((y) => y.key === x.key)) return { error: `option ${x.key} twice` };
+    optionen.push({ key: x.key, text: x.text as string });
+  }
+  const out: BoardEntscheidungFelder = { optionen };
+  if (r.empfehlung !== undefined) {
+    if (typeof r.empfehlung !== 'string' || !optionen.some((o) => o.key === r.empfehlung))
+      return { error: 'empfehlung must name an option' };
+    out.empfehlung = r.empfehlung;
+  }
+  if (Array.isArray(r.uebersteuert)) {
+    const w = r.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));
+    if (w.length) out.uebersteuert = w.slice(0, 8);
+  }
+  return out;
+}
+
+function normalizeWahl(raw: unknown): { option?: string; text: string } | { error: string } {
+  if (!raw || typeof raw !== 'object') return { error: 'wahl must be an object' };
+  const r = raw as Record<string, unknown>;
+  const why = textProblem(r.text, 500, 'wahl.text');
+  if (why) return { error: why };
+  if (r.option !== undefined && (typeof r.option !== 'string' || !OPTION_KEY_RE.test(r.option)))
+    return { error: 'wahl.option is not an option key' };
+  return { text: r.text as string, ...(typeof r.option === 'string' ? { option: r.option } : {}) };
 }
 
 export interface BoardClickOrigin {
@@ -350,6 +408,14 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     if (!('error' in a)) entry.anfrage = a;
   }
   if (typeof e.anfrageId === 'string' && UUID_RE.test(e.anfrageId)) entry.anfrageId = e.anfrageId;
+  if (e.entscheidung !== undefined) {
+    const x = normalizeEntscheidung(e.entscheidung);
+    if (!('error' in x)) entry.entscheidung = x;
+  }
+  if (e.wahl !== undefined) {
+    const x = normalizeWahl(e.wahl);
+    if (!('error' in x)) entry.wahl = x;
+  }
   if (typeof e.tw === 'string' && UUID_RE.test(e.tw)) entry.tw = e.tw;
   if (e.an && typeof e.an === 'object' && typeof e.an.session === 'string' && typeof e.an.name === 'string') {
     entry.an = { session: e.an.session, name: e.an.name };
@@ -377,6 +443,8 @@ export interface AppendInput {
   beleg?: string;
   anfrage?: unknown;
   anfrageId?: string;
+  entscheidung?: unknown;
+  wahl?: unknown;
   plan?: unknown;
   an?: { session: string; name: string };
   tw?: string;
@@ -554,6 +622,20 @@ export class BoardStore {
       entry.anfrageId = input.anfrageId;
     }
     if (input.station === 'anfrage' && !entry.anfrage) throw new BoardInputError('anfrage needs its fields');
+    if (input.entscheidung !== undefined) {
+      const x = normalizeEntscheidung(input.entscheidung);
+      if ('error' in x) throw new BoardInputError(x.error);
+      entry.entscheidung = x;
+    }
+    if (input.wahl !== undefined) {
+      const x = normalizeWahl(input.wahl);
+      if ('error' in x) throw new BoardInputError(x.error);
+      entry.wahl = x;
+    }
+    if (input.station === 'entscheidung' && !entry.entscheidung)
+      throw new BoardInputError('entscheidung needs its options');
+    if (input.station === 'entschieden' && (!entry.wahl || !input.ref))
+      throw new BoardInputError('entschieden needs the choice and the decision');
     if (input.plan !== undefined) {
       const p = normalizePlan(input.plan);
       if ('error' in p) throw new BoardInputError(p.error);
