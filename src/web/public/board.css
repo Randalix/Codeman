@@ -116,6 +116,29 @@
   gap: 6px;
   margin-left: auto;
 }
+/* Desktop: the filter chips scroll sideways instead of pushing the buttons into a second line;
+   they keep a floor width, so on narrow screens the row wraps rather than hiding them. */
+@media (min-width: 761px) {
+  .pb-top > .pb-filters {
+    flex: 1 1 12rem;
+    min-width: 12rem;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    /* Room for the focus ring, which the scroll box would clip. */
+    padding: 4px;
+    margin-top: -4px;
+    margin-bottom: -4px;
+  }
+  .pb-top > .pb-filters > .pb-chip {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+.pb-chip.pb-icon {
+  padding: 6px 10px;
+  min-width: 34px;
+}
 .pb-chip {
   border: 1px solid var(--pb-rule);
   background: var(--pb-sheet);

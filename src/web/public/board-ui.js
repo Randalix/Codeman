@@ -204,11 +204,14 @@ Object.assign(CodemanApp.prototype, {
     find.title = 'Schnellsuche (Strg+K) · j/k blättern · a abnehmen · n nachbessern';
     find.append(boardEl('kbd', null, 'Strg+K'));
     find.onclick = () => this._boardOpenSearch?.();
-    const reload = boardEl('button', 'pb-chip', 'Neu laden');
+    const reload = boardEl('button', 'pb-chip pb-icon', '↻');
     reload.type = 'button';
+    reload.title = 'Neu laden';
+    reload.setAttribute('aria-label', 'Neu laden');
     reload.onclick = () => this.loadBoard();
-    const close = boardEl('button', 'pb-chip pb-close', 'Schließen ✕');
+    const close = boardEl('button', 'pb-chip pb-close pb-icon', '✕');
     close.type = 'button';
+    close.title = 'Schließen';
     close.setAttribute('aria-label', 'Plan Board schließen');
     close.onclick = () => this.closeBoard();
     top.append(h1, tw, projekt, filters, neu, find, reload, close);

@@ -371,7 +371,9 @@ Object.assign(CodemanApp.prototype, {
       null,
       proj?.koordinator
         ? `${proj.koordinator} · Koordinator (Standard)`
-        : `kein Koordinator in ${proj?.name ?? 'diesem Projekt'}`
+        : proj?.koordinatorEingetragen
+          ? `Koordinator ohne Session`
+          : `kein Koordinator in ${proj?.name ?? 'diesem Projekt'}`
     );
     def.value = '';
     def.disabled = !proj?.koordinator;

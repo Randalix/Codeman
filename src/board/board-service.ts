@@ -72,6 +72,8 @@ export interface BoardProjectView {
   koordinator: string | null;
   /** Its session id (the assign list always offers it). */
   koordinatorId: string | null;
+  /** board.json names a coordinator (it may have no live session right now). */
+  koordinatorEingetragen: boolean;
   twProjekt: string | null;
   ordner: string[];
   abteilungen: string[];
@@ -145,6 +147,7 @@ export class BoardService {
         name: p.name,
         koordinator: k?.name ?? null,
         koordinatorId: k?.id ?? null,
+        koordinatorEingetragen: !!p.koordinator,
         twProjekt: p.twProjekt,
         ordner: p.ordner,
         abteilungen: p.abteilungen,

@@ -153,8 +153,19 @@ describe('board projects (routes)', () => {
     expect(store.read(std)[0].plan?.projekt).toBe('neon');
     expect(d.standard).toBe('neon');
     expect(d.projekte).toEqual([
-      expect.objectContaining({ key: 'neon', name: 'Neon Getaway', koordinator: 'neon-koord', koordinatorId: NEONK }),
-      expect.objectContaining({ key: 'landingpage', name: 'Landing Page', koordinator: null }),
+      expect.objectContaining({
+        key: 'neon',
+        name: 'Neon Getaway',
+        koordinator: 'neon-koord',
+        koordinatorId: NEONK,
+        koordinatorEingetragen: true,
+      }),
+      expect.objectContaining({
+        key: 'landingpage',
+        name: 'Landing Page',
+        koordinator: null,
+        koordinatorEingetragen: false,
+      }),
     ]);
     // An edit without a project keeps it.
     await app.inject({
