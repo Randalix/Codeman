@@ -13,6 +13,7 @@ import { BoardIndex } from './board-index.js';
 import { Abendliste } from './board-abendliste.js';
 import { dataPath } from '../config/instance.js';
 import { MsInfoStore } from './board-ms-info.js';
+import { IMPORT_AUTOR } from './board-import.js';
 
 export function sessionView(s: Session): BoardSessionView {
   const view: BoardSessionView = {
@@ -63,6 +64,26 @@ export function createBoard(sessions: () => Iterable<Session>): {
   };
 }
 
+/**
+ * A card's title for Joe's evening push (Nachprüfung N1). An agent-set title must not speak there as
+ * if it were Joe's: trusted are Taskwarrior's, a head from the import or from Joe (author null), and
+ * Joe's plan. Any other title is shown marked, so the list still says what was done.
+ */
+export function abendTitel(board: Pick<ReturnType<typeof createBoard>, 'store' | 'service'>, task: string): string {
+  const c = board.service.cardNow(task)?.card;
+  if (!c) return '';
+  if (!c.twMissing) return c.title;
+  const entries = board.store.read(task);
+  const head = entries.find((e) => e.station === 'karte' && e.karte);
+  if (head?.karte) {
+    const vonImportOderJoe = head.autor === null || head.autor?.session === IMPORT_AUTOR.session;
+    return vonImportOderJoe ? head.karte.titel : `${head.karte.titel} (Titel vom Agenten)`;
+  }
+  // Without a head, the title is Joe's plan if there is one (an agent's --titel never replaces it).
+  if (entries.some((e) => e.station === 'plan')) return c.title;
+  return c.title && !c.title.startsWith('Task ') ? `${c.title} (Titel vom Agenten)` : '';
+}
+
 /** How often the server looks at the clock for the evening list (it decides itself what is due). */
 export const ABENDLISTE_TICK_MS = 60_000;
 
@@ -77,11 +98,7 @@ export function createAbendliste(
   return new Abendliste({
     store: board.store,
     config: () => loadBoardConfig(),
-    // Only a title Taskwarrior gave: an agent-set one must not speak in a push for Joe (as in a click's mail).
-    titel: (task) => {
-      const c = board.service.cardNow(task)?.card;
-      return c && !c.twMissing ? c.title : '';
-    },
+    titel: (task) => abendTitel(board, task),
     koordinatorId: (projekt) => (projekt ? (board.koordinator(projekt)?.id ?? null) : null),
     post: io.post,
     push: io.push,

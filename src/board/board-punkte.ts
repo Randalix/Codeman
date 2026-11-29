@@ -16,9 +16,9 @@
  *     relation: that is `eltern`, the tree.
  *
  * Who writes (Joe's word 29.11.): Joe (the board UI), the project's coordinator and an area's lead
- * (`leitung` in board.json) write directly. A lead only where every end lies in an area it leads;
- * a card's area counts as unknown, since its milestone is set by the card's own writers (Review
- * W2). Any other session's relation is a proposal (herkunft vorschlag) until a lead confirms it —
+ * (`leitung` in board.json) write directly. A lead only where every end lies in an area it leads
+ * (Review W2); a card lies in its milestone's area, without a milestone its area is unknown
+ * (Nachprüfung N3). Any other session's relation is a proposal (herkunft vorschlag) until a lead confirms it —
  * except one from a card of its own (`von karte:…`, the session owns the card or is of its
  * department, Review W1): a card's own references are its agents' business (herkunft agent). A
  * computed relation (`berechnet`, script or export) is always a proposal, from any card and any

@@ -65,7 +65,7 @@ export function registerBoardPunkteRoutes(
 
   /**
    * The role of a writer for things with these ends (coordinator anywhere). A lead only when every
-   * end lies in an area it leads (Review W2/W3): an end of unknown area (`undefined`, a card) or of
+   * end lies in an area it leads (Review W2/W3): an end of unknown area (`undefined`) or of
    * no area (`null`) leaves it a plain agent.
    */
   const rolleIn = (
@@ -80,14 +80,18 @@ export function registerBoardPunkteRoutes(
   };
 
   /**
-   * The area a reference lies in; null: none (an entscheid, a wiki page). A card is `undefined`: its
-   * milestone is set by its own writers, so it says nothing about who may speak for it (Review W2).
+   * The area a reference lies in; null: none (an entscheid, a wiki page). A card lies in the area of
+   * its milestone (Nachprüfung N3, BK: leads confirm relations of their area's cards); a card
+   * without a milestone, or of another project, is `undefined`: no lead speaks for it.
    */
-  const bereichVon = (ref: string, punkte: Punkt[]): string | null | undefined => {
+  const bereichVon = async (p: BoardProject, ref: string, punkte: Punkt[]): Promise<string | null | undefined> => {
     const [art, key] = [ref.slice(0, ref.indexOf(':')), ref.slice(ref.indexOf(':') + 1)];
     if (art === 'bereich') return key;
     if (art === 'punkt') return bereichVonPunkt(key, punkte);
-    if (art === 'karte') return undefined;
+    if (art === 'karte') {
+      const o = await deps.service.karteOrt(key);
+      return (o?.projekt === p.key && o.meilenstein && bereichVonPunkt(o.meilenstein, punkte)) || undefined;
+    }
     return null;
   };
 
@@ -192,7 +196,7 @@ export function registerBoardPunkteRoutes(
     if (warum && warum.length > 300)
       return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'warum: höchstens 300 Zeichen');
     const quelle = typeof b.quelle === 'string' && b.quelle.trim() ? b.quelle.trim().slice(0, 300) : null;
-    const rolle = rolleIn(p, w, [bereichVon(von.ref, punkte), bereichVon(nach.ref, punkte)]);
+    const rolle = rolleIn(p, w, [await bereichVon(p, von.ref, punkte), await bereichVon(p, nach.ref, punkte)]);
     if (!sessionLimit(w)) return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
     try {
       const r = deps.punkte.addBeziehung(
@@ -224,7 +228,7 @@ export function registerBoardPunkteRoutes(
     const b = deps.punkte.beziehungen(p.key).find((x) => x.id === id);
     if (!b) return { out: fail(reply, 404, ApiErrorCode.NOT_FOUND, `Beziehung ${id} gibt es nicht (mehr)`) };
     const punkte = punkteOf(p);
-    const rolle = rolleIn(p, w, [bereichVon(b.von, punkte), bereichVon(b.nach, punkte)]);
+    const rolle = rolleIn(p, w, [await bereichVon(p, b.von, punkte), await bereichVon(p, b.nach, punkte)]);
     return { w, p, b, rolle };
   };
 

@@ -14,7 +14,7 @@
  * accident. The caller (the live script) runs it while the service is stopped.
  */
 
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { loadProjects } from './board-projects.js';
 import { normalizePunkt, PunktStore, startPunkte, type PunktInput, type PunktNorm } from './board-punkte.js';
 import type { BoardConfig } from './tw-source.js';
@@ -175,6 +175,8 @@ export function planText(plan: EinrichtenPlan): string {
     `board.json: ${plan.boardJson.aenderungen.length ? plan.boardJson.aenderungen.join('; ') : 'nichts zu tun'}`,
     `Punkte: ${plan.punkte.length} geplant, ${neu} neu, ${geaendert} geändert, ${plan.punkte.length - neu - geaendert} schon da`,
   ];
+  if (geaendert)
+    lines.push(`STOPP im echten Lauf: ${geaendert} Punkt(e) weichen von der Datei ab und würden zurückgesetzt`);
   const abs = plan.punkte.filter((p) => p.norm.eltern === ABSTURZ_KEY);
   if (abs.length) {
     const z = (s: string) => abs.filter((p) => p.norm.zustand === s).length;
@@ -186,15 +188,25 @@ export function planText(plan: EinrichtenPlan): string {
 /** Plan, then write board.json (tmp + rename) and the points. Returns the plan. */
 export function fuehreEinrichtenAus(x: EinrichtenInput): EinrichtenPlan {
   const plan = planeEinrichten(x);
+  // Nachprüfung N5: a point that differs from the file was changed after it was set up (a lead
+  // marked a crash site fixed, say). Never reset it silently: stop before writing anything.
+  const geaendert = plan.punkte.filter((q) => q.geaendert).map((q) => q.norm.key);
+  if (geaendert.length)
+    throw new EinrichtenStopp(
+      `${geaendert.length} point(s) differ from the file and would be reset: ${geaendert.slice(0, 10).join(', ')}${geaendert.length > 10 ? ', …' : ''}`
+    );
   if (plan.boardJson.aenderungen.length) {
+    // Nachprüfung N6: the new file keeps the old one's mode (board.json may be 0600).
+    const mode = statSync(x.boardJson).mode & 0o777;
     const tmp = `${x.boardJson}.stufe1-tmp`;
-    writeFileSync(tmp, plan.boardJson.text);
+    writeFileSync(tmp, plan.boardJson.text, { mode });
+    chmodSync(tmp, mode);
     renameSync(tmp, x.boardJson);
   }
   const cfg = JSON.parse(plan.boardJson.text) as BoardConfig;
   const p = loadProjects(cfg).list.find((q) => q.key === x.projekt)!;
   const store = new PunktStore(x.daten);
   const start = startPunkte(p);
-  for (const { norm } of plan.punkte) store.setPunkt(x.projekt, norm, null, start);
+  for (const { norm, neu } of plan.punkte) if (neu) store.setPunkt(x.projekt, norm, null, start);
   return plan;
 }

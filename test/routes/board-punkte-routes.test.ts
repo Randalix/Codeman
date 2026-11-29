@@ -283,11 +283,18 @@ describe('points and relations (routes)', () => {
       berechnet: true,
     });
     expect(gilt(data<{ beziehung: never }>(k).beziehung)).toBe(false);
-    // W2: a card's area is not known (its milestone is set by its own writers): the lead of level
-    // does not confirm a relation from a card, the coordinator does.
+    // N3: a card without a milestone lies in no area: the lead of level does not confirm it.
     await post('/beziehung', as(LEIT), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
     expect(gilt(punkte.beziehungen('neon')[0])).toBe(false);
-    await post('/beziehung', as(KOORD), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
+    // With its milestone in level, the card lies in level: now the lead confirms.
+    const ms = await app.inject({
+      method: 'POST',
+      url: `/api/board/${task}/meilenstein`,
+      headers: as(AGENT),
+      payload: { meilenstein: 'lv-06' },
+    });
+    expect(ms.statusCode).toBe(200);
+    await post('/beziehung', as(LEIT), { von, art: 'kommt_vorbei_an', nach: 'punkt:lv-06' });
     expect(gilt(punkte.beziehungen('neon')[0])).toBe(true);
   });
 

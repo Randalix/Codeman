@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -130,6 +130,26 @@ describe('Stufe 1 einrichten', () => {
     expect(again.punkte.every((p) => !p.neu && !p.geaendert)).toBe(true);
     expect(readFileSync(x.boardJson, 'utf8')).toBe(json);
     expect(readFileSync(file, 'utf8')).toBe(lines);
+  });
+
+  it('N5/N6: a point changed after setup stops the run (nothing reset); board.json keeps its mode', () => {
+    chmodSync(x.boardJson, 0o600);
+    fuehreEinrichtenAus(x);
+    expect(statSync(x.boardJson).mode & 0o777).toBe(0o600);
+    new PunktStore(x.daten).setPunkt(
+      'neon',
+      { ...punkte().find((p) => p.key === 'absturz-a1-2')!, zustand: 'behoben' } as never,
+      null,
+      []
+    );
+    const vorher = readFileSync(join(x.daten, 'projekte', 'neon', 'punkte.jsonl'), 'utf8');
+    expect(
+      planeEinrichten(x)
+        .punkte.filter((p) => p.geaendert)
+        .map((p) => p.norm.key)
+    ).toEqual(['absturz-a1-2']);
+    expect(() => fuehreEinrichtenAus(x)).toThrow(EinrichtenStopp);
+    expect(readFileSync(join(x.daten, 'projekte', 'neon', 'punkte.jsonl'), 'utf8')).toBe(vorher);
   });
 
   it('the switch leaves the crash spots out', () => {

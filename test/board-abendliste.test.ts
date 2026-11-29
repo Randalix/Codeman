@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoardStore } from '../src/board/board-store.js';
+import { abendTitel } from '../src/board/board-wiring.js';
 import {
   ABENDLISTE_EVENT,
   Abendliste,
@@ -288,5 +289,28 @@ describe('abendliste', () => {
     list.tick();
     expect(pushes).toHaveLength(1);
     expect(pushes[0].data.text).toBe('Seit 27.11. abgenommen: L7 Kurve · nachgebessert: Ampel');
+  });
+});
+
+describe('abendTitel (Nachprüfung N1: titles once Taskwarrior is off)', () => {
+  const K = '44444444-4444-4444-8444-444444444444';
+  const mk = (entries: Record<string, unknown>[], title: string) => ({
+    store: { read: () => entries } as never,
+    service: { cardNow: () => ({ card: { twMissing: true, title }, entries }) } as never,
+  });
+  it('trusts a head from the import or from Joe, marks an agent head', () => {
+    const kopf = { station: 'karte', karte: { titel: 'Kran baut' } };
+    expect(abendTitel(mk([{ ...kopf, autor: { session: 'tw-import', name: 'Import' } }], 'Kran baut'), K)).toBe(
+      'Kran baut'
+    );
+    expect(abendTitel(mk([{ ...kopf, autor: null }], 'Kran baut'), K)).toBe('Kran baut');
+    expect(abendTitel(mk([{ ...kopf, autor: { session: 'a', name: 'w1' } }], 'Kran baut'), K)).toBe(
+      'Kran baut (Titel vom Agenten)'
+    );
+  });
+  it("trusts Joe's plan; marks a bare agent title; nothing for the uuid fallback", () => {
+    expect(abendTitel(mk([{ station: 'plan' }], 'Plan A'), K)).toBe('Plan A');
+    expect(abendTitel(mk([{ station: 'notiz' }], 'eigener'), K)).toBe('eigener (Titel vom Agenten)');
+    expect(abendTitel(mk([], 'Task 44444444'), K)).toBe('');
   });
 });

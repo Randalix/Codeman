@@ -68,6 +68,8 @@ try {
   const plan = modi[0] === '--probe' ? lib.planeEinrichten(input) : lib.fuehreEinrichtenAus(input);
   console.log(lib.planText(plan));
   console.log(modi[0] === '--probe' ? 'Probe: nichts geschrieben.' : 'Fertig: geschrieben.');
+  // N5: the probe fails too when the real run would stop, so a live script stops before the service does.
+  if (plan.punkte.some((q) => q.geaendert)) process.exit(1);
 } catch (err) {
   console.error(`STOPP: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
