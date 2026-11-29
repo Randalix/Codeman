@@ -507,7 +507,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('ls', { isDefault: true })
     .description(
-      'Tasks and plans, one line each: id, stations (P U B F E A; ? waits for Joe, ! rework), state, age, owner, title'
+      'Tasks and plans, one line each: id, stations (P U B F E A; ? waits for Joe, ! rework or an overdue plan), state, age, owner, title'
     )
     .option('--abt <abt>', 'Only this department (welt, fahrzeuge, …)')
     .option('--projekt <key>', 'Only this project (neon, landingpage, …)')

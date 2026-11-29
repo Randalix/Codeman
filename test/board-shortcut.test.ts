@@ -87,6 +87,18 @@ describe('Plan Board shortcut', () => {
     expect(off._boardShortcutLabel()).toBe('');
   });
 
+  it('a rebound board chord is not swallowed as a user-bound chord (its own gate decides)', () => {
+    const app = makeApp({
+      enabled: false,
+      settings: {
+        shortcutOverrides: { 'toggle-plan-board': { bindings: [{ modifiers: ['alt'], key: 'g', code: 'KeyG' }] } },
+      },
+    }) as App & { isUserBoundShortcutEvent(e: Record<string, unknown>): boolean };
+    const altG = key({ altKey: true, key: 'g', code: 'KeyG' });
+    expect(app.isUserBoundShortcutEvent(altG)).toBe(false);
+    expect(app.shouldTogglePlanBoardFromShortcut(altG)).toBe(false);
+  });
+
   it('toggles the board only while it is switched on, and names the chord for the button title', () => {
     const on = makeApp();
     on.togglePlanBoardFromShortcut();

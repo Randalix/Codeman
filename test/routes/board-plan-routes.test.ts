@@ -189,6 +189,18 @@ describe('board plan phase', () => {
     expect(get.headers['x-content-type-options']).toBe('nosniff');
     expect(get.headers['content-type']).toBe('image/png');
     expect(get.rawPayload.equals(PNG)).toBe(true);
+    // Cached under its id, byte ranges for video previews (seek instead of a full download).
+    expect(get.headers['cache-control']).toBe('private, max-age=86400, immutable');
+    expect(get.headers['accept-ranges']).toBe('bytes');
+    const part = await h.app.inject({
+      method: 'GET',
+      url: `/api/board/${id}/anhang/${a.id}`,
+      headers: { range: 'bytes=0-3' },
+    });
+    expect(part.statusCode).toBe(206);
+    expect(part.headers['content-range']).toBe(`bytes 0-3/${PNG.length}`);
+    expect(part.rawPayload.equals(PNG.subarray(0, 4))).toBe(true);
+    expect(part.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
     expect((await h.app.inject({ method: 'GET', url: `/api/board/${id}/anhang/${id}` })).statusCode).toBe(404);
     // Both rejected uploads left no file behind.
     expect(readdirSync(join(h.dir, 'files', id))).toHaveLength(1);

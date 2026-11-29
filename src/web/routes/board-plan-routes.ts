@@ -20,6 +20,7 @@
 
 import { createWriteStream, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
+import { sendFileBody } from './file-routes.js';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
@@ -376,8 +377,16 @@ export function registerBoardPlanRoutes(
       .header(
         'Content-Disposition',
         `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(a.name)}`
-      );
-    return reply.send(createReadStream(path));
+      )
+      // An attachment never changes under its id: the flowchart's previews come from the cache
+      // on every re-render instead of a new download.
+      .header('Cache-Control', 'private, max-age=86400, immutable');
+    // Byte ranges: a video preview (preload=metadata, #t=0.1) seeks instead of downloading it all,
+    // and Safari plays a video only from a range-capable route.
+    sendFileBody(reply, statSync(path).size, req.headers.range, (range) => ({
+      content: createReadStream(path, range),
+    }));
+    return reply;
   });
 
   app.post('/api/board/:task/zuweisen', async (req, reply) => {

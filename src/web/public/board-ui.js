@@ -200,6 +200,8 @@ Object.assign(CodemanApp.prototype, {
   closeBoard() {
     if (!this._board?.open) return;
     this._board.open = false;
+    // A modal (the lightbox with a playing video) must not keep running behind the hidden board.
+    this._boardCloseModal?.();
     const root = document.getElementById('problemBoard');
     if (root) root.hidden = true;
     document.getElementById('problemBoardBtn')?.setAttribute('aria-expanded', 'false');

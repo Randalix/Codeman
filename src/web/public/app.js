@@ -11532,6 +11532,8 @@ class CodemanApp {
       // lets the chord through when the sidebar layout is off; swallowing it here would make a
       // rebound sidebar key dead in the header layout.
       if (shortcut.action === 'toggleSessionSidebar') return false;
+      // Same for the Plan Board: its gate claims the chord only while the board is switched on.
+      if (shortcut.action === 'togglePlanBoard') return false;
       if (typeof actions[shortcut.action] !== 'function') return false;
       if (!this.matchesShortcutEvent(e, shortcut)) return false;
       // Re-capturing the entry's own default (Ctrl+L for Clear Terminal) must keep reaching the

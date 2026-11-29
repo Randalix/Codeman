@@ -96,7 +96,7 @@ The **Plan Board** (tasks and plans; CLI `codeman agent board`, Taskwarrior tag 
 `codeman agent board ls [--projekt P] [--abt X] [--haengt]` / `show <task>` /
 `ursache|befund|fix|beleg|notiz <task> "<text>" [--datei <pfad>]… [--commit sha[@repo]]…`.
 The first line of the text is the title (a real line break, or `$'title\ntext'`). Each answers in one line.
-`ls` marks a done station with its letter, `?` = waits for Joe, `!` = rework, `·` = empty.
+`ls` marks a done station with its letter, `?` = waits for Joe, `!` = rework (at P: plan overdue), `·` = empty.
 Station P (plan) is Joe's, set in the board; your own planning note is `notiz` starting with `Plan:`. `beleg` needs `--datei` (checked where you run it). A `fix` without
 `--commit` shows yellow on the board. Approval (`abnahme`) and rework (`nachbessern`) are
 Joe's clicks in the browser and never a CLI verb. A rework reason arrives in your mailbox

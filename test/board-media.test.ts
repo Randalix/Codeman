@@ -26,7 +26,7 @@ function boot(opts: { small?: boolean } = {}) {
     `class CodemanApp {}\n${read('board-ui.js')}\n${read('board-plan-ui.js')}\n${read('board-media-ui.js')}\nwindow.__App = CodemanApp;`
   );
   const app = Object.create(win.__App.prototype);
-  app.sessions = new Map([[SID, {}]]);
+  app.sessions = new Map([[SID, { workingDir: '/work/neon' }]]);
   return { win, app, doc: win.document as Document };
 }
 
@@ -71,6 +71,10 @@ describe('Plan Board pictures', () => {
     ]);
     // The author session is gone: file-raw cannot serve it, the node keeps its file chip.
     expect(app._boardNodeMedia({ ...befund, autor: { name: 'x', session: 'gone' } }, T)).toEqual([]);
+    // Outside the workspace (or ~/): file-raw refuses it, so no broken preview, it stays a chip.
+    app._isExternalPreviewPath = (p: string) => p.startsWith('/tmp/') || p.startsWith('~/');
+    const outside = { ...befund, refs: [{ art: 'datei', host: 'albus', pfad: '/tmp/shot.png' }] };
+    expect(app._boardNodeMedia(outside, T)).toEqual([]);
   });
 
   it('shows the first picture big and lazy, "+N" for the rest; a node without one stays compact', () => {
@@ -138,6 +142,45 @@ describe('Plan Board pictures', () => {
     expect(stage().getAttribute('src')).toBe(`/api/board/${T}/anhang/a1`);
     expect(prev.disabled).toBe(true);
     expect(app._boardCloseModal()).toBe(true);
+    expect(doc.querySelector('.pb-lightbox')).toBeNull();
+  });
+
+  it('the lightbox opens at the clicked node even when two nodes show the same file', () => {
+    const { app, doc } = boot();
+    const beleg = { ...befund, id: 'e1', station: 'beleg', title: 'Beleg' };
+    const all = app._boardCardMedia([befund, beleg], T);
+    expect(all.map((m: any) => m.nid)).toEqual(['b1', 'e1']);
+    const btn = doc.createElement('button');
+    app._boardAppendNodeMedia(btn, beleg, T, all);
+    doc.body.append(btn);
+    (btn.querySelector('.pb-media') as HTMLElement).click();
+    expect(doc.querySelector('.pb-lightbox-cap')?.textContent).toMatch(/^2 \/ 2 · Beleg: Beleg/);
+  });
+
+  it('the preview opens by keyboard; arrows inside the video controls seek instead of paging', () => {
+    const { app, doc, win } = boot();
+    const all = app._boardCardMedia([plan], T);
+    const btn = doc.createElement('button');
+    app._boardAppendNodeMedia(btn, plan, T, all);
+    doc.body.append(btn);
+    const box = btn.querySelector('.pb-media') as HTMLElement;
+    expect(box.tabIndex).toBe(0);
+    expect(box.getAttribute('role')).toBe('button');
+    box.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(doc.querySelector('.pb-lightbox')).toBeTruthy();
+    (doc.querySelector('.pb-lightbox-nav:last-child') as HTMLButtonElement).click();
+    const video = doc.querySelector('.pb-lightbox-stage video') as HTMLVideoElement;
+    expect(video).toBeTruthy();
+    video.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(doc.querySelector('.pb-lightbox-stage video')).toBe(video);
+  });
+
+  it('closing the board closes an open lightbox (no video playing behind it)', () => {
+    const { app, doc } = boot();
+    app._board = { open: true };
+    app._boardOpenLightbox(app._boardCardMedia([plan], T), 0);
+    expect(doc.querySelector('.pb-lightbox')).toBeTruthy();
+    app.closeBoard();
     expect(doc.querySelector('.pb-lightbox')).toBeNull();
   });
 

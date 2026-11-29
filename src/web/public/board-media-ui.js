@@ -49,6 +49,8 @@ Object.assign(CodemanApp.prototype, {
         if (f.art !== 'datei' || typeof f.pfad !== 'string') continue;
         const kind = boardFileKind(f.pfad);
         if (kind !== 'bild' && kind !== 'video') continue;
+        // Outside the session workspace (or `~/…`): file-raw cannot serve it, it stays a file chip.
+        if (this._isExternalPreviewPath?.(f.pfad, sid)) continue;
         out.push({
           kind,
           name: f.pfad.split('/').pop() || f.pfad,
@@ -62,7 +64,9 @@ Object.assign(CodemanApp.prototype, {
   /** Every picture of the card in flow order, each with its node, for the lightbox arrows. */
   _boardCardMedia(nodes, task) {
     return nodes.flatMap((n) =>
-      n.empty ? [] : this._boardNodeMedia(n, task).map((m) => ({ ...m, station: n.station, title: n.title }))
+      n.empty
+        ? []
+        : this._boardNodeMedia(n, task).map((m, k) => ({ ...m, nid: n.id, k, station: n.station, title: n.title }))
     );
   },
 
@@ -136,8 +140,21 @@ Object.assign(CodemanApp.prototype, {
       // Inside the node's button: open the lightbox instead of only selecting the node.
       ev.stopPropagation();
       ev.preventDefault();
-      const at = all.findIndex((m) => m.src === first.src);
-      this._boardOpenLightbox(all, Math.max(0, at));
+      this._boardOpenLightbox(
+        all,
+        Math.max(
+          0,
+          all.findIndex((m) => m.nid === n.id && m.k === 0)
+        )
+      );
+    };
+    // Keyboard: the preview is its own control inside the node (Enter or Space opens the lightbox).
+    box.tabIndex = 0;
+    box.setAttribute('role', 'button');
+    box.setAttribute('aria-label', box.title);
+    box.onkeydown = (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      box.onclick(ev);
     };
     btn.classList.add('has-media');
     btn.append(box);
@@ -189,6 +206,8 @@ Object.assign(CodemanApp.prototype, {
     prev.onclick = () => go(-1);
     next.onclick = () => go(1);
     back.addEventListener('keydown', (ev) => {
+      // Inside the video's own controls the arrows seek; elsewhere they page.
+      if (ev.target?.tagName === 'VIDEO') return;
       if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
         ev.preventDefault();
         ev.stopPropagation();
