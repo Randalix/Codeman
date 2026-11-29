@@ -20,6 +20,15 @@ import { deriveComments, openComments, type BoardKommentar } from './board-comme
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProjects } from './board-projects.js';
+import {
+  MS_FELDER_LEVEL,
+  deriveSteckbrief,
+  type MsFeldDef,
+  type MsInfoStore,
+  type MsKartenTeil,
+  type Steckbrief,
+} from './board-ms-info.js';
+import type { MapMeilenstein } from './board-map.js';
 
 /** What the board needs from a Codeman session. */
 export interface BoardSessionView {
@@ -143,6 +152,9 @@ export class BoardService {
     /** Read per use, so a changed board.json applies without a restart. */
     readonly projects: () => BoardProjects = () => loadProjects(loadBoardConfig())
   ) {}
+
+  /** Milestone profiles (Steckbrief); set by the wiring, null in tests that do not need them. */
+  msInfo: MsInfoStore | null = null;
 
   /** A project's coordinator (live session), or null. Never another project's. */
   koordinatorOf(projekt: string | null | undefined): BoardSessionView | null {
@@ -420,7 +432,7 @@ export class BoardService {
     // The wrapper answers for every project: keep this project's tasks (same rule as the cards).
     const ps = this.projects();
     const mine = (t: TwTask) => projectOfTw(ps, t.project).key === key;
-    return deriveProjectMap({
+    const map = deriveProjectMap({
       projekt,
       // Approved cards are finished: they count under Erledigtes, not as open work on the map.
       karten: own
@@ -439,6 +451,90 @@ export class BoardService {
         .filter((c) => c.category === 'ok')
         .map((c) => ({ task: c.task, title: c.titelJoe?.text ?? c.title, ts: c.lastActivity })),
     });
+    const mit = new Set(this.msInfo?.keys(key) ?? []);
+    for (const m of allMilestones(map)) m.steckbrief = mit.has(m.key) && !!this.msInfo?.read(key, m.key).length;
+    return map;
+  }
+
+  /**
+   * A milestone of a project's map with its area's profile fields; null when the project or the
+   * milestone is unknown (a profile is only written for a milestone the map shows).
+   */
+  async meilensteinOf(
+    projekt: string,
+    key: string
+  ): Promise<{ map: ProjectMap; ms: MapMeilenstein; felder: readonly MsFeldDef[] } | null> {
+    const map = await this.projectMap(projekt);
+    if (!map) return null;
+    const ms = allMilestones(map).find((m) => m.key === key);
+    if (!ms) return null;
+    const bereich = map.bereiche.find((b) => b.key === ms.bereich);
+    return { map, ms, felder: bereich?.steckbriefFelder ?? MS_FELDER_LEVEL };
+  }
+
+  /** A milestone's profile: its entries, the parts its cards show, the cards that belong here. */
+  async steckbrief(projekt: string, key: string): Promise<Steckbrief | null> {
+    const found = await this.meilensteinOf(projekt, key);
+    if (!found) return null;
+    const { ms, felder } = found;
+    const { cards } = await this.list();
+    const own = cards.filter((c) => c.projekt === projekt);
+    const titleOf = (task: string) => {
+      const c = own.find((x) => x.task === task);
+      return c ? (c.titelJoe?.text ?? c.title) : task.slice(0, 8);
+    };
+    // Parts: per listed name the newest tile any card of the project shows (request or decision).
+    const kartenTeile: MsKartenTeil[] = [];
+    if (ms.teile.length) {
+      const found = new Map<string, MsKartenTeil>();
+      for (const c of own) {
+        for (const e of this.entriesFor(c.task)) {
+          const teile = e.anfrage?.teile ?? e.entscheidung?.teile ?? [];
+          for (const t of teile) {
+            if (!ms.teile.includes(t.name)) continue;
+            const prev = found.get(t.name);
+            if (prev && prev.ts >= e.ts) continue;
+            const ref = t.bild ? e.refs.find((r) => r.art === 'datei' && r.kopie?.id === t.bild) : undefined;
+            const mime = ref && ref.art === 'datei' ? (ref.kopie?.mime ?? null) : null;
+            const tile: MsKartenTeil = {
+              name: t.name,
+              zustand: t.zustand,
+              ...(t.text ? { text: t.text } : {}),
+              ...(mime && t.bild ? { bild: t.bild } : {}),
+              task: c.task,
+              title: titleOf(c.task),
+              ts: e.ts,
+              mime,
+            };
+            found.set(t.name, tile);
+          }
+        }
+      }
+      for (const n of ms.teile) {
+        const t = found.get(n);
+        if (t) kartenTeile.push(t);
+      }
+    }
+    const karten: Steckbrief['karten'] = [];
+    const cat = (task: string) => own.find((x) => x.task === task)?.category ?? 'ok';
+    for (const task of ms.karten) karten.push({ task, title: titleOf(task), category: cat(task), warum: 'zugeordnet' });
+    for (const t of kartenTeile)
+      if (!karten.some((k) => k.task === t.task))
+        karten.push({ task: t.task, title: t.title, category: cat(t.task), warum: 'teil' });
+    return deriveSteckbrief(
+      {
+        projekt,
+        key,
+        name: ms.name,
+        bereich: ms.bereich,
+        status: ms.status,
+        konzept: ms.konzept,
+        kartenTeile,
+        karten,
+      },
+      this.msInfo?.read(projekt, key) ?? [],
+      felder
+    );
   }
 
   async detail(typed: string): Promise<BoardDetail | ResolveResult> {
@@ -488,4 +584,8 @@ function maxIso(a: string | null, b: string | null): string | null {
 function joeTitle(entries: BoardEntry[]): BoardCard['titelJoe'] {
   const e = [...entries].reverse().find((x) => x.station === 'joetitel');
   return e ? { text: e.text, autor: e.autor?.name ?? 'Board', ts: e.ts } : null;
+}
+
+function allMilestones(map: ProjectMap): MapMeilenstein[] {
+  return [...map.bereiche.flatMap((b) => b.meilensteine), ...map.ohneBereich.meilensteine];
 }

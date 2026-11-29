@@ -19,6 +19,7 @@
 
 import type { BoardConfig } from './tw-source.js';
 import { UUID_RE } from './board-store.js';
+import type { MsFeldDef } from './board-ms-info.js';
 
 export interface BoardProject {
   key: string;
@@ -53,6 +54,8 @@ export interface BoardBereich extends BoardQuelle {
   abteilungen: string[];
   /** "baut auf": this area feeds those (arrows towards the release). */
   bautAuf: ({ nach: string } & BoardQuelle)[];
+  /** The fields its milestones' profiles take (`steckbrief_felder`); null = the level set. */
+  steckbriefFelder: MsFeldDef[] | null;
 }
 
 export interface BoardMeilenstein extends BoardQuelle {
@@ -64,10 +67,34 @@ export interface BoardMeilenstein extends BoardQuelle {
   wartetAuf: string | null;
   /** The Taskwarrior milestone task (tag `meilenstein`) this entry places in its area. */
   tw: string | null;
+  /** Part names (e.g. "L6") whose tiles on this project's cards show in the profile. */
+  teile: string[];
+  /** Where the concept lives (a wiki page name), shown as text. */
+  konzept: string | null;
 }
 
 const COLOR_RE = /^#[0-9a-f]{3,8}$/i;
 const BILD_RE = /^[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
+
+const FELD_KEY_RE = /^[a-z_]{1,20}$/;
+
+const oneLine = (v: unknown, max: number): string | null => {
+  const t = str(v);
+  return t && !/[\n\t]/.test(t) ? t.slice(0, max) : null;
+};
+
+/** An area's profile fields: up to 10 `{key, label}`, keys unique; anything else left out. Null = none named. */
+function feldDefs(raw: unknown): MsFeldDef[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: MsFeldDef[] = [];
+  for (const f of raw.slice(0, 10)) {
+    const o = (f ?? {}) as Record<string, unknown>;
+    const key = str(o.key);
+    if (!key || !FELD_KEY_RE.test(key) || out.some((x) => x.key === key)) continue;
+    out.push({ key, label: oneLine(o.label, 40) ?? key });
+  }
+  return out.length ? out : null;
+}
 
 function quelleOf(v: Record<string, unknown>): BoardQuelle {
   return { quelle: str(v.quelle)?.slice(0, 300) ?? null, abgeleitet: v.abgeleitet === true };
@@ -94,6 +121,7 @@ export function loadProjectMap(
       bild: bild && BILD_RE.test(bild.toLowerCase()) ? bild.toLowerCase() : null,
       abteilungen: strList(b.abteilungen),
       bautAuf: [],
+      steckbriefFelder: feldDefs(b.steckbrief_felder),
       ...quelleOf(b),
     });
   }
@@ -130,6 +158,8 @@ export function loadProjectMap(
       status: m.status === 'fertig' ? 'fertig' : 'offen',
       wartetAuf: str(m.wartet_auf)?.slice(0, 120) ?? null,
       tw: typeof m.tw === 'string' && UUID_RE.test(m.tw.toLowerCase()) ? m.tw.toLowerCase() : null,
+      teile: [...new Set(strList(m.teile).filter((t) => t.length <= 24 && !/[\n\t|]/.test(t)))].slice(0, 12),
+      konzept: oneLine(m.konzept, 200),
       ...quelleOf(m),
     });
   }

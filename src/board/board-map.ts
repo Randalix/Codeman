@@ -41,6 +41,11 @@ export interface MapMeilenstein extends BoardQuelle {
   karten: string[];
   /** Dependencies Taskwarrior names that the board does not know (finished long ago, other project). */
   unbekannt: number;
+  /** Part names whose card tiles show in the profile (board.json `teile`). */
+  teile: string[];
+  konzept: string | null;
+  /** A profile (Steckbrief) has entries; set by the service. */
+  steckbrief: boolean;
 }
 
 export interface MapBereich extends BoardBereich {
@@ -111,6 +116,9 @@ export function deriveProjectMap(input: ProjectMapInput): ProjectMap {
       tw: t.uuid,
       karten: deps.filter((d) => cardIds.has(d)),
       unbekannt: deps.length - known.length,
+      teile: placed?.teile ?? [],
+      konzept: placed?.konzept ?? null,
+      steckbrief: false,
       quelle: placed?.quelle ?? `Taskwarrior ${t.uuid.slice(0, 8)}`,
       abgeleitet: false,
     });
@@ -128,6 +136,9 @@ export function deriveProjectMap(input: ProjectMapInput): ProjectMap {
       tw: m.tw,
       karten: [],
       unbekannt: 0,
+      teile: m.teile,
+      konzept: m.konzept,
+      steckbrief: false,
       quelle: m.quelle,
       abgeleitet: m.abgeleitet,
     });

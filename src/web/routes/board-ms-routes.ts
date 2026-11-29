@@ -1,0 +1,303 @@
+/**
+ * @fileoverview Milestone profiles (Steckbrief) on the project map (downstream, Randalix fork;
+ * see board-ms-info.ts).
+ *
+ *   GET    /api/board/projekt/:projekt/meilenstein/:key              the profile
+ *   POST   /api/board/projekt/:projekt/meilenstein/:key/info         {felder, joe?, refs?, teile?, trotzdem?}
+ *   POST   /api/board/projekt/:projekt/meilenstein/:key/kopie        multipart "datei": a copy for the next entry
+ *   DELETE /api/board/projekt/:projekt/meilenstein/:key/kopie/:id    take back a copy no entry names
+ *   GET    /api/board/projekt/:projekt/meilenstein/:key/kopie/:id    a copy an entry names
+ *
+ * Writing needs a Codeman session (the CLI `codeman agent board meilenstein-info`); Joe reads. The
+ * milestone must be on the project's map, its fields are its area's (`steckbrief_felder`, else
+ * the level set). Every text Joe reads goes through the jargon check (--trotzdem marks it).
+ */
+
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import {
+  closeSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import { ApiErrorCode, createErrorResponse } from '../../types.js';
+import type { EventPort, SessionPort } from '../ports/index.js';
+import { KOPIE_MIME, MAX_ANHANG_BYTES, normalizeTeile, sniffOk } from '../../board/board-store.js';
+import { KEY_RE } from '../../board/board-projects.js';
+import { MAX_MS_BYTES, normalizeFelder, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
+import { jargonIn } from '../../board/joe-text.js';
+import { sendFileBody } from './file-routes.js';
+import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
+
+interface Pending {
+  ms: string;
+  from: string;
+  mime: string;
+  size: number;
+  at: number;
+}
+
+export function registerBoardMsRoutes(
+  app: FastifyInstance,
+  ctx: SessionPort & EventPort,
+  deps: BoardRouteDeps & {
+    msInfo: MsInfoStore;
+    take: (key: string) => boolean;
+    caller: (req: FastifyRequest) => string | undefined;
+  }
+): void {
+  const ms = deps.msInfo;
+  /** Copies uploaded for a milestone and not yet named by an entry (as for cards). */
+  const pending = new Map<string, Pending>();
+  const base = '/api/board/projekt/:projekt/meilenstein/:key';
+
+  /** The milestone of the request, or a sent 404/400. */
+  const known = async (req: FastifyRequest, reply: FastifyReply) => {
+    const { projekt, key } = req.params as { projekt: string; key: string };
+    if (!KEY_RE.test(projekt) || !KEY_RE.test(key)) {
+      reply.code(400);
+      return { error: createErrorResponse(ApiErrorCode.INVALID_INPUT, 'projekt and milestone must be keys') };
+    }
+    const found = await deps.service.meilensteinOf(projekt, key);
+    if (!found) {
+      reply.code(404);
+      return { error: createErrorResponse(ApiErrorCode.NOT_FOUND, `no milestone ${key} in project ${projekt}`) };
+    }
+    return { projekt, key, felder: found.felder };
+  };
+
+  app.get(base, async (req, reply) => {
+    const { projekt, key } = req.params as { projekt: string; key: string };
+    if (!KEY_RE.test(projekt) || !KEY_RE.test(key)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'projekt and milestone must be keys');
+    }
+    const s = await deps.service.steckbrief(projekt, key);
+    if (!s) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, `no milestone ${key} in project ${projekt}`);
+    }
+    return { success: true, data: s };
+  });
+
+  app.post(`${base}/info`, async (req, reply) => {
+    const from = deps.caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(ApiErrorCode.FORBIDDEN, 'profiles come from a Codeman session (codeman agent board)');
+    }
+    const k = await known(req, reply);
+    if ('error' in k) return k.error;
+    const body = (req.body ?? {}) as {
+      felder?: unknown;
+      joe?: unknown;
+      refs?: unknown;
+      teile?: unknown;
+      trotzdem?: unknown;
+    };
+    const nf = normalizeFelder(body.felder, k.felder);
+    if ('error' in nf) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, nf.error);
+    }
+    const teile = body.teile === undefined ? [] : normalizeTeile(body.teile);
+    if ('error' in teile) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, teile.error);
+    }
+    const joe = typeof body.joe === 'string' ? body.joe : '';
+    const words = [
+      ...new Set(
+        jargonIn([...Object.values(nf.felder), joe, ...teile.map((t) => `${t.name} ${t.text ?? ''}`)].join(' \n '))
+      ),
+    ];
+    if (words.length && body.trotzdem !== true) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `Fachbegriffe: ${words.join(', ')} (Alltagssprache, oder --trotzdem, dann markiert)`
+      );
+    }
+    // Copies: each one this session uploaded for this milestone, named once, type and size as stored.
+    const refs = Array.isArray(body.refs) ? body.refs : body.refs === undefined ? [] : null;
+    if (!refs) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'refs must be a list');
+    }
+    const named: string[] = [];
+    for (const ref of refs) {
+      const kk = (ref as { kopie?: { id?: unknown; mime?: unknown; size?: unknown } } | null)?.kopie;
+      const p = typeof kk?.id === 'string' ? pending.get(kk.id) : undefined;
+      if (
+        !p ||
+        p.ms !== `${k.projekt}/${k.key}` ||
+        p.from !== from ||
+        p.mime !== kk?.mime ||
+        p.size !== kk?.size ||
+        named.includes(kk.id as string)
+      ) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'a ref names no copy this session uploaded here');
+      }
+      named.push(kk.id as string);
+    }
+    if (!deps.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    try {
+      const e = ms.append({
+        projekt: k.projekt,
+        key: k.key,
+        felder: nf.felder,
+        ...(joe ? { joe } : {}),
+        refs,
+        ...(body.teile !== undefined ? { teile: body.teile } : {}),
+        ...(words.length ? { uebersteuert: words } : {}),
+        autor: { session: from, name: session?.name ?? from.slice(0, 8) },
+      });
+      for (const id of named) pending.delete(id);
+      ctx.broadcast(BOARD_UPDATED_EVENT, { meilenstein: `${k.projekt}/${k.key}` });
+      return { success: true, data: { id: e.id, projekt: k.projekt, key: k.key } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  app.post(`${base}/kopie`, async (req, reply) => {
+    const from = deps.caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(ApiErrorCode.FORBIDDEN, 'copies come from a Codeman session (codeman agent board)');
+    }
+    if (!String(req.headers['content-type'] ?? '').includes('multipart/form-data')) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'expected multipart/form-data with field "datei"');
+    }
+    const k = await known(req, reply);
+    if ('error' in k) return k.error;
+    const used = () => ms.filesBytes(k.projekt, k.key);
+    const declared = Number(req.headers['content-length'] ?? 0);
+    if (used() + Math.min(Number.isFinite(declared) ? declared : 0, MAX_ANHANG_BYTES) > MAX_MS_BYTES) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'milestone limit 50 MB reached');
+    }
+    if (!deps.take(`${from}:kopie`)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many copies from this session (30 per 10 min)');
+    }
+    let part: import('@fastify/multipart').MultipartFile | undefined;
+    try {
+      part = await req.file({ limits: { fileSize: MAX_ANHANG_BYTES, files: 1 }, throwFileSizeLimit: false });
+    } catch {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'invalid multipart payload');
+    }
+    if (!part || part.fieldname !== 'datei') {
+      if (part) part.file.resume();
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'expected one file in field "datei"');
+    }
+    const mime = (part.mimetype || '').toLowerCase().split(';')[0].trim();
+    if (!KOPIE_MIME.has(mime)) {
+      part.file.resume();
+      reply.code(415);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, `type not allowed: ${[...KOPIE_MIME].join(', ')}`);
+    }
+    const id = randomUUID();
+    const path = ms.kopiePath(k.projekt, k.key, id);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    try {
+      await pipeline(part.file, createWriteStream(path, { mode: 0o600, flags: 'wx' }));
+    } catch {
+      rmSync(path, { force: true });
+      reply.code(500);
+      return createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'could not store the file');
+    }
+    let size = 0;
+    let head = Buffer.alloc(0);
+    try {
+      size = statSync(path).size;
+      const buf = Buffer.alloc(16);
+      const fd = openSync(path, 'r');
+      try {
+        head = buf.subarray(0, readSync(fd, buf, 0, 16, 0));
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      rmSync(path, { force: true });
+      reply.code(500);
+      return createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'could not read the stored file');
+    }
+    if (part.file.truncated || size === 0 || !sniffOk(mime, head)) {
+      rmSync(path, { force: true });
+      reply.code(part.file.truncated ? 413 : 415);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        part.file.truncated ? 'file larger than 10 MB' : 'file content does not match its type'
+      );
+    }
+    if (used() > MAX_MS_BYTES) {
+      rmSync(path, { force: true });
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'milestone limit 50 MB reached');
+    }
+    const now = Date.now();
+    for (const [pk, v] of pending) if (now - v.at > 3_600_000) pending.delete(pk);
+    pending.set(id, { ms: `${k.projekt}/${k.key}`, from, mime, size, at: now });
+    return { success: true, data: { projekt: k.projekt, key: k.key, kopie: { id, mime, size } } };
+  });
+
+  app.delete(`${base}/kopie/:id`, async (req, reply) => {
+    const { projekt, key, id } = req.params as { projekt: string; key: string; id: string };
+    const from = deps.caller(req);
+    const p = pending.get(id);
+    if (!from || !p || p.from !== from || p.ms !== `${projekt}/${key}`) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such pending copy of this session');
+    }
+    pending.delete(id);
+    try {
+      rmSync(ms.kopiePath(projekt, key, id), { force: true });
+    } catch {
+      /* the id passed the upload's own check */
+    }
+    return { success: true, data: { projekt, key, id } };
+  });
+
+  app.get(`${base}/kopie/:id`, async (req, reply) => {
+    const { projekt, key, id } = req.params as { projekt: string; key: string; id: string };
+    let path = '';
+    let kopie = null;
+    try {
+      kopie = namedKopie(ms.read(projekt, key), id);
+      path = kopie ? ms.kopiePath(projekt, key, id) : '';
+    } catch {
+      path = '';
+    }
+    if (!kopie || !path || !existsSync(path)) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such copy');
+    }
+    reply
+      .header('Content-Type', kopie.mime)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'; sandbox")
+      .header('Content-Disposition', 'inline')
+      .header('Cache-Control', 'private, max-age=86400, immutable');
+    sendFileBody(reply, statSync(path).size, req.headers.range, (range) => ({
+      content: createReadStream(path, range),
+    }));
+    return reply;
+  });
+}

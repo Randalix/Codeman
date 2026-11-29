@@ -73,6 +73,8 @@ import { sessionWaits } from '../session-wait-registry.js';
 import type { InboxNudger } from '../inbox-nudger.js';
 import { registerBoardPlanRoutes } from './board-plan-routes.js';
 import { registerBoardCommentRoutes } from './board-comment-routes.js';
+import { registerBoardMsRoutes } from './board-ms-routes.js';
+import type { MsInfoStore } from '../../board/board-ms-info.js';
 
 export const BOARD_UPDATED_EVENT = 'board:updated';
 const AGENT_STATION_SET = new Set<string>(AGENT_STATIONS);
@@ -86,6 +88,8 @@ export interface BoardRouteDeps {
   koordinator?: (projekt?: string | null) => BoardSessionView | null;
   /** cc target for an assignment (board.json `gf`); falls back to the coordinator. */
   gf?: (projekt?: string | null) => BoardSessionView | null;
+  /** Milestone profiles (Steckbrief); their routes exist only when given. */
+  msInfo?: MsInfoStore;
 }
 
 export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
@@ -1034,6 +1038,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   registerBoardPlanRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
   registerBoardCommentRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
+  if (deps.msInfo)
+    registerBoardMsRoutes(app, ctx, { ...deps, msInfo: deps.msInfo, take: (key) => limiter.take(key), caller });
 }
 
 export interface PostResult {
