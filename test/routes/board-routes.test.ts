@@ -642,7 +642,7 @@ describe('board copies of station files (kopie)', () => {
     expect(res.statusCode).toBe(200);
     const kopie = res.json().data.kopie;
     expect(kopie).toMatchObject({ mime: 'image/png', size: PNG.length });
-    expect(readdirSync(join(h.dir, 'files', T1))).toEqual([kopie.id]);
+    expect(readdirSync(join(h.dir, 'projekte', '_ohne', 'dateien', T1))).toEqual([kopie.id]);
     const entry = await h.app.inject({
       method: 'POST',
       url: `/api/board/${T1}/eintrag`,
@@ -673,8 +673,8 @@ describe('board copies of station files (kopie)', () => {
     expect((await upload(PNG, 'image/png', asUi)).statusCode).toBe(403);
     expect((await upload(PNG, 'application/pdf')).statusCode).toBe(415);
     expect((await upload(Buffer.from('<script>x</script>'))).statusCode).toBe(415);
-    expect(() => readdirSync(join(h.dir, 'files', T1))).not.toThrow();
-    expect(readdirSync(join(h.dir, 'files', T1))).toEqual([]);
+    expect(() => readdirSync(join(h.dir, 'projekte', '_ohne', 'dateien', T1))).not.toThrow();
+    expect(readdirSync(join(h.dir, 'projekte', '_ohne', 'dateien', T1))).toEqual([]);
     // Uploaded but never named by an entry: not served.
     const id = (await upload(PNG)).json().data.kopie.id;
     expect((await h.app.inject({ method: 'GET', url: `/api/board/${T1}/kopie/${id}` })).statusCode).toBe(404);
@@ -721,18 +721,18 @@ describe('board copies of station files (kopie)', () => {
       (await h.app.inject({ method: 'DELETE', url: `/api/board/${T1}/kopie/${loose.id}`, headers: asUi })).statusCode
     ).toBe(404);
     expect((await del(loose.id)).statusCode).toBe(200);
-    expect(readdirSync(join(h.dir, 'files', T1))).toEqual([kopie.id]);
+    expect(readdirSync(join(h.dir, 'projekte', '_ohne', 'dateien', T1))).toEqual([kopie.id]);
   });
 
   it('a card over 50 MB takes no more copies (409)', async () => {
-    mkdirSync(join(h.dir, 'files', T1), { recursive: true });
-    const fd = openSync(join(h.dir, 'files', T1, 'c0c0c0c0-1111-4222-8333-444455556666'), 'w');
+    mkdirSync(join(h.dir, 'projekte', '_ohne', 'dateien', T1), { recursive: true });
+    const fd = openSync(join(h.dir, 'projekte', '_ohne', 'dateien', T1, 'c0c0c0c0-1111-4222-8333-444455556666'), 'w');
     writeSync(fd, Buffer.from([0]), 0, 1, 50 * 1024 * 1024 - 4);
     closeSync(fd);
     const res = await upload(PNG);
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toBe('card limit 50 MB reached');
-    expect(readdirSync(join(h.dir, 'files', T1))).toHaveLength(1);
+    expect(readdirSync(join(h.dir, 'projekte', '_ohne', 'dateien', T1))).toHaveLength(1);
   });
 });
 

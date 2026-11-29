@@ -326,4 +326,37 @@ describe('board projects (routes)', () => {
     });
     expect(dry.json().data).toMatchObject({ projekt: null, projektUnklar: true, twProjekt: null });
   });
+
+  it('moves a card between project folders: board UI or the coordinator, never another session', async () => {
+    const move = (task: string, nach: string, headers: Record<string, string>) =>
+      app.inject({ method: 'POST', url: `/api/board/${task}/projekt`, headers, payload: { nach } });
+    const asNeonK = { 'x-codeman-parent-session': NEONK };
+    expect((await move(T1, 'gibtsnicht', asUi)).statusCode).toBe(400);
+    // A plain API call (no session, no board marker) and a non-coordinator session are refused.
+    expect((await move(T1, 'landingpage', {})).statusCode).toBe(403);
+    expect((await move(T1, 'landingpage', { 'x-codeman-parent-session': OWNER })).statusCode).toBe(403);
+    // landingpage has no coordinator: neon's may not push a card there.
+    expect((await move(T1, 'landingpage', asNeonK)).statusCode).toBe(403);
+    expect(store.projektOf(T1)).toBeNull();
+
+    // Joe in the board: a card without protocol gets the move as its first line, in the target.
+    const ui = await move(T1, 'landingpage', asUi);
+    expect(ui.statusCode).toBe(200);
+    expect(ui.json().data).toEqual({ task: T1, von: 'neon', nach: 'landingpage', geaendert: true });
+    expect(store.projektOf(T1)).toBe('landingpage');
+    expect(service.cardNow(T1)?.card).toMatchObject({ projekt: 'landingpage', projektUnklar: false });
+    expect((await move(T1, 'landingpage', asUi)).json().data.geaendert).toBe(false);
+
+    // The target's coordinator brings it back; protocol and folder move.
+    const back = await move(T1, 'neon', asNeonK);
+    expect(back.json().data).toMatchObject({ von: 'landingpage', nach: 'neon', geaendert: true });
+    expect(store.projektOf(T1)).toBe('neon');
+    expect(store.read(T1).filter((e) => e.station === 'projekt')).toHaveLength(2);
+    expect(store.read(T1)[1].autor?.name).toBe('neon-koord');
+
+    // _ohne: the coordinator of the current project may park it there; it shows as unclear.
+    expect((await move(T7, '_ohne', asNeonK)).statusCode).toBe(200);
+    expect(store.projektOf(T7)).toBe('_ohne');
+    expect(service.cardNow(T7)?.card.projektUnklar).toBe(true);
+  });
 });

@@ -691,6 +691,29 @@ export async function agentBoardTitel(deps: AgentDeps, task: string, text: strin
   return BOARD_EXIT.ok;
 }
 
+/** Move a card to another project folder (coordinator of the target, or Joe in the board). */
+export async function agentBoardProjekt(deps: AgentDeps, task: string, nach: string): Promise<number> {
+  const n = nach.trim();
+  if (!/^(?:[a-z][a-z0-9_-]{0,31}|_ohne)$/.test(n))
+    return failWith(deps, `projekt ${n}: ein Projekt aus board.json (z.B. neon) oder _ohne`, BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(task)}/projekt`,
+    body: { nach: n },
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { task: string; von: string; nach: string; geaendert: boolean };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else
+    out(
+      deps,
+      d.geaendert
+        ? `ok Projekt (${d.task.slice(0, 8)}): ${d.von} → ${d.nach}`
+        : `ok Projekt (${d.task.slice(0, 8)}): schon in ${d.nach}, nichts geändert`
+    );
+  return BOARD_EXIT.ok;
+}
+
 /**
  * A card's milestone (`-` clears it) and/or the cards it follows from. Provisional: once
  * Taskwarrior delivers milestones (tag meilenstein + depends) those win on the map.
@@ -1151,7 +1174,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   const board = agent
     .command('board')
     .description(
-      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), meilenstein (card → project milestone), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
+      "Plan Board, tasks and plans: ls, show, write a station (ursache, befund, fix, beleg, notiz), titel (Joe's card title), abnahme (ask Joe to approve, with a picture), entscheidung (ask Joe to choose), meilenstein (card → project milestone), projekt (move a card to another project), annehmen a plan, anmerkungen/antwort/erledigt/kommentar. Approving is Joe's click in the browser, never a CLI verb"
     );
 
   board
@@ -1170,7 +1193,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
         console.error(
           palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, projekt, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
           )
         );
         process.exitCode = BOARD_EXIT.refused;
@@ -1393,6 +1416,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--json', 'Machine-readable output')
     .action((task: string, words: string[], opts: { json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardTitel(deps, task, words.join(' ')))
+    );
+
+  board
+    .command('projekt <task> <projekt>')
+    .description(
+      'Move the card to another project folder (a project of board.json, or _ohne). Only the coordinator of the target project (for _ohne: of the current one) or Joe in the board'
+    )
+    .option('--json', 'Machine-readable output')
+    .action((task: string, projekt: string, opts: { json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardProjekt(deps, task, projekt))
     );
 
   board

@@ -100,7 +100,7 @@ describe('milestone profiles (routes)', () => {
       Date.now,
       () => loadProjects(CFG)
     );
-    msInfo = new MsInfoStore(join(dir, 'meilensteine'));
+    msInfo = new MsInfoStore(dir);
     service.msInfo = msInfo;
     registerBoardRoutes(app, ctx as never, { store, service, msInfo });
     app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
@@ -264,7 +264,7 @@ describe('milestone profiles (routes)', () => {
     expect((await info({ teile: [{ name: 'L6', zustand: 'ok', text: 'passt' }] })).statusCode).toBe(200);
     expect((await get()).bilder.refs[0].kopie.id).toBe(k1.id);
     // An upload nothing named, from before a restart (no longer pending), older than an hour.
-    const files = join(dir, 'meilensteine', 'neon', 'lv-06.files');
+    const files = join(dir, 'projekte', 'neon', 'meilensteine', 'lv-06.files');
     const orphan = '0f0f0f0f-1111-4222-8333-444455556666';
     writeFileSync(join(files, orphan), Buffer.alloc(1024));
     const old = new Date(Date.now() - 2 * 3_600_000);
@@ -317,7 +317,7 @@ describe('milestone profiles (routes)', () => {
 
   it('the store keeps every line and skips a broken one', async () => {
     await info({ felder: { ziel: 'Polizei abhängen' } });
-    const file = join(dir, 'meilensteine', 'neon', 'lv-06.jsonl');
+    const file = join(dir, 'projekte', 'neon', 'meilensteine', 'lv-06.jsonl');
     expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(1);
     const { appendFileSync } = await import('node:fs');
     appendFileSync(file, '{kaputt\n');

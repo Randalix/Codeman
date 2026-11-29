@@ -46,7 +46,7 @@ describe('BoardStore', () => {
   it('appends JSONL with 0600, numbers entries and reads them back', () => {
     expect(add('ursache', 'Zwei Decals').nr).toBe(1);
     expect(add('befund', 'Ringe ab 40 m', { refs: [FILE] }).nr).toBe(2);
-    const file = join(dir, `${T1}.jsonl`);
+    const file = join(dir, 'projekte', '_ohne', 'karten', `${T1}.jsonl`);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readFileSync(file, 'utf8').trim().split('\n')).toHaveLength(2);
     const entries = store.read(T1);
@@ -70,7 +70,10 @@ describe('BoardStore', () => {
 
   it('skips corrupt lines and lines with a foreign task', () => {
     add('ursache', 'a');
-    appendFileSync(join(dir, `${T1}.jsonl`), '{kaputt\n' + JSON.stringify({ v: 1, task: T2, station: 'fix' }) + '\n');
+    appendFileSync(
+      join(dir, 'projekte', '_ohne', 'karten', `${T1}.jsonl`),
+      '{kaputt\n' + JSON.stringify({ v: 1, task: T2, station: 'fix' }) + '\n'
+    );
     add('befund', 'b');
     expect(store.read(T1).map((e) => e.text)).toEqual(['a', 'b']);
   });

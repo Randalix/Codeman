@@ -1,8 +1,10 @@
 /**
  * @fileoverview Problem board protocol store (downstream, Randalix fork).
  *
- * One append-only JSONL file per problem: `<data-dir>/board/<task-uuid>.jsonl`, where the
- * task uuid is the problem's Taskwarrior task. A line is one station entry (cause, finding,
+ * One append-only JSONL file per card, in its project's folder (board-paths.ts):
+ * `<data-dir>/board/projekte/<projekt>/karten/<task-uuid>.jsonl`, copies beside it in
+ * `dateien/<task-uuid>/`. The task uuid is the card's id (a Taskwarrior task or a board card).
+ * A card's folder is fixed at its first write and changes only through `moveTo` (`board projekt`). A line is one station entry (cause, finding,
  * fix, evidence, note) written by an agent through `codeman agent board …`, or an approval /
  * rework click from the board in the browser. Nothing is ever rewritten or deleted: a later
  * entry supersedes an earlier one only in how the board DERIVES its state (board-flow.ts).
@@ -17,9 +19,10 @@
  * and never proof. An entry here is never Joe's word.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { OHNE, PROJEKT_DIR_RE, dateienDir, kartenDir, projektDir, projekteRoot, validProjekt } from './board-paths.js';
 import { dataPath } from '../config/instance.js';
 import { MAX_JOE_SATZ_CHARS } from './joe-text.js';
 
@@ -44,6 +47,7 @@ export const COMMENT_STATIONS = [
   'entscheidung',
   'entschieden',
   'meilenstein',
+  'projekt',
 ] as const;
 export const COMMENT_STATION_SET: ReadonlySet<string> = new Set(COMMENT_STATIONS);
 export type AgentStation = (typeof AGENT_STATIONS)[number];
@@ -182,6 +186,8 @@ export interface BoardEntry {
   post?: string;
   /** zugestellt: a re-send after the earlier post expired unread. */
   erneut?: boolean;
+  /** projekt: the card moved from one project folder to another. */
+  wechsel?: { von: string; nach: string };
 }
 
 export interface BoardAnfrage {
@@ -525,6 +531,17 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   if (uuidList(e.kids)) entry.kids = [...e.kids];
   if (typeof e.post === 'string' && UUID_RE.test(e.post)) entry.post = e.post;
   if (e.erneut === true) entry.erneut = true;
+  if (
+    e.wechsel &&
+    typeof e.wechsel === 'object' &&
+    typeof e.wechsel.von === 'string' &&
+    typeof e.wechsel.nach === 'string' &&
+    PROJEKT_DIR_RE.test(e.wechsel.von) &&
+    PROJEKT_DIR_RE.test(e.wechsel.nach)
+  ) {
+    entry.wechsel = { von: e.wechsel.von, nach: e.wechsel.nach };
+  }
+  if (entry.station === 'projekt' && !entry.wechsel) return null;
   return entry;
 }
 
@@ -552,6 +569,8 @@ export interface AppendInput {
   kids?: string[];
   post?: string;
   erneut?: boolean;
+  /** The project folder for a card's FIRST write (ignored once the card has a folder). */
+  projekt?: string;
 }
 
 export class BoardInputError extends Error {
@@ -572,32 +591,130 @@ interface CacheSlot {
 export class BoardStore {
   private readonly cache = new Map<string, CacheSlot>();
   private readonly now: () => Date;
+  /** task → project folder; built on first use from the folders, kept current by every write. */
+  private index: Map<string, string> | null = null;
+  /**
+   * Where a card goes on its first write when the caller names no project: the service sets it
+   * from the card's Taskwarrior/plan project. Without it (or when it answers null): `_ohne`.
+   */
+  projektFor: ((task: string) => string | null) | null = null;
 
   constructor(
-    private readonly dir: string = dataPath('board'),
+    private readonly root: string = dataPath('board'),
     options: { now?: () => Date } = {}
   ) {
     this.now = options.now ?? (() => new Date());
   }
 
-  private fileOf(task: string): string {
+  private checkTask(task: string): void {
     if (!UUID_RE.test(task)) throw new BoardInputError('task must be a full lowercase task uuid');
-    return join(this.dir, `${task}.jsonl`);
   }
 
   /**
-   * Where a draft's attachment lives. Both parts must be full uuids, so the path can only ever
-   * be <board>/files/<uuid>/<uuid> (no `..`, no separators from input).
+   * Scan every project folder once. A card found in a folder its own last `projekt` entry moved
+   * it away from was caught by a crash mid-move: the move is finished here.
+   */
+  private idx(): Map<string, string> {
+    if (this.index) return this.index;
+    const map = new Map<string, string>();
+    let projekte: string[] = [];
+    try {
+      projekte = readdirSync(projekteRoot(this.root)).filter((n) => PROJEKT_DIR_RE.test(n));
+    } catch {
+      /* no board data yet */
+    }
+    projekte.sort();
+    for (const p of projekte) {
+      for (const sub of ['karten', 'dateien'] as const) {
+        let names: string[] = [];
+        try {
+          names = readdirSync(join(projektDir(this.root, p), sub));
+        } catch {
+          continue;
+        }
+        for (const n of names) {
+          const task = sub === 'karten' ? (n.endsWith('.jsonl') ? n.slice(0, -'.jsonl'.length) : '') : n;
+          if (!UUID_RE.test(task)) continue;
+          // A protocol file decides over a stray copies folder.
+          if (sub === 'karten' || !map.has(task)) map.set(task, p);
+        }
+      }
+    }
+    this.index = map;
+    this.warnOldLayout();
+    for (const [task, p] of [...map]) {
+      if (!existsSync(this.kartenFile(p, task))) continue;
+      const last = [...this.read(task)].reverse().find((e) => e.station === 'projekt');
+      if (last?.wechsel && last.wechsel.nach !== p && last.wechsel.von === p)
+        this.finishMove(task, p, last.wechsel.nach);
+    }
+    return map;
+  }
+
+  /**
+   * Protocols still in the old flat layout (board/<task>.jsonl) are not read: the move script
+   * runs before the server starts with this code. Say so loudly instead of showing empty cards.
+   */
+  private warnOldLayout(): void {
+    let old = 0;
+    try {
+      old = readdirSync(this.root).filter((n) => n.endsWith('.jsonl') && UUID_RE.test(n.slice(0, -6))).length;
+    } catch {
+      return;
+    }
+    if (old) {
+      console.warn(
+        `[board] ${old} card protocol(s) in the old layout under ${this.root} are NOT read; run the board move script (projekte/<projekt>/karten/)`
+      );
+    }
+  }
+
+  private kartenFile(projekt: string, task: string): string {
+    return join(kartenDir(this.root, projekt), `${task}.jsonl`);
+  }
+
+  /** The project folder a card lives in, or null when it has none yet. */
+  projektOf(task: string): string | null {
+    this.checkTask(task);
+    return this.idx().get(task) ?? null;
+  }
+
+  /** The folder a card has, or the one its first write will create. */
+  private placeOf(task: string, wanted?: string): string {
+    const have = this.idx().get(task);
+    if (have) return have;
+    if (wanted !== undefined) {
+      validProjekt(wanted);
+      return wanted;
+    }
+    const p = this.projektFor?.(task) ?? null;
+    return p && PROJEKT_DIR_RE.test(p) ? p : OHNE;
+  }
+
+  private fileOf(task: string): string | null {
+    this.checkTask(task);
+    const p = this.idx().get(task);
+    return p ? this.kartenFile(p, task) : null;
+  }
+
+  /**
+   * Where a card's attachment or copy lives. Both parts must be full uuids, so the path can only
+   * ever be <projekt>/dateien/<uuid>/<uuid> (no `..`, no separators from input). A card without a
+   * folder yet gets the one its first write would create, and keeps it.
    */
   anhangPath(task: string, id: string): string {
     if (!UUID_RE.test(task) || !UUID_RE.test(id)) throw new BoardInputError('attachment path needs two uuids');
-    return join(this.dir, 'files', task, id);
+    const p = this.placeOf(task);
+    if (!this.idx().has(task)) this.idx().set(task, p);
+    return join(dateienDir(this.root, p), task, id);
   }
 
-  /** Bytes the card keeps in board/files/<task>/ (plan attachments and copies). */
+  /** Bytes the card keeps in its dateien/<task>/ (plan attachments and copies). */
   filesBytes(task: string): number {
-    if (!UUID_RE.test(task)) throw new BoardInputError('task must be a full lowercase task uuid');
-    const dir = join(this.dir, 'files', task);
+    this.checkTask(task);
+    const p = this.idx().get(task);
+    if (!p) return 0;
+    const dir = join(dateienDir(this.root, p), task);
     let names: string[];
     try {
       names = readdirSync(dir);
@@ -615,24 +732,64 @@ export class BoardStore {
     return sum;
   }
 
-  /** Every task uuid that has a protocol file. */
+  /** Every task uuid that has a protocol file, across all projects. */
   tasks(): string[] {
-    let names: string[];
-    try {
-      names = readdirSync(this.dir);
-    } catch {
-      return [];
-    }
-    return names
-      .filter((n) => n.endsWith('.jsonl'))
-      .map((n) => n.slice(0, -'.jsonl'.length))
-      .filter((n) => UUID_RE.test(n))
+    return [...this.idx()]
+      .filter(([task, p]) => existsSync(this.kartenFile(p, task)))
+      .map(([task]) => task)
       .sort();
+  }
+
+  /** The tasks whose protocol lives in one project folder. */
+  tasksIn(projekt: string): string[] {
+    validProjekt(projekt);
+    return this.tasks().filter((t) => this.idx().get(t) === projekt);
+  }
+
+  /**
+   * Move a card to another project folder (`board projekt <task> <neu>`): first the protocol
+   * records the move (so a crash after it is finished on the next start), then the copies, then
+   * the protocol itself. Same folder: nothing happens, null.
+   */
+  moveTo(task: string, nach: string, autor: BoardAuthor | null): { entry: BoardEntry; nr: number } | null {
+    this.checkTask(task);
+    validProjekt(nach);
+    const von = this.idx().get(task);
+    if (!von || !existsSync(this.kartenFile(von, task))) throw new BoardInputError('card has no protocol yet');
+    if (von === nach) return null;
+    if (existsSync(this.kartenFile(nach, task))) throw new BoardInputError(`card exists in ${nach} already`);
+    const r = this.append({
+      task,
+      station: 'projekt',
+      text: `Projekt gewechselt: ${von} → ${nach}`,
+      autor,
+      wechsel: { von, nach },
+    });
+    this.finishMove(task, von, nach);
+    return r;
+  }
+
+  private finishMove(task: string, von: string, nach: string): void {
+    const fromFiles = join(dateienDir(this.root, von), task);
+    const toFiles = join(dateienDir(this.root, nach), task);
+    if (existsSync(fromFiles) && !existsSync(toFiles)) {
+      mkdirSync(dateienDir(this.root, nach), { recursive: true, mode: 0o700 });
+      renameSync(fromFiles, toFiles);
+    }
+    const fromFile = this.kartenFile(von, task);
+    const toFile = this.kartenFile(nach, task);
+    if (existsSync(fromFile) && !existsSync(toFile)) {
+      mkdirSync(kartenDir(this.root, nach), { recursive: true, mode: 0o700 });
+      renameSync(fromFile, toFile);
+    }
+    this.idx().set(task, nach);
+    this.cache.delete(task);
   }
 
   /** The entries of one problem, oldest first (file order). */
   read(task: string): BoardEntry[] {
     const file = this.fileOf(task);
+    if (!file) return [];
     let st: { size: number; mtimeMs: number };
     try {
       st = statSync(file);
@@ -653,8 +810,18 @@ export class BoardStore {
   }
 
   /** Validate and append one entry; returns it with its 1-based number in the protocol. */
-  append(input: AppendInput): { entry: BoardEntry; nr: number } {
-    const file = this.fileOf(input.task);
+  append(input: AppendInput & { wechsel?: { von: string; nach: string } }): { entry: BoardEntry; nr: number } {
+    this.checkTask(input.task);
+    // A plan names its project; otherwise the caller's, else the service's guess, else _ohne.
+    const planProjekt =
+      input.station === 'plan' && input.plan && typeof input.plan === 'object'
+        ? (input.plan as { projekt?: unknown }).projekt
+        : undefined;
+    const projekt = this.placeOf(
+      input.task,
+      input.projekt ?? (typeof planProjekt === 'string' && PROJEKT_DIR_RE.test(planProjekt) ? planProjekt : undefined)
+    );
+    const file = this.kartenFile(projekt, input.task);
     if (!STATIONS.has(input.station)) throw new BoardInputError(`unknown station: ${String(input.station)}`);
     const why = textProblem(input.text, MAX_TEXT_CHARS, 'text');
     if (why) throw new BoardInputError(why);
@@ -686,7 +853,7 @@ export class BoardStore {
     // fail, or a sent post would go unrecorded.
     // Joe's answer to a decision is bounded by the decisions and must never fail either.
     const pot = (st: string) =>
-      st === 'zugestellt' || st === 'gesehen' || st === 'entschieden'
+      st === 'zugestellt' || st === 'gesehen' || st === 'entschieden' || st === 'projekt'
         ? 'system'
         : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
           ? 'ask'
@@ -779,8 +946,13 @@ export class BoardStore {
       entry.post = input.post;
     }
     if (input.erneut) entry.erneut = true;
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    if (input.station === 'projekt') {
+      if (!input.wechsel) throw new BoardInputError('projekt needs von and nach');
+      entry.wechsel = { von: input.wechsel.von, nach: input.wechsel.nach };
+    }
+    mkdirSync(kartenDir(this.root, projekt), { recursive: true, mode: 0o700 });
     appendFileSync(file, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
+    this.idx().set(input.task, projekt);
     this.cache.delete(input.task);
     return { entry, nr: existing.length + 1 };
   }

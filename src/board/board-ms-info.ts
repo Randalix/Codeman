@@ -1,7 +1,7 @@
 /**
  * @fileoverview Milestone profiles ("Steckbrief") on the project map (downstream, Randalix fork).
  *
- * One append-only JSONL file per milestone: `<data-dir>/board/meilensteine/<projekt>/<key>.jsonl`,
+ * One append-only JSONL file per milestone: `<data-dir>/board/projekte/<projekt>/meilensteine/<key>.jsonl`,
  * copies beside it in `<key>.files/<uuid>`. A line is one entry written by an agent through
  * `codeman agent board meilenstein-info`: some of the fixed fields (route, length, goal, traffic,
  * police, state), a sentence for Joe, pictures and parts. Nothing is rewritten: per field the
@@ -30,6 +30,7 @@ import {
   textProblem,
 } from './board-store.js';
 import { KEY_RE } from './board-projects.js';
+import { meilensteineDir } from './board-paths.js';
 
 /** A profile field: its key and the label the profile shows. Areas name theirs in board.json. */
 export interface MsFeldDef {
@@ -126,27 +127,32 @@ export class MsInfoStore {
   private readonly now: () => Date;
 
   constructor(
-    private readonly dir: string = dataPath('board', 'meilensteine'),
+    private readonly root: string = dataPath('board'),
     options: { now?: () => Date } = {}
   ) {
     this.now = options.now ?? (() => new Date());
   }
 
-  private fileOf(projekt: string, key: string): string {
-    validKey(projekt, key);
-    return join(this.dir, projekt, `${key}.jsonl`);
+  /** `<root>/projekte/<projekt>/meilensteine` (board-paths.ts). */
+  private dir(projekt: string): string {
+    return meilensteineDir(this.root, projekt);
   }
 
-  /** Where a copy lives: <dir>/<projekt>/<key>.files/<uuid> (keys and uuid checked, no `..`). */
+  private fileOf(projekt: string, key: string): string {
+    validKey(projekt, key);
+    return join(this.dir(projekt), `${key}.jsonl`);
+  }
+
+  /** Where a copy lives: <projekt>/meilensteine/<key>.files/<uuid> (keys and uuid checked, no `..`). */
   kopiePath(projekt: string, key: string, id: string): string {
     validKey(projekt, key);
     if (!UUID_RE.test(id)) throw new BoardInputError('copy id must be a uuid');
-    return join(this.dir, projekt, `${key}.files`, id);
+    return join(this.dir(projekt), `${key}.files`, id);
   }
 
   filesBytes(projekt: string, key: string): number {
     validKey(projekt, key);
-    const dir = join(this.dir, projekt, `${key}.files`);
+    const dir = join(this.dir(projekt), `${key}.files`);
     let names: string[];
     try {
       names = readdirSync(dir);
@@ -171,7 +177,7 @@ export class MsInfoStore {
    */
   sweep(projekt: string, key: string, keep: ReadonlySet<string>, ageMs = 3_600_000): number {
     validKey(projekt, key);
-    const dir = join(this.dir, projekt, `${key}.files`);
+    const dir = join(this.dir(projekt), `${key}.files`);
     let names: string[];
     try {
       names = readdirSync(dir);
@@ -198,7 +204,7 @@ export class MsInfoStore {
   keys(projekt: string): string[] {
     if (!KEY_RE.test(projekt)) return [];
     try {
-      return readdirSync(join(this.dir, projekt))
+      return readdirSync(this.dir(projekt))
         .filter((n) => n.endsWith('.jsonl'))
         .map((n) => n.slice(0, -'.jsonl'.length))
         .filter((k) => KEY_RE.test(k))
@@ -237,7 +243,7 @@ export class MsInfoStore {
     const existing = this.read(input.projekt, input.key);
     if (existing.length >= MAX_MS_ENTRIES)
       throw new BoardInputError(`milestone has ${MAX_MS_ENTRIES} entries already`, 'full');
-    mkdirSync(join(this.dir, input.projekt), { recursive: true, mode: 0o700 });
+    mkdirSync(this.dir(input.projekt), { recursive: true, mode: 0o700 });
     appendFileSync(file, `${JSON.stringify(e)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
     this.cache.delete(`${input.projekt}/${input.key}`);
     return e;

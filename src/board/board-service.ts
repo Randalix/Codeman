@@ -20,6 +20,7 @@ import { deriveComments, openComments, type BoardKommentar } from './board-comme
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProjects } from './board-projects.js';
+import { OHNE } from './board-paths.js';
 import {
   MS_FELDER_LEVEL,
   deriveSteckbrief,
@@ -355,7 +356,10 @@ export class BoardService {
     // Taskwarrior decides when it knows the task; a plan carries its own project.
     const fromTw = tw ? projectOfTw(ps, tw.project) : null;
     const planKey = flow.plan?.projekt && ps.list.some((p) => p.key === flow.plan!.projekt) ? flow.plan.projekt : null;
-    const projekt = fromTw && !fromTw.unklar ? fromTw.key : (planKey ?? fromTw?.key ?? ps.standard);
+    // A move (`board projekt`) decides over both: the card's folder is where someone put it.
+    const moved = [...all].reverse().find((e) => e.station === 'projekt')?.wechsel?.nach;
+    const movedKey = moved && ps.list.some((p) => p.key === moved) ? moved : null;
+    const projekt = movedKey ?? (fromTw && !fromTw.unklar ? fromTw.key : (planKey ?? fromTw?.key ?? ps.standard));
     return {
       task,
       // A plan's title is Joe's; an agent's --titel never replaces it.
@@ -373,8 +377,10 @@ export class BoardService {
       // project was removed from board.json (it then shows in the standard project, marked).
       // The old single format marks nothing unclear (it looks exactly as before). A new-format board
       // with one project still marks foreign tasks: they must not reach its coordinator.
-      projektUnklar:
-        !ps.legacy && (fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt)),
+      projektUnklar: movedKey
+        ? false
+        : moved === OHNE ||
+          (!ps.legacy && (fromTw && !fromTw.unklar ? false : !planKey && (!!fromTw?.unklar || !!flow.plan?.projekt))),
       twStatus: tw?.status ?? null,
       tags: tw?.tags ?? [],
       twMissing: !tw,

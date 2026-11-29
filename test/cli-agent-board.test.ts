@@ -15,6 +15,7 @@ import {
   stationMarks,
   multipartFile,
   agentBoardTitel,
+  agentBoardProjekt,
   agentBoardAbnahme,
   agentBoardEntscheidung,
   agentBoardMeilenstein,
@@ -184,6 +185,25 @@ describe('agent board write', () => {
     expect(x.err[0]).toContain('Task nicht gefunden: 9777d3e4-ffff-0000-0000-000000000000');
   });
 
+  it('projekt: one POST, says when nothing changed, refuses a bad key before any request', async () => {
+    const x = deps({ json: { success: true, data: { task: T1, von: 'neon', nach: 'landingpage', geaendert: true } } });
+    expect(await agentBoardProjekt(x.d, '3f2a', 'landingpage')).toBe(0);
+    expect(x.calls[0]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/3f2a/projekt',
+      body: { nach: 'landingpage' },
+    });
+    expect(x.out).toEqual(['ok Projekt (3f2a91c0): neon → landingpage']);
+    const same = deps({ json: { success: true, data: { task: T1, von: 'neon', nach: 'neon', geaendert: false } } });
+    expect(await agentBoardProjekt(same.d, '3f2a', 'neon')).toBe(0);
+    expect(same.out[0]).toContain('nichts geändert');
+    const no = deps({ status: 403, json: { success: false, errorCode: 'FORBIDDEN', error: 'only the coordinator' } });
+    expect(await agentBoardProjekt(no.d, '3f2a', 'neon')).toBe(BOARD_EXIT.refused);
+    const bad = deps({ json: {} });
+    for (const k of ['../x', 'Neon', '']) expect(await agentBoardProjekt(bad.d, '3f2a', k)).toBe(BOARD_EXIT.refused);
+    expect(bad.calls).toHaveLength(0);
+  });
+
   it('titel: one POST, refuses over 80 characters before any request', async () => {
     const x = deps({ json: { success: true, data: { task: T1, titel: 'Kegel ohne Ringe' } } });
     expect(await agentBoardTitel(x.d, '3f2a', 'Kegel ohne Ringe')).toBe(0);
@@ -319,6 +339,7 @@ describe('agent board commands', () => {
       'entscheidung',
       'meilenstein',
       'titel',
+      'projekt',
       'annehmen',
       'ursache',
       'befund',

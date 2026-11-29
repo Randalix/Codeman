@@ -5,6 +5,7 @@
  *   GET  /api/board/:task            one card with its flow (task = full uuid or unique prefix)
  *   POST /api/board/:task/eintrag    an AGENT entry {station, text, refs?, titel?}
  *   POST /api/board/:task/klick      a board CLICK {art: abnahme|nachbessern, text?, ort}
+ *   POST /api/board/:task/projekt    move a card to another project folder {nach}
  *
  * Who may write what:
  * - `eintrag` needs a resolved calling session (the `X-Codeman-Parent-Session` header
@@ -53,6 +54,7 @@ import {
   sniffOk,
   textProblem,
   type AgentStation,
+  type BoardEntry,
   type BoardTeil,
   type BoardStore,
 } from '../../board/board-store.js';
@@ -68,6 +70,7 @@ import type {
 } from '../../board/board-service.js';
 import { deriveFlow } from '../../board/board-flow.js';
 import { cardProjekt } from '../../board/board-projects.js';
+import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
 import type { InboxNudger } from '../inbox-nudger.js';
@@ -770,6 +773,81 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
       return { success: true, data: { id: entry.id, task: r.task, titel: entry.text } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // Move a card to another project folder (`codeman agent board projekt <task> <neu>`, or Joe in
+  // the board). Allowed: the board UI, the target project's coordinator, and for `_ohne` also the
+  // coordinator of the card's current project. Order, not security (no password, see header).
+  app.post('/api/board/:task/projekt', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const nach = (req.body as { nach?: unknown } | null)?.nach;
+    const ps = deps.service.projects();
+    if (typeof nach !== 'string' || (nach !== OHNE && !ps.list.some((p) => p.key === nach))) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `nach must be a project of board.json (${[...ps.list.map((p) => p.key), OHNE].join(', ')})`
+      );
+    }
+    const from = caller(req);
+    if (!from && clickOrigin(req) !== 'browser-ui') {
+      reply.code(403);
+      return createErrorResponse(ApiErrorCode.FORBIDDEN, 'a move comes from the board or a coordinator session');
+    }
+    const r = await deps.service.resolveForWrite(typed);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    const d = deps.service.cardNow(r.task);
+    const von = deps.store.projektOf(r.task) ?? (d && !d.card.projektUnklar ? d.card.projekt : OHNE);
+    if (from) {
+      const koordTarget = nach === OHNE ? null : (deps.koordinator?.(nach) ?? null);
+      const koordSource = nach === OHNE && von !== OHNE ? (deps.koordinator?.(von) ?? null) : null;
+      if (from !== koordTarget?.id && from !== koordSource?.id) {
+        reply.code(403);
+        return createErrorResponse(
+          ApiErrorCode.FORBIDDEN,
+          `only the coordinator of ${nach === OHNE ? von : nach} or Joe in the board moves a card there`
+        );
+      }
+    }
+    if (!limiter.take(from ?? 'browser')) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries (30 per 10 min)');
+    }
+    const session = from ? ctx.sessions.get(from) : undefined;
+    const autor = from
+      ? {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        }
+      : null;
+    try {
+      let res: { entry: BoardEntry } | null;
+      if (deps.store.projektOf(r.task)) {
+        res = deps.store.moveTo(r.task, nach, autor);
+      } else {
+        // No protocol yet: the move is the card's first line, written straight into the target.
+        res =
+          von === nach
+            ? null
+            : deps.store.append({
+                task: r.task,
+                station: 'projekt',
+                text: `Projekt gewechselt: ${von} → ${nach}`,
+                autor,
+                projekt: nach,
+                wechsel: { von, nach },
+              });
+      }
+      if (res) ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
+      return { success: true, data: { task: r.task, von, nach, geaendert: !!res } };
     } catch (err) {
       return storeError(err, reply);
     }

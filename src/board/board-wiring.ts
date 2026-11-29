@@ -32,6 +32,13 @@ export function createBoard(sessions: () => Iterable<Session>): {
   const service = new BoardService(store, new TwSource(), views);
   const msInfo = new MsInfoStore();
   service.msInfo = msInfo;
+  // A card's first write lands in the project the board shows it in; unclear ones in _ohne.
+  // A card the board does not know yet (a new draft without a project) goes to the standard one.
+  store.projektFor = (task) => {
+    const c = service.cardNow(task)?.card;
+    if (!c) return service.projects().standard;
+    return c.projektUnklar ? null : c.projekt;
+  };
   // Per project and read per use (board.json changes apply without a restart); never across projects.
   return {
     store,

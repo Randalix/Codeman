@@ -11,7 +11,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
 import { remindOverdue } from '../../src/web/routes/board-plan-routes.js';
 import { multipartFile } from '../../src/cli-agent-board.js';
@@ -181,7 +181,7 @@ describe('board plan phase', () => {
     expect(ok.statusCode).toBe(200);
     const a = ok.json().data.anhang;
     expect(a).toMatchObject({ mime: 'image/png', size: PNG.length, quelle: 'browser-ui' });
-    expect(readdirSync(join(h.dir, 'files', id))).toEqual([a.id]);
+    expect(readdirSync(dirname(h.store.anhangPath(id, a.id)))).toEqual([a.id]);
     expect(() => h.store.anhangPath(id, '../x')).toThrow();
     expect(() => h.store.anhangPath('..', a.id)).toThrow();
 
@@ -204,7 +204,7 @@ describe('board plan phase', () => {
     expect(part.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
     expect((await h.app.inject({ method: 'GET', url: `/api/board/${id}/anhang/${id}` })).statusCode).toBe(404);
     // Both rejected uploads left no file behind.
-    expect(readdirSync(join(h.dir, 'files', id))).toHaveLength(1);
+    expect(readdirSync(dirname(h.store.anhangPath(id, a.id)))).toHaveLength(1);
   });
 
   it("assign: default coordinator, cc GF; a named live session; marked as an order, not Joe's word", async () => {
@@ -448,6 +448,9 @@ describe('board plan phase', () => {
     expect(agentInbox.unseen(KOORD)).toHaveLength(1);
     expect(agentInbox.unseen(KOORD)[0].text).toContain('[Board-Erinnerung]');
     expect(h.store.read(idle).some((e) => e.station === 'erinnerung')).toBe(false);
-    expect(existsSync(join(h.dir, 'files'))).toBe(false);
+    // No project folder got a copies folder (a reminder writes no files).
+    expect(readdirSync(join(h.dir, 'projekte')).some((p) => existsSync(join(h.dir, 'projekte', p, 'dateien')))).toBe(
+      false
+    );
   });
 });
