@@ -34,6 +34,7 @@ import {
   MAX_ANHANG_BYTES,
   MAX_TITLE_CHARS,
   UUID_RE,
+  sniffOk,
   type BoardAnhang,
   type BoardEntry,
   type BoardPlan,
@@ -56,31 +57,6 @@ const REMIND_EVERY_MS = 5 * 60_000;
 /** Drafts, edits and assignments share a bucket; uploads have their own. Approval clicks keep 'browser'. */
 const PLAN_BUCKET = 'browser-plan';
 const UPLOAD_BUCKET = 'browser-upload';
-
-/** Magic bytes per allowed type: a declared type must match what the file starts with. */
-function sniffOk(mime: string, head: Buffer): boolean {
-  const at = (off: number, hex: string) => head.subarray(off, off + hex.length / 2).toString('hex') === hex;
-  switch (mime) {
-    case 'image/png':
-      return at(0, '89504e470d0a1a0a');
-    case 'image/jpeg':
-      return at(0, 'ffd8ff');
-    case 'image/gif':
-      return at(0, '47494638');
-    case 'image/webp':
-      return at(0, '52494646') && at(8, '57454250');
-    case 'application/pdf':
-      return at(0, '25504446');
-    case 'video/mp4':
-      return at(4, '66747970');
-    case 'video/webm':
-      return at(0, '1a45dfa3');
-    case 'text/plain':
-      return !head.includes(0);
-    default:
-      return false;
-  }
-}
 
 function lastPlan(entries: readonly BoardEntry[]): BoardEntry | undefined {
   return [...entries].reverse().find((e) => e.station === 'plan');

@@ -23,7 +23,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
@@ -263,7 +263,77 @@ export interface BoardWriteOptions {
   /** Injectable for tests. */
   host?: string;
   fileExists?: (p: string) => boolean;
+  fileSize?: (p: string) => number;
+  readFile?: (p: string) => Buffer;
   cwd?: string;
+}
+
+/** Pictures and videos the board keeps a copy of (the server's KOPIE_MIME). */
+const KOPIE_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+};
+const KOPIE_MAX_BYTES = 10 * 1024 * 1024;
+
+/** One file as multipart/form-data, field `datei` (the board's upload format). */
+export function multipartFile(name: string, mime: string, data: Buffer): { body: Buffer; contentType: string } {
+  const boundary = `----codeman-board-${randomBytes(12).toString('hex')}`;
+  const safe = name.replace(/["\\\r\n]/g, '_');
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="datei"; filename="${safe}"\r\nContent-Type: ${mime}\r\n\r\n`
+  );
+  return {
+    body: Buffer.concat([head, data, Buffer.from(`\r\n--${boundary}--\r\n`)]),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+/**
+ * Upload a picture or video as the board's own copy (the file as it is now, kept even when this
+ * session is gone). Returns the copy, or why only the reference is stored (null: not a picture).
+ */
+async function copyToBoard(
+  deps: AgentDeps,
+  task: string,
+  abs: string,
+  o: BoardWriteOptions
+): Promise<{ kopie: Record<string, unknown> } | { note: string } | null> {
+  const ext = (abs.split('.').pop() ?? '').toLowerCase();
+  const mime = KOPIE_TYPES[ext];
+  if (!mime) return null;
+  const name = abs.split('/').pop() ?? abs;
+  let size: number;
+  try {
+    size = (o.fileSize ?? ((p: string) => statSync(p).size))(abs);
+  } catch {
+    return { note: `${name}: nicht lesbar, nur Verweis gespeichert` };
+  }
+  if (size > KOPIE_MAX_BYTES) return { note: `${name}: größer als 10 MB, nur Verweis gespeichert` };
+  let data: Buffer;
+  try {
+    data = (o.readFile ?? ((p: string) => readFileSync(p)))(abs);
+  } catch {
+    return { note: `${name}: nicht lesbar, nur Verweis gespeichert` };
+  }
+  let res;
+  try {
+    res = await deps.request(deps.ctx, {
+      method: 'POST',
+      path: `/api/board/${encodeURIComponent(task)}/kopie`,
+      raw: multipartFile(name, mime, data),
+      timeoutMs: 120_000,
+    });
+  } catch {
+    return { note: `${name}: Kopie nicht möglich (Server nicht erreichbar), nur Verweis gespeichert` };
+  }
+  if (res.json?.success) return { kopie: (res.json.data as { kopie: Record<string, unknown> }).kopie };
+  if (res.status === 409) return { note: 'Kartenlimit 50 MB erreicht, nur Verweis gespeichert' };
+  return { note: `${name}: Kopie nicht möglich (${describeFailure(res)}), nur Verweis gespeichert` };
 }
 
 export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Promise<number> {
@@ -272,19 +342,29 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
   const exists = o.fileExists ?? ((p: string) => existsSync(p) && statSync(p).isFile());
   const host = o.host ?? hostname().split('.')[0];
   const refs: Record<string, unknown>[] = [];
+  const dateien: string[] = [];
   for (const d of o.dateien ?? []) {
     const abs = resolvePath(o.cwd ?? process.cwd(), d);
     if (!exists(abs)) return failWith(deps, `--datei not found here (${host}): ${abs}`, BOARD_EXIT.refused);
-    refs.push({ art: 'datei', host, pfad: abs });
+    dateien.push(abs);
   }
   for (const c of o.commits ?? []) {
     const [sha, repo] = c.split('@');
     if (!/^[0-9a-f]{4,40}$/i.test(sha)) return failWith(deps, `--commit is not a sha: ${c}`, BOARD_EXIT.refused);
     refs.push(repo ? { art: 'commit', sha, repo } : { art: 'commit', sha });
   }
-  if (o.verb === 'beleg' && !refs.some((r) => r.art === 'datei')) {
+  if (o.verb === 'beleg' && !dateien.length) {
     return failWith(deps, 'beleg needs --datei <pfad> (image, video, log)', BOARD_EXIT.refused);
   }
+  // Pictures and videos go to the board's own store first: the preview then outlives this session.
+  const notes: string[] = [];
+  const fileRefs: Record<string, unknown>[] = [];
+  for (const abs of dateien) {
+    const c = await copyToBoard(deps, o.task, abs, o);
+    if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
+    fileRefs.push({ art: 'datei', host, pfad: abs, ...(c && 'kopie' in c ? { kopie: c.kopie } : {}) });
+  }
+  refs.unshift(...fileRefs);
   const warn = o.verb === 'fix' && !refs.some((r) => r.art === 'commit');
   const body: Record<string, unknown> = { station: o.verb, text, refs };
   if (o.titel) body.titel = o.titel;
@@ -295,13 +375,21 @@ export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Pr
   });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
   const d = res.json.data as { nr: number; task: string; station: string };
+  const kopien = refs.filter((r) => r.kopie).length;
   if (deps.json) {
-    deps.io.out(JSON.stringify({ ...d, ...(warn ? { warning: 'fix without --commit' } : {}) }));
+    deps.io.out(
+      JSON.stringify({
+        ...d,
+        ...(kopien ? { kopien } : {}),
+        ...(notes.length ? { hinweise: notes } : {}),
+        ...(warn ? { warning: 'fix without --commit' } : {}),
+      })
+    );
     return BOARD_EXIT.ok;
   }
   out(
     deps,
-    `ok ${d.station} #${d.nr} (${d.task.slice(0, 8)})${warn ? ' – Warnung: fix ohne --commit, Karte zeigt gelb' : ''}`
+    `ok ${d.station} #${d.nr} (${d.task.slice(0, 8)})${kopien ? ` – ${kopien} Bild(er) im Board gespeichert` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}${warn ? ' – Warnung: fix ohne --commit, Karte zeigt gelb' : ''}`
   );
   return BOARD_EXIT.ok;
 }
@@ -602,7 +690,11 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     board
       .command(`${verb} <task> <text...>`)
       .description(`${help[verb]}; first line is the title. One line back`)
-      .option('--datei <pfad>', 'File as reference (repeatable); checked here, stored with this host', collect)
+      .option(
+        '--datei <pfad>',
+        'File as reference (repeatable), checked here; a picture or video up to 10 MB is also copied into the board',
+        collect
+      )
       .option('--commit <sha[@repo]>', 'Commit as reference (repeatable)', collect)
       .option('--titel <titel>', 'Task title, shown only while Taskwarrior does not know the task')
       .option('--json', 'Machine-readable output')

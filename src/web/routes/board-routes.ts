@@ -28,12 +28,31 @@ import { ApiErrorCode, createErrorResponse, type ApiResponse } from '../../types
 import { resolveParentSessionId } from '../route-helpers.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
 import {
+  closeSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import {
   AGENT_STATIONS,
   BoardInputError,
   BoardRateLimiter,
+  KOPIE_MIME,
+  MAX_ANHANG_BYTES,
+  MAX_KARTE_BYTES,
+  sniffOk,
   type AgentStation,
   type BoardStore,
 } from '../../board/board-store.js';
+import { sendFileBody } from './file-routes.js';
 import type {
   BoardDetail,
   BoardList,
@@ -155,6 +174,21 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
     }
+    // A copy must be one this card's store holds (uploaded before through /kopie).
+    for (const ref of body.refs ?? []) {
+      const k = (ref as { kopie?: { id?: unknown } } | null)?.kopie;
+      if (k === undefined) continue;
+      let ok = false;
+      try {
+        ok = typeof k?.id === 'string' && existsSync(deps.store.anhangPath(r.task, k.id));
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'ref kopie is not stored for this card');
+      }
+    }
     const session = ctx.sessions.get(from);
     const remote = session?.remote;
     try {
@@ -175,6 +209,135 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     } catch (err) {
       return storeError(err, reply);
     }
+  });
+
+  // Copy of a station file (`--datei` picture or video), uploaded by the agent's CLI right before
+  // its entry: the board keeps the file as it was, so the preview no longer needs the session.
+  // 10 MB per file, 50 MB per card (plan attachments included). Multipart field `datei`.
+  app.post('/api/board/:task/kopie', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(ApiErrorCode.FORBIDDEN, 'copies come from a Codeman session (codeman agent board)');
+    }
+    if (!String(req.headers['content-type'] ?? '').includes('multipart/form-data')) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'expected multipart/form-data with field "datei"');
+    }
+    const snap = await deps.service.snapshot();
+    const r = deps.service.resolve(typed, snap, { allowNew: true });
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    const declared = Number(req.headers['content-length'] ?? 0);
+    const used = deps.store.filesBytes(r.task);
+    if (used + Math.min(Number.isFinite(declared) ? declared : 0, MAX_ANHANG_BYTES) > MAX_KARTE_BYTES) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'card limit 50 MB reached');
+    }
+    if (!limiter.take(`${from}:kopie`)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many copies from this session (30 per 10 min)');
+    }
+    let part: import('@fastify/multipart').MultipartFile | undefined;
+    try {
+      part = await req.file({ limits: { fileSize: MAX_ANHANG_BYTES, files: 1 }, throwFileSizeLimit: false });
+    } catch {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'invalid multipart payload');
+    }
+    if (!part || part.fieldname !== 'datei') {
+      if (part) part.file.resume();
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'expected one file in field "datei"');
+    }
+    const mime = (part.mimetype || '').toLowerCase().split(';')[0].trim();
+    if (!KOPIE_MIME.has(mime)) {
+      part.file.resume();
+      reply.code(415);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, `type not allowed: ${[...KOPIE_MIME].join(', ')}`);
+    }
+    const id = randomUUID();
+    const path = deps.store.anhangPath(r.task, id);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    try {
+      await pipeline(part.file, createWriteStream(path, { mode: 0o600, flags: 'wx' }));
+    } catch {
+      rmSync(path, { force: true });
+      reply.code(500);
+      return createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'could not store the file');
+    }
+    let size = 0;
+    let head = Buffer.alloc(0);
+    try {
+      size = statSync(path).size;
+      const buf = Buffer.alloc(16);
+      const fd = openSync(path, 'r');
+      try {
+        head = buf.subarray(0, readSync(fd, buf, 0, 16, 0));
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      rmSync(path, { force: true });
+      reply.code(500);
+      return createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'could not read the stored file');
+    }
+    if (part.file.truncated || size === 0 || !sniffOk(mime, head)) {
+      rmSync(path, { force: true });
+      reply.code(part.file.truncated ? 413 : 415);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        part.file.truncated ? 'file larger than 10 MB' : 'file content does not match its type'
+      );
+    }
+    // Concurrent uploads may have filled the card meanwhile: the stored total decides.
+    if (deps.store.filesBytes(r.task) > MAX_KARTE_BYTES) {
+      rmSync(path, { force: true });
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'card limit 50 MB reached');
+    }
+    return { success: true, data: { task: r.task, kopie: { id, mime, size } } };
+  });
+
+  // A copy's bytes: only one an entry of this card refers to, with that entry's type.
+  app.get('/api/board/:task/kopie/:id', async (req, reply) => {
+    const { task: typed, id } = req.params as { task: string; id: string };
+    const snap = await deps.service.snapshot();
+    const r = deps.service.resolve(typed, snap);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    const kopie = deps.store
+      .read(r.task)
+      .flatMap((e) => e.refs ?? [])
+      .map((x) => (x.art === 'datei' ? x.kopie : undefined))
+      .find((k) => k?.id === id);
+    let path = '';
+    try {
+      path = kopie ? deps.store.anhangPath(r.task, kopie.id) : '';
+    } catch {
+      path = '';
+    }
+    if (!kopie || !path || !existsSync(path)) {
+      reply.code(404);
+      return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such copy');
+    }
+    reply
+      .header('Content-Type', kopie.mime)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'; sandbox")
+      .header('Content-Disposition', 'inline')
+      .header('Cache-Control', 'private, max-age=86400, immutable');
+    sendFileBody(reply, statSync(path).size, req.headers.range, (range) => ({
+      content: createReadStream(path, range),
+    }));
+    return reply;
   });
 
   app.post('/api/board/:task/klick', async (req, reply) => {

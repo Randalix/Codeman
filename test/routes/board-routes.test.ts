@@ -7,7 +7,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { mkdtempSync, rmSync } from 'node:fs';
+import fastifyMultipart from '@fastify/multipart';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import { multipartFile } from '../../src/cli-agent-board.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
@@ -36,6 +38,7 @@ interface Harness {
 async function createHarness(limiter?: BoardRateLimiter): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'board-routes-'));
   const app = Fastify({ logger: false });
+  await app.register(fastifyMultipart);
   const ctx = createMockRouteContext({ sessionId: AGENT });
   const s = ctx.sessions.get(AGENT) as unknown as { name: string };
   s.name = 'welt-w2';
@@ -348,5 +351,99 @@ describe('board routes', () => {
     expect(r.statusCode).toBe(429);
     expect(new Set(keys)).toEqual(new Set([AGENT, 'browser']));
     expect(h.store.read(T1).some((e) => e.station === 'abnahme')).toBe(false);
+  });
+});
+
+describe('board copies of station files (kopie)', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+  afterEach(async () => {
+    await h.app.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const upload = (data: Buffer, mime = 'image/png', headers: Record<string, string> = asAgent) => {
+    const m = multipartFile('l6.png', mime, data);
+    return h.app.inject({
+      method: 'POST',
+      url: `/api/board/${T1}/kopie`,
+      payload: m.body,
+      headers: { ...headers, 'content-type': m.contentType },
+    });
+  };
+
+  it('an agent uploads, the entry names the copy, the board serves it with ranges', async () => {
+    const res = await upload(PNG);
+    expect(res.statusCode).toBe(200);
+    const kopie = res.json().data.kopie;
+    expect(kopie).toMatchObject({ mime: 'image/png', size: PNG.length });
+    expect(readdirSync(join(h.dir, 'files', T1))).toEqual([kopie.id]);
+    const entry = await h.app.inject({
+      method: 'POST',
+      url: `/api/board/${T1}/eintrag`,
+      headers: asAgent,
+      payload: {
+        station: 'beleg',
+        text: 'Strecke L6',
+        refs: [{ art: 'datei', host: 'albus', pfad: '/w/l6.png', kopie }],
+      },
+    });
+    expect(entry.statusCode).toBe(200);
+    const get = await h.app.inject({ method: 'GET', url: `/api/board/${T1}/kopie/${kopie.id}` });
+    expect(get.statusCode).toBe(200);
+    expect(get.headers['content-type']).toBe('image/png');
+    expect(get.headers['x-content-type-options']).toBe('nosniff');
+    expect(get.headers['cache-control']).toBe('private, max-age=86400, immutable');
+    expect(get.rawPayload.equals(PNG)).toBe(true);
+    const part = await h.app.inject({
+      method: 'GET',
+      url: `/api/board/${T1}/kopie/${kopie.id}`,
+      headers: { range: 'bytes=0-3' },
+    });
+    expect(part.statusCode).toBe(206);
+    expect(part.rawPayload.equals(PNG.subarray(0, 4))).toBe(true);
+  });
+
+  it('refuses a browser, a wrong type, a fake picture; serves only copies an entry names', async () => {
+    expect((await upload(PNG, 'image/png', asUi)).statusCode).toBe(403);
+    expect((await upload(PNG, 'application/pdf')).statusCode).toBe(415);
+    expect((await upload(Buffer.from('<script>x</script>'))).statusCode).toBe(415);
+    expect(() => readdirSync(join(h.dir, 'files', T1))).not.toThrow();
+    expect(readdirSync(join(h.dir, 'files', T1))).toEqual([]);
+    // Uploaded but never named by an entry: not served.
+    const id = (await upload(PNG)).json().data.kopie.id;
+    expect((await h.app.inject({ method: 'GET', url: `/api/board/${T1}/kopie/${id}` })).statusCode).toBe(404);
+    // An entry may only name a copy this card holds.
+    const bad = await h.app.inject({
+      method: 'POST',
+      url: `/api/board/${T1}/eintrag`,
+      headers: asAgent,
+      payload: {
+        station: 'befund',
+        text: 'x',
+        refs: [
+          {
+            art: 'datei',
+            host: 'albus',
+            pfad: '/w/a.png',
+            kopie: { id: 'c0c0c0c0-1111-4222-8333-444455556666', mime: 'image/png', size: 8 },
+          },
+        ],
+      },
+    });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('a card over 50 MB takes no more copies (409)', async () => {
+    mkdirSync(join(h.dir, 'files', T1), { recursive: true });
+    const fd = openSync(join(h.dir, 'files', T1, 'c0c0c0c0-1111-4222-8333-444455556666'), 'w');
+    writeSync(fd, Buffer.from([0]), 0, 1, 50 * 1024 * 1024 - 4);
+    closeSync(fd);
+    const res = await upload(PNG);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toBe('card limit 50 MB reached');
+    expect(readdirSync(join(h.dir, 'files', T1))).toHaveLength(1);
   });
 });

@@ -860,7 +860,11 @@ Object.assign(CodemanApp.prototype, {
           boardEl('span', 'pb-cap', `${f.host}:${f.pfad}`)
         );
         const sid = n.autor?.session && this.sessions?.has?.(n.autor.session) ? n.autor.session : null;
-        if (sid) {
+        if (f.kopie && this._boardOpenKopie) {
+          // The board keeps a copy (as at entry time): viewable even when the session is gone.
+          w.title = 'Im Board gespeicherte Kopie groß ansehen';
+          w.onclick = () => this._boardOpenKopie(n, f);
+        } else if (sid) {
           w.title = 'In der Datei-Vorschau öffnen';
           w.onclick = () => this.openFilePreview(f.pfad, sid);
         } else {

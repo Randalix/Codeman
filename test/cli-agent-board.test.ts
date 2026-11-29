@@ -13,6 +13,7 @@ import {
   registerBoardCommands,
   BOARD_EXIT,
   stationMarks,
+  multipartFile,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -50,11 +51,11 @@ describe('agent board write', () => {
       verb: 'beleg',
       task: '3f2a',
       text: 'Testfahrt nach Fix 2\nkeine Ringe',
-      dateien: ['clip.mp4'],
+      dateien: ['fahrt.log'],
       commits: ['a1b2c3d@nightburn'],
       host: 'albus',
       cwd: '/work',
-      fileExists: (p) => p === '/work/clip.mp4',
+      fileExists: (p) => p === '/work/fahrt.log',
     });
     expect(code).toBe(0);
     expect(x.calls[0]).toMatchObject({
@@ -64,12 +65,81 @@ describe('agent board write', () => {
         station: 'beleg',
         text: 'Testfahrt nach Fix 2\nkeine Ringe',
         refs: [
-          { art: 'datei', host: 'albus', pfad: '/work/clip.mp4' },
+          { art: 'datei', host: 'albus', pfad: '/work/fahrt.log' },
           { art: 'commit', sha: 'a1b2c3d', repo: 'nightburn' },
         ],
       },
     });
     expect(x.out).toEqual(['ok beleg #4 (3f2a91c0)']);
+  });
+
+  describe('copies pictures and videos into the board before the entry', () => {
+    const KOPIE = { id: 'c0c0c0c0-1111-4222-8333-444455556666', mime: 'image/png', size: 8 };
+    function routed(kopie: { status: number; json: unknown }) {
+      const calls: RequestOptions[] = [];
+      const out: string[] = [];
+      const d: AgentDeps = {
+        ctx: { apiUrl: 'http://localhost:1', selfId: 'aaaaaaaa-1111-4111-8111-111111111111' },
+        json: false,
+        now: () => Date.parse('2026-11-29T10:00:00Z'),
+        io: { out: (l) => out.push(l), err: () => {} },
+        request: async (_ctx, o) => {
+          calls.push(o);
+          if (o.path.endsWith('/kopie')) return { status: kopie.status, text: '', json: kopie.json as never };
+          return { status: 200, text: '', json: okWrite.json as never };
+        },
+      };
+      return { d, calls, out };
+    }
+    const base = {
+      verb: 'beleg' as const,
+      task: '3f2a',
+      text: 'Strecke L6 von oben',
+      host: 'albus',
+      cwd: '/work',
+      fileExists: () => true,
+      fileSize: () => 8,
+      readFile: () => Buffer.from('89504e470d0a1a0a', 'hex'),
+    };
+
+    it('uploads the picture as multipart, then the entry names the copy', async () => {
+      const x = routed({ status: 200, json: { success: true, data: { task: T1, kopie: KOPIE } } });
+      expect(await agentBoardWrite(x.d, { ...base, dateien: ['l6.png', 'fahrt.log'] })).toBe(0);
+      expect(x.calls.map((c) => c.path)).toEqual(['/api/board/3f2a/kopie', '/api/board/3f2a/eintrag']);
+      const up = x.calls[0].raw!;
+      expect(up.contentType).toMatch(/^multipart\/form-data; boundary=/);
+      expect(up.body.toString('latin1')).toContain('name="datei"; filename="l6.png"\r\nContent-Type: image/png');
+      expect(x.calls[1].body?.refs).toEqual([
+        { art: 'datei', host: 'albus', pfad: '/work/l6.png', kopie: KOPIE },
+        { art: 'datei', host: 'albus', pfad: '/work/fahrt.log' },
+      ]);
+      expect(x.out).toEqual(['ok beleg #4 (3f2a91c0) – 1 Bild(er) im Board gespeichert']);
+    });
+
+    it('a full card stores only the reference and says so in one line', async () => {
+      const x = routed({ status: 409, json: { success: false, error: 'card limit 50 MB reached' } });
+      expect(await agentBoardWrite(x.d, { ...base, dateien: ['l6.png'] })).toBe(0);
+      expect(x.calls[1].body?.refs).toEqual([{ art: 'datei', host: 'albus', pfad: '/work/l6.png' }]);
+      expect(x.out).toEqual(['ok beleg #4 (3f2a91c0) – Kartenlimit 50 MB erreicht, nur Verweis gespeichert']);
+    });
+
+    it('over 10 MB is never uploaded; an old server without the route keeps the reference', async () => {
+      const big = routed({ status: 200, json: { success: true, data: { kopie: KOPIE } } });
+      await agentBoardWrite(big.d, { ...base, dateien: ['fahrt.mp4'], fileSize: () => 11 * 1024 * 1024 });
+      expect(big.calls.map((c) => c.path)).toEqual(['/api/board/3f2a/eintrag']);
+      expect(big.out[0]).toContain('fahrt.mp4: größer als 10 MB, nur Verweis gespeichert');
+      const old = routed({ status: 404, json: { success: false, errorCode: 'NOT_FOUND', error: 'Not Found' } });
+      expect(await agentBoardWrite(old.d, { ...base, dateien: ['l6.png'] })).toBe(0);
+      expect(old.calls[1].body?.refs).toEqual([{ art: 'datei', host: 'albus', pfad: '/work/l6.png' }]);
+      expect(old.out[0]).toContain(
+        'l6.png: Kopie nicht möglich (NOT_FOUND: Not Found (HTTP 404)), nur Verweis gespeichert'
+      );
+    });
+  });
+
+  it('multipartFile keeps quotes and line breaks out of the header', () => {
+    const m = multipartFile('a"b\r\nc.png', 'image/png', Buffer.from('x'));
+    expect(m.body.toString('latin1')).toContain('filename="a_b__c.png"');
   });
 
   it('refuses a missing file and a non-sha commit', async () => {

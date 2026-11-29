@@ -77,6 +77,19 @@ describe('Plan Board pictures', () => {
     expect(app._boardNodeMedia(outside, T)).toEqual([]);
   });
 
+  it("the board's copy wins and needs no session (the worker may be gone)", () => {
+    const { app } = boot();
+    const kopie = { id: 'c0c0c0c0-1111-4222-8333-444455556666', mime: 'video/mp4', size: 9 };
+    const node = {
+      ...befund,
+      autor: { name: 'weg-w9', session: 'gone' },
+      refs: [{ art: 'datei', host: 'huff', pfad: '/tmp/fahrt.mp4', kopie }],
+    };
+    expect(app._boardNodeMedia(node, T)).toEqual([
+      { kind: 'video', name: 'fahrt.mp4', src: `/api/board/${T}/kopie/${kopie.id}` },
+    ]);
+  });
+
   it('shows the first picture big and lazy, "+N" for the rest; a node without one stays compact', () => {
     const { app, doc } = boot();
     const btn = doc.createElement('button');

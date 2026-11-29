@@ -298,6 +298,8 @@ export interface RequestOptions {
   path: string;
   query?: Record<string, string | number | boolean | undefined>;
   body?: Record<string, unknown>;
+  /** A non-JSON body sent as is (a multipart upload); takes the place of `body`. */
+  raw?: { body: Buffer; contentType: string };
   headers?: Record<string, string>;
   /** Socket timeout; long-polls pass their own timeout plus headroom. */
   timeoutMs?: number;
@@ -328,9 +330,12 @@ export const httpRequest: ApiRequest = (ctx, options) => {
   for (const [key, value] of Object.entries(options.query ?? {})) {
     if (value !== undefined) url.searchParams.set(key, String(value));
   }
-  const bodyText = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const bodyText = options.raw || options.body === undefined ? undefined : JSON.stringify(options.body);
   const headers: Record<string, string | number> = { ...baseHeaders(ctx), ...(options.headers ?? {}) };
-  if (bodyText !== undefined) {
+  if (options.raw) {
+    headers['Content-Type'] = options.raw.contentType;
+    headers['Content-Length'] = options.raw.body.length;
+  } else if (bodyText !== undefined) {
     headers['Content-Type'] = 'application/json';
     headers['Content-Length'] = Buffer.byteLength(bodyText);
   }
@@ -369,7 +374,8 @@ export const httpRequest: ApiRequest = (ctx, options) => {
     );
     req.on('timeout', () => req.destroy(new Error(`request timed out after ${options.timeoutMs ?? 30_000} ms`)));
     req.on('error', reject);
-    if (bodyText !== undefined) req.write(bodyText);
+    if (options.raw) req.write(options.raw.body);
+    else if (bodyText !== undefined) req.write(bodyText);
     req.end();
   });
 };

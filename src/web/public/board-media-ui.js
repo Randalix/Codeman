@@ -44,9 +44,21 @@ Object.assign(CodemanApp.prototype, {
       });
     }
     const sid = n.autor?.session && this.sessions?.has?.(n.autor.session) ? n.autor.session : null;
-    if (sid) {
-      for (const f of n.refs || []) {
-        if (f.art !== 'datei' || typeof f.pfad !== 'string') continue;
+    for (const f of n.refs || []) {
+      if (f.art !== 'datei' || typeof f.pfad !== 'string') continue;
+      // The board's own copy first: the file as it was at entry time, served without the session.
+      if (f.kopie?.id && typeof f.kopie.mime === 'string') {
+        const kind = f.kopie.mime.startsWith('image/') ? 'bild' : f.kopie.mime.startsWith('video/') ? 'video' : null;
+        if (kind) {
+          out.push({
+            kind,
+            name: f.pfad.split('/').pop() || f.pfad,
+            src: boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(f.kopie.id)}`),
+          });
+          continue;
+        }
+      }
+      if (sid) {
         const kind = boardFileKind(f.pfad);
         if (kind !== 'bild' && kind !== 'video') continue;
         // Outside the session workspace (or `~/…`): file-raw cannot serve it, it stays a file chip.
@@ -59,6 +71,16 @@ Object.assign(CodemanApp.prototype, {
       }
     }
     return out;
+  },
+
+  /** Detail pane: open the lightbox at this node's copy of `ref` (all pictures of the card). */
+  _boardOpenKopie(n, ref) {
+    const d = this._boardCurrent?.();
+    if (!d) return;
+    const nodes = this._boardTimelineNodes ? this._boardTimelineNodes(d) : d.flow.nodes;
+    const all = this._boardCardMedia(nodes, d.card.task);
+    const at = all.findIndex((m) => m.nid === n.id && m.src.endsWith(`/kopie/${encodeURIComponent(ref.kopie.id)}`));
+    this._boardOpenLightbox(all, Math.max(0, at));
   },
 
   /** Every picture of the card in flow order, each with its node, for the lightbox arrows. */

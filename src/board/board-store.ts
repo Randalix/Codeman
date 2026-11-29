@@ -72,7 +72,46 @@ export const MAX_PATH_CHARS = 1024;
 export const MAX_ANHAENGE = 10;
 export const MAX_ANHANG_BYTES = 10 * 1024 * 1024;
 
-export type BoardRef = { art: 'datei'; host: string; pfad: string } | { art: 'commit'; sha: string; repo?: string };
+/** Copies of station files the agent uploaded with its entry (`--datei`, pictures and videos). */
+export const KOPIE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/webm']);
+/** Everything one card keeps in board/files/<task>/ (plan attachments and copies). */
+export const MAX_KARTE_BYTES = 50 * 1024 * 1024;
+
+/** A copy in the board's own store: the file as it was at entry time, independent of the session. */
+export interface BoardKopie {
+  id: string;
+  mime: string;
+  size: number;
+}
+
+export type BoardRef =
+  | { art: 'datei'; host: string; pfad: string; kopie?: BoardKopie }
+  | { art: 'commit'; sha: string; repo?: string };
+
+/** Magic bytes per allowed type: a declared type must match what the file starts with. */
+export function sniffOk(mime: string, head: Buffer): boolean {
+  const at = (off: number, hex: string) => head.subarray(off, off + hex.length / 2).toString('hex') === hex;
+  switch (mime) {
+    case 'image/png':
+      return at(0, '89504e470d0a1a0a');
+    case 'image/jpeg':
+      return at(0, 'ffd8ff');
+    case 'image/gif':
+      return at(0, '47494638');
+    case 'image/webp':
+      return at(0, '52494646') && at(8, '57454250');
+    case 'application/pdf':
+      return at(0, '25504446');
+    case 'video/mp4':
+      return at(4, '66747970');
+    case 'video/webm':
+      return at(0, '1a45dfa3');
+    case 'text/plain':
+      return !head.includes(0);
+    default:
+      return false;
+  }
+}
 
 export interface BoardAuthor {
   session: string;
@@ -164,7 +203,22 @@ export function normalizeRef(raw: unknown): BoardRef | { error: string } {
       return { error: 'ref pfad must be an absolute path' };
     }
     if (CONTROL_RE.test(r.pfad) || r.pfad.includes('\n')) return { error: 'ref pfad contains control characters' };
-    return { art: 'datei', host: r.host, pfad: r.pfad };
+    if (r.kopie === undefined) return { art: 'datei', host: r.host, pfad: r.pfad };
+    const k = r.kopie as Record<string, unknown> | null;
+    if (
+      !k ||
+      typeof k !== 'object' ||
+      typeof k.id !== 'string' ||
+      !UUID_RE.test(k.id) ||
+      typeof k.mime !== 'string' ||
+      !KOPIE_MIME.has(k.mime) ||
+      !Number.isInteger(k.size) ||
+      (k.size as number) <= 0 ||
+      (k.size as number) > MAX_ANHANG_BYTES
+    ) {
+      return { error: 'ref kopie is invalid' };
+    }
+    return { art: 'datei', host: r.host, pfad: r.pfad, kopie: { id: k.id, mime: k.mime, size: k.size as number } };
   }
   if (r.art === 'commit') {
     if (typeof r.sha !== 'string' || !SHA_RE.test(r.sha)) return { error: 'ref sha must be 4-40 hex characters' };
@@ -329,6 +383,27 @@ export class BoardStore {
   anhangPath(task: string, id: string): string {
     if (!UUID_RE.test(task) || !UUID_RE.test(id)) throw new BoardInputError('attachment path needs two uuids');
     return join(this.dir, 'files', task, id);
+  }
+
+  /** Bytes the card keeps in board/files/<task>/ (plan attachments and copies). */
+  filesBytes(task: string): number {
+    if (!UUID_RE.test(task)) throw new BoardInputError('task must be a full lowercase task uuid');
+    const dir = join(this.dir, 'files', task);
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return 0;
+    }
+    let sum = 0;
+    for (const n of names) {
+      try {
+        sum += statSync(join(dir, n)).size;
+      } catch {
+        /* removed meanwhile */
+      }
+    }
+    return sum;
   }
 
   /** Every task uuid that has a protocol file. */
