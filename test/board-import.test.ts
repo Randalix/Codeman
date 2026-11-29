@@ -220,6 +220,36 @@ describe('idempotency', () => {
     expect(store.tasks().filter((t) => t === A)).toHaveLength(1);
   });
 
+  it('abort after the head: the second run completes the card, the third changes nothing', () => {
+    const tasks = fixtureTasks();
+    const p = planImport(tasks, store, { jetzt: NOW });
+    const a = p.karten.find((c) => c.task === A)!;
+    const c = p.karten.find((x) => x.task === C)!;
+    store.appendImport(a.lines[0].input, a.lines[0].ts); // head only
+    store.appendImport(c.lines[0].input, c.lines[0].ts);
+    store.appendImport(c.lines[1].input, c.lines[1].ts); // head + first comment
+    const second = planImport(tasks, store, { jetzt: NOW });
+    expect(
+      second.karten
+        .filter((x) => x.art === 'vervollstaendigt')
+        .map((x) => x.task)
+        .sort()
+    ).toEqual([A, C]);
+    expect(second.karten.find((x) => x.task === A)!.lines).toHaveLength(a.lines.length - 1);
+    expect(second.karten.find((x) => x.task === C)!.lines).toHaveLength(c.lines.length - 2);
+    const r = applyPlan(second, store);
+    expect(r.fehler).toEqual([]);
+    expect(store.read(A)).toHaveLength(a.lines.length);
+    expect(store.read(C)).toHaveLength(c.lines.length);
+    expect(deriveKarte(store.read(A))!.braucht).toEqual([B]);
+    const third = planImport(tasks, store, { jetzt: NOW });
+    expect(third.karten).toEqual([]);
+    expect(third.schon).toBe(3);
+    const sizes = store.tasks().map((t) => store.read(t).length);
+    expect(applyPlan(third, store).zeilen).toBe(0);
+    expect(store.tasks().map((t) => store.read(t).length)).toEqual(sizes);
+  });
+
   it('a uuid with a head that is not from this import is a conflict', () => {
     store.append({
       task: A,
@@ -299,7 +329,7 @@ describe('command line', () => {
     expect(snapshot(daten)).toEqual(before);
     expect(existsSync(join(daten, 'board'))).toBe(false);
     expect(rep.summe).toEqual({ offen: 2, erledigt: 1 });
-    expect(rep.zuSchreiben).toEqual({ neu: 3, ergaenzt: 0, schon: 0 });
+    expect(rep.zuSchreiben).toEqual({ neu: 3, ergaenzt: 0, vervollstaendigt: 0, schon: 0 });
     expect(rep.kandidaten.anzahl).toBe(4);
     expect(rep.meilensteine).toHaveLength(1);
     expect(existsSync(join(out(), 'import-bericht-probe.json'))).toBe(true);
@@ -313,7 +343,7 @@ describe('command line', () => {
     const args = { modus: 'echt' as const, daten, tw: FIXTURE, out: out() };
     const r1 = runImport(args, () => new Date(NOW));
     expect(r1.geschrieben).toMatchObject({ karten: 3, fehler: [] });
-    expect(r1.nachher).toEqual({ zuSchreiben: { neu: 0, ergaenzt: 0, schon: 3 }, konflikte: 0 });
+    expect(r1.nachher).toEqual({ zuSchreiben: { neu: 0, ergaenzt: 0, vervollstaendigt: 0, schon: 3 }, konflikte: 0 });
     const files = snapshot(join(daten, 'board'));
     const r2 = runImport(args, () => new Date(NOW));
     expect(r2.geschrieben).toMatchObject({ karten: 0, zeilen: 0 });

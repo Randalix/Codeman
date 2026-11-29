@@ -18,7 +18,7 @@
  *    format (`kandidaten-tw.jsonl`); the import never writes them to the board itself.
  */
 
-import type { AppendInput, BoardAuthor, BoardStore } from './board-store.js';
+import type { AppendInput, BoardAuthor, BoardEntry, BoardStore } from './board-store.js';
 import { UUID_RE, MAX_TEXT_CHARS } from './board-store.js';
 import { ABT_RE, MAX_BRAUCHT, MAX_GRUND, MAX_KARTE_TITEL, NS_RE, TAG_RE, MAX_TAGS } from './board-karte.js';
 import { nsHash } from './board-ntask.js';
@@ -207,8 +207,8 @@ export interface PlannedCard {
   task: string;
   abt: string | null;
   offen: boolean;
-  /** `neu`: whole card; `ergaenzt`: an old protocol without a head gets the rest. */
-  art: 'neu' | 'ergaenzt';
+  /** `neu`: whole card; `ergaenzt`: an old protocol without a head gets the rest; `vervollstaendigt`: a card of an earlier, interrupted run gets its missing lines. */
+  art: 'neu' | 'ergaenzt' | 'vervollstaendigt';
   lines: PlannedLine[];
 }
 export interface Kandidat {
@@ -336,8 +336,15 @@ export function planImport(tasks: readonly ImportTask[], store: BoardStore, opts
     const existing = store.read(t.uuid);
     const head = existing.find((e) => e.station === 'karte' && e.karte);
     if (head) {
-      if ((head.karte as { tw?: string }).tw === t.uuid) plan.schon++;
-      else plan.konflikte.push({ uuid: t.uuid, grund: 'the uuid has a board head that is not from this import' });
+      if ((head.karte as { tw?: string }).tw !== t.uuid) {
+        plan.konflikte.push({ uuid: t.uuid, grund: 'the uuid has a board head that is not from this import' });
+        continue;
+      }
+      // An earlier run may have stopped after the head: add what the plan expects and the card lacks.
+      const full = card(t, abt, offen, inImport, opts, nsOwner, plan);
+      const missing = full ? missingLines(full.lines, existing) : [];
+      if (full && missing.length) plan.karten.push({ ...full, art: 'vervollstaendigt', lines: missing });
+      else plan.schon++;
       continue;
     }
     const nn = card(t, abt, offen, inImport, opts, nsOwner, plan);
@@ -347,6 +354,22 @@ export function planImport(tasks: readonly ImportTask[], store: BoardStore, opts
     }
   }
   return plan;
+}
+
+/** Planned lines no entry of the card matches (station, time and text; repeated lines are counted). */
+function missingLines(planned: readonly PlannedLine[], existing: readonly BoardEntry[]): PlannedLine[] {
+  const have = new Map<string, number>();
+  const key = (station: string, ts: string, text: string) => `${station}\u0000${ts}\u0000${text}`;
+  for (const e of existing) {
+    const k = key(e.station, e.ts, e.text);
+    have.set(k, (have.get(k) ?? 0) + 1);
+  }
+  return planned.filter((l) => {
+    const k = key(l.input.station, l.ts, l.input.text);
+    const n = have.get(k) ?? 0;
+    if (n > 0) have.set(k, n - 1);
+    return n === 0;
+  });
 }
 
 function card(
@@ -540,7 +563,7 @@ export interface ImportBericht {
   quelle: { antworten: number; aufgaben: number; fehler: string[] };
   jeAbteilung: ImportPlan['jeAbteilung'];
   summe: { offen: number; erledigt: number };
-  zuSchreiben: { neu: number; ergaenzt: number; schon: number };
+  zuSchreiben: { neu: number; ergaenzt: number; vervollstaendigt: number; schon: number };
   konflikte: Konflikt[];
   nichtAbbildbar: NichtAbbildbar[];
   ungenutzteFelder: Record<string, number>;
@@ -573,6 +596,7 @@ export function bericht(
     zuSchreiben: {
       neu: plan.karten.filter((c) => c.art === 'neu').length,
       ergaenzt: plan.karten.filter((c) => c.art === 'ergaenzt').length,
+      vervollstaendigt: plan.karten.filter((c) => c.art === 'vervollstaendigt').length,
       schon: plan.schon,
     },
     konflikte: plan.konflikte,
