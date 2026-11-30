@@ -173,7 +173,7 @@ export class JsonlFile<T> {
   }
 }
 
-interface PunktZeile {
+export interface PunktZeile {
   v: 1;
   ts: string;
   key: string;
@@ -454,6 +454,18 @@ export class PunktStore {
     return this.stimmtFile(projekt)
       .rows()
       .filter((z) => z.quelle === 'browser-ui');
+  }
+
+  /** Every "Stimmt so" line, also old ones without origin (the history shows them as such, never as Joe's click). */
+  stimmtAlle(projekt: string): StimmtZeile[] {
+    return this.stimmtFile(projekt).rows();
+  }
+
+  /** The stored lines of one point, oldest first (its history: created, renamed, moved). */
+  zeilenVon(projekt: string, key: string): PunktZeile[] {
+    return this.punkteFile(projekt)
+      .rows()
+      .filter((z) => z.key === key);
   }
 
   /** The `fassung` of the newest "Stimmt so" of a node, or null. A line without `browser-ui` is no click of Joe's. */

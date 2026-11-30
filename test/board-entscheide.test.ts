@@ -16,6 +16,7 @@ import { BoardService } from '../src/board/board-service.js';
 import { TwSource, type BoardConfig } from '../src/board/tw-source.js';
 import { sessionView } from '../src/board/board-wiring.js';
 import { loadProjects } from '../src/board/board-projects.js';
+import { BoardIndex } from '../src/board/board-index.js';
 import { EntscheidStore, kandidatQuelle, kandidatZuEntscheid } from '../src/board/board-entscheide.js';
 import { agentInbox } from '../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../src/web/route-error-handler.js';
@@ -112,6 +113,28 @@ describe('Entscheide', () => {
     expect((l.json() as { data: { gesamt: number } }).data.gesamt).toBe(1);
     const none = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/entscheide?bezug=ms:lv-07' });
     expect((none.json() as { data: { gesamt: number } }).data.gesamt).toBe(0);
+  });
+
+  it('F6 (#feld): a point field in bezug is kept, listed under the point, filed with feld; an unknown field → 400', async () => {
+    const r = await post({ wortlaut: 'Verkehr dünner', quelle: 'mailbox:f6', bezug: ['punkt:lv-07#verkehr'] });
+    expect(r.statusCode, r.body).toBe(200);
+    expect((r.json() as { data: { entscheid: { bezug: string[] } } }).data.entscheid.bezug).toEqual([
+      'punkt:lv-07#verkehr',
+    ]);
+    const l = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/entscheide?bezug=punkt:lv-07' });
+    expect((l.json() as { data: { gesamt: number } }).data.gesamt).toBe(1);
+    const bad = await post({ wortlaut: 'x', quelle: 'mailbox:f6b', bezug: ['punkt:lv-07#gibtsnicht'] });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.body).toContain('gibtsnicht');
+    // Only points carry a field; a card or an area with # is no reference.
+    for (const b of ['karte:abc#verkehr', 'bereich:level#verkehr', 'punkt:lv-07#Verkehr!', 'punkt:lv-07#a#b']) {
+      const x = await post({ wortlaut: 'y', quelle: `mailbox:${b.length}`, bezug: [b] });
+      expect(x.statusCode, b).toBe(400);
+    }
+    const idx = new BoardIndex({ store: new BoardStore(dir), entscheide: ent });
+    const e = idx.zu('neon', 'punkt:lv-07');
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatchObject({ art: 'entscheid', feld: 'verkehr' });
   });
 
   it('F2: no wortlaut or no source → 400; approval and send-back → 400 (click only); no session → 403', async () => {

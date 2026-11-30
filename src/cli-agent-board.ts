@@ -2305,7 +2305,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('entscheid')
     .description(
-      "Record one of Joe's decisions word for word, with where he said it (mailbox:<id>, wiki:<datei:zeile>, commit:<sha>, tw:<uuid>). Never an approval or a send-back: those are clicks on the board. --bulk <datei> --trocken checks an extractor candidate file and writes nothing"
+      'Record one of Joe\'s decisions word for word, with where he said it (mailbox:<id>, wiki:<datei:zeile>, commit:<sha>, tw:<uuid>). Never an approval or a send-back: those are clicks on the board. About one field of a point: --bezug punkt:<key>#<feld> (a field of the area\'s profile, e.g. punkt:lv-07#verkehr); the point page then marks exactly that field "veraltet?" while its value is older. Replaces an earlier decision: record it, then propose the chain with `board beziehung entscheid:<neu> ersetzt entscheid:<alt>` (Joe or the coordinator confirms). --bulk <datei> --trocken checks an extractor candidate file and writes nothing'
     )
     .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
     .option('--zitat <text>', "Joe's sentence, word for word (at most 2000 characters)")
@@ -2314,7 +2314,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--art <art>', 'entscheidung (default) | vorgabe | streichung')
     .option(
       '--bezug <bezug>',
-      'What it is about: ms:lv-06, bereich:level, karte:<uuid> (repeatable)',
+      'What it is about: ms:lv-06, punkt:lv-07#verkehr (one profile field), bereich:level, karte:<uuid> (repeatable)',
       (v: string, p: string[] = []) => [...p, v]
     )
     .option('--bulk <datei>', 'Candidate file (kandidaten.jsonl, one JSON object per line)')
@@ -2465,7 +2465,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('beziehung <von> <art> <nach>')
     .description(
-      "Relate two things: punkt:<key>, karte:<uuid>, entscheid:<id>, bereich:<key>; the target may be wiki:<pfad>. Kinds: bezieht_sich_auf, kommt_vorbei_an, fuehrt_durch, faehrt_ueber, liegt_in, haengt_ab_von, entscheidung_zu (board.json may add). From your card it counts at once; between other things it is a proposal until the area's lead confirms"
+      'Relate two things: punkt:<key>, karte:<uuid>, entscheid:<id>, bereich:<key>; the target may be wiki:<pfad>. Kinds: bezieht_sich_auf, kommt_vorbei_an, fuehrt_durch, faehrt_ueber, liegt_in, haengt_ab_von, entscheidung_zu, verweist, verkehr, ersetzt (board.json may add). From your card it counts at once; between other things it is a proposal until the area\'s lead confirms. ersetzt: entscheid:<neu> ersetzt entscheid:<alt>, only between two decisions (a recorded one, or Joe\'s answer at a card by its entry id); an agent only proposes it, Joe or the coordinator confirms (shown as "abgelöst durch")'
     )
     .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
     .option('--warum <text>', 'Why, one sentence (at most 300 characters)')

@@ -60,6 +60,8 @@ export const BEZUGSARTEN: readonly Bezugsart[] = [
   // v4 (Projektbaum „Themen“): a link in a topic's text, and what a level's traffic is built from.
   { key: 'verweist', name: 'verweist auf', rueck: 'erwähnt in' },
   { key: 'verkehr', name: 'Verkehr gebaut aus', rueck: 'liefert Verkehr für' },
+  // Punkt-Seite P1 (vertrag-punktseite §12 W4): a newer decision replaces an older one (both `entscheid:`).
+  { key: 'ersetzt', name: 'ersetzt', rueck: 'abgelöst durch' },
 ];
 /** The kinds the code brings along (board.json adds or renames, never needs to list these). */
 export const STANDARD_BEZUGSARTEN = BEZUGSARTEN;

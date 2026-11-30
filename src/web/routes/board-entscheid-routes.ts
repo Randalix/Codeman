@@ -15,7 +15,15 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
 import { KEY_RE } from '../../board/board-projects.js';
-import { BEZUG_RE, normalizeEntscheid, type EntscheidStore } from '../../board/board-entscheide.js';
+import {
+  BEZUG_RE,
+  bezugFeld,
+  bezugOhneFeld,
+  normalizeEntscheid,
+  type EntscheidStore,
+} from '../../board/board-entscheide.js';
+import { MS_FELDER_LEVEL } from '../../board/board-ms-info.js';
+import { bereichVonPunkt, startPunkte } from '../../board/board-punkte.js';
 import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
 
 export function registerBoardEntscheidRoutes(
@@ -50,6 +58,23 @@ export function registerBoardEntscheidRoutes(
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, n.error);
     }
+    // A field after `#` must be one of the profile fields of the point's area (W3).
+    const p = deps.service.projects().list.find((x) => x.key === projekt)!;
+    for (const r of n.bezug) {
+      const feld = bezugFeld(r);
+      if (!feld) continue;
+      const key = bezugOhneFeld(r).replace(/^[a-z]+:/, '');
+      const punkte = deps.punkte ? deps.punkte.punkte(projekt, startPunkte(p)) : startPunkte(p);
+      const b = bereichVonPunkt(key, punkte);
+      const defs = p.bereiche.find((x) => x.key === b)?.steckbriefFelder ?? MS_FELDER_LEVEL;
+      if (!defs.some((d) => d.key === feld)) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          `bezug ${r}: das Feld ${feld} gibt es im Steckbrief dieses Bereichs nicht (${defs.map((d) => d.key).join(', ')})`
+        );
+      }
+    }
     if (!deps.take(from)) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
@@ -82,7 +107,7 @@ export function registerBoardEntscheidRoutes(
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'bezug: wie ms:lv-06 oder karte:<uuid>');
     }
     let list = deps.entscheide.read(projekt);
-    if (bezug) list = list.filter((e) => e.bezug.includes(bezug));
+    if (bezug) list = list.filter((e) => e.bezug.some((r) => bezugOhneFeld(r) === bezug));
     if (q.herkunft) list = list.filter((e) => e.herkunft === q.herkunft);
     const limit = Math.min(Math.max(Math.trunc(Number(q.limit)) || 200, 1), 10_000);
     const offset = Math.max(Math.trunc(Number(q.offset)) || 0, 0);

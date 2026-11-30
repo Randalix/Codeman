@@ -40,6 +40,25 @@ export const QUELLE_ARTEN = ['mailbox', 'wiki', 'commit', 'tw', 'extraktor'] as 
 export const QUELLE_RE = /^(mailbox|wiki|commit|tw|extraktor):[^\u0000-\u001f\u007f]{1,300}$/;
 /** What a decision is about: a project, an area, a milestone, a card, a point, a place. */
 export const BEZUG_RE = /^(projekt|bereich|ms|karte|punkt|stelle):[a-z0-9][a-z0-9_.-]{0,63}$/;
+/** A point's field after `#` (vertrag-punktseite §4, W3): only on points, a profile field key. */
+const BEZUG_FELD_RE = /^(punkt|ms|stelle):[a-z0-9][a-z0-9_.-]{0,63}#[a-z_]{1,20}$/;
+
+/** The reference without its field part (`punkt:lv-07#verkehr` → `punkt:lv-07`): what every reader files it under. */
+export function bezugOhneFeld(r: string): string {
+  const i = r.indexOf('#');
+  return i < 0 ? r : r.slice(0, i);
+}
+
+/** The field a reference names (`punkt:lv-07#verkehr` → `verkehr`), else null. */
+export function bezugFeld(r: string): string | null {
+  const i = r.indexOf('#');
+  return i < 0 ? null : r.slice(i + 1);
+}
+
+/** A well-formed reference: as before, or a point with one field (the field does not count in the 64). */
+export function bezugOk(r: string): boolean {
+  return r.includes('#') ? BEZUG_FELD_RE.test(r) : BEZUG_RE.test(r);
+}
 const DATUM_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const MAX_WORTLAUT = 2000;
 const MAX_BEZUG = 10;
@@ -100,7 +119,7 @@ export function normalizeEntscheid(b: EntscheidInput): Norm | { error: string } 
   if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string'))
     return { error: 'bezug: Liste wie ms:lv-06, karte:<uuid>' };
   const bezug = [...new Set((raw as string[]).map((x) => x.trim().toLowerCase()))];
-  const bad = bezug.filter((x) => !BEZUG_RE.test(x));
+  const bad = bezug.filter((x) => !bezugOk(x));
   if (bad.length) return { error: `bezug: unbekannte Form ${bad.slice(0, 3).join(', ')}` };
   if (bezug.length > MAX_BEZUG) return { error: `bezug: höchstens ${MAX_BEZUG}` };
   return { datum, wortlaut, art: art as EntscheidArt, quelle: b.quelle.trim(), bezug };
@@ -166,7 +185,7 @@ export function kandidatZuEntscheid(
     quelle,
     art,
     datum: typeof k.datum === 'string' ? k.datum.slice(0, 10) : null,
-    bezug: vorschlag.filter((x) => BEZUG_RE.test(x)).slice(0, MAX_BEZUG),
+    bezug: vorschlag.filter((x) => bezugOk(x)).slice(0, MAX_BEZUG),
   });
   if ('error' in n) return n;
   const unklar = k.unklar === true || artRaw === 'unklar';
@@ -174,7 +193,7 @@ export function kandidatZuEntscheid(
     typeof k.unklar_grund === 'string' && k.unklar_grund.trim() ? k.unklar_grund.trim().slice(0, 200) : null;
   return {
     ...n,
-    bezugVorschlag: vorschlag.filter((x) => !BEZUG_RE.test(x) && x.length <= 64).slice(0, MAX_BEZUG),
+    bezugVorschlag: vorschlag.filter((x) => !bezugOk(x) && x.length <= 64).slice(0, MAX_BEZUG),
     // Only a checked, clear candidate is belegt; an unclear one stays a proposal.
     belegt: k.belegt === true && !unklar,
     herkunft: quelle.startsWith('tw:') ? 'import' : 'extraktor',

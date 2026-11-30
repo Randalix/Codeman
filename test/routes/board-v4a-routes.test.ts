@@ -745,7 +745,7 @@ describe('Projektbaum v4a (server)', () => {
     it('the two new standard kinds exist in code (no board.json entry); a stored line with origin text is ignored when reading', async () => {
       await themen();
       const { data } = await get('/punkte');
-      expect(data.bezugsarten.slice(-2)).toEqual([
+      expect(data.bezugsarten.slice(-3, -1)).toEqual([
         { key: 'verweist', name: 'verweist auf', rueck: 'erwähnt in' },
         { key: 'verkehr', name: 'Verkehr gebaut aus', rueck: 'liefert Verkehr für' },
       ]);

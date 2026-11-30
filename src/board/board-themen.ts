@@ -555,6 +555,21 @@ export class Themen {
   }
 
   /** The card a card decision belongs to (its full decision id), or null. */
+  /**
+   * What a card entry id is as an `entscheid:` end (§12 W4): an answer (station entschieden with a
+   * choice) or the question it answers; another entry of a card is `keine-antwort`; unknown null.
+   */
+  async kartenEntscheid(p: BoardProject, id: string): Promise<'antwort' | 'frage' | 'keine-antwort' | null> {
+    for (const k of await this.karten(p)) {
+      const e = k.entries.find((x) => x.id === id);
+      if (!e) continue;
+      if (e.station === 'entschieden' && e.wahl) return 'antwort';
+      if (e.station === 'entscheidung' && e.entscheidung) return 'frage';
+      return 'keine-antwort';
+    }
+    return null;
+  }
+
   async entscheidKarte(p: BoardProject, id: string): Promise<string | null> {
     for (const k of await this.karten(p)) if (deriveDecisions(k.entries).some((d) => d.id === id)) return k.task;
     return null;

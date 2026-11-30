@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { dataPath } from '../config/instance.js';
 import { kartenDir, projektDir } from './board-paths.js';
 import type { BoardEntry, BoardStore } from './board-store.js';
-import type { EntscheidStore } from './board-entscheide.js';
+import { bezugFeld, bezugOhneFeld, type EntscheidStore } from './board-entscheide.js';
 import { gilt, type PunktStore } from './board-punkte.js';
 
 export type IndexArt = 'entscheid' | 'klick' | 'board-entscheidung' | 'beziehung';
@@ -47,6 +47,8 @@ export interface IndexEintrag {
   unterart?: string;
   /** The reference it was filed under when that is not the asked one (e.g. karte:<uuid>). */
   ueber?: string;
+  /** A decision about one field of the point (`bezug` `punkt:k#feld`, vertrag-punktseite W3). */
+  feld?: string;
 }
 
 interface ProjektIndex {
@@ -126,7 +128,11 @@ export class BoardIndex {
         unterart: e.art,
       };
       add(`entscheid:${e.id}`, eintrag);
-      for (const r of e.bezug) add(indexRef(r), eintrag);
+      // A point with a field (`punkt:k#f`) is filed under the point, the field named in the entry (W3).
+      for (const r of e.bezug) {
+        const feld = bezugFeld(r);
+        add(indexRef(bezugOhneFeld(r)), feld ? { ...eintrag, feld } : eintrag);
+      }
     }
 
     // What each card relates to (in force): its entries are filed there too.

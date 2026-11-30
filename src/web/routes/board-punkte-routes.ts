@@ -43,6 +43,7 @@ import { normalizeWeg, type WegStore } from '../../board/board-wege.js';
 import { normalizeWiki } from '../../board/board-ms-info.js';
 import type { Ordnung, OrdnungStore } from '../../board/board-ordnung.js';
 import { registerBoardOrdnungRoutes } from './board-ordnung-routes.js';
+import { registerBoardVerlaufRoute } from './board-verlauf-routes.js';
 import { BOARD_UPDATED_EVENT, clickOrigin, parentHeader, storeError, type BoardRouteDeps } from './board-routes.js';
 
 export function registerBoardPunkteRoutes(
@@ -139,6 +140,16 @@ export function registerBoardPunkteRoutes(
     if (art === 'entscheid' && !deps.entscheide?.read(p.key).some((e) => e.id === key))
       return `Entscheid ${key} gibt es im Projekt nicht`;
     return null;
+  };
+
+  /** gibtEs, and an `entscheid:` end may also be a card's question or answer (§12 W4); another card entry is refused. */
+  const gibtEsAuch = async (p: BoardProject, ref: string, punkte: Punkt[]): Promise<string | null> => {
+    const miss = gibtEs(p, ref, punkte);
+    if (!miss || !ref.startsWith('entscheid:')) return miss;
+    const was = await themen.kartenEntscheid(p, ref.slice('entscheid:'.length));
+    if (was === 'antwort' || was === 'frage') return null;
+    if (was === 'keine-antwort') return `${ref}: dieser Karten-Eintrag ist keine Antwort auf eine Entscheidung`;
+    return miss;
   };
 
   const sessionLimit = (w: NonNullable<ReturnType<typeof wer>>) =>
@@ -253,6 +264,14 @@ export function registerBoardPunkteRoutes(
     return { success: true, data: liste };
   });
 
+  registerBoardVerlaufRoute(app, {
+    ...deps,
+    base,
+    projectOf,
+    punkteOf,
+    fail,
+  });
+
   /** The tree; with an order as it shows, without it as the tree puts every node by default. */
   const baumVon = async (p: BoardProject, ordnung?: Ordnung) => {
     const quelle = await deps.service.baumQuelle(p.key);
@@ -322,9 +341,17 @@ export function registerBoardPunkteRoutes(
     const art = typeof b.art === 'string' ? b.art.trim() : '';
     if (!p.bezugsarten.some((a) => a.key === art))
       return fail(reply, 400, ApiErrorCode.INVALID_INPUT, `art: ${p.bezugsarten.map((a) => a.key).join(', ')}`);
+    // `ersetzt` (§12 W4): only between two decisions (recorded ones or answers at cards).
+    if (art === 'ersetzt' && !(von.ref.startsWith('entscheid:') && nach.ref.startsWith('entscheid:')))
+      return fail(
+        reply,
+        400,
+        ApiErrorCode.INVALID_INPUT,
+        'ersetzt verbindet zwei Entscheidungen: von entscheid:<neu> nach entscheid:<alt>'
+      );
     const punkte = punkteOf(p);
     for (const r of [von.ref, nach.ref]) {
-      const miss = gibtEs(p, r, punkte);
+      const miss = await gibtEsAuch(p, r, punkte);
       if (miss) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, miss);
     }
     const warum = typeof b.warum === 'string' && b.warum.trim() ? b.warum.replace(/\s+/g, ' ').trim() : null;
@@ -451,7 +478,12 @@ export function registerBoardPunkteRoutes(
       );
     if (!sessionLimit(e.w))
       return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board writes from this session');
-    const r = deps.punkte.bestaetigen(e.p.key, e.b.id, 'joe' in e.w ? null : e.w.autor);
+    // Joe's click leaves its origin (the history shows it as his, §12 K3), as for a proposal from words.
+    const klick =
+      'joe' in e.w
+        ? ({ quelle: 'browser-ui', weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host) } as const)
+        : undefined;
+    const r = deps.punkte.bestaetigen(e.p.key, e.b.id, 'joe' in e.w ? null : e.w.autor, klick);
     ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: e.p.key, beziehung: r.id });
     return { success: true, data: { beziehung: r } };
   });
