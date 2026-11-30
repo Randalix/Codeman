@@ -253,6 +253,8 @@ const PRUEF_ID_RE = /^p[1-8]$/;
 export interface BoardPruefpunkt {
   id: string;
   text: string;
+  /** The request's copies (kopie ids) this point is about; every picture is named by one (BK 9131de57). */
+  bilder?: string[];
 }
 
 /** Joe's verdict on one check point of the request `ref` (station `urteil`); the newest wins. */
@@ -275,7 +277,17 @@ export function normalizePruefpunkte(raw: unknown): BoardPruefpunkt[] | { error:
     const id = `p${i + 1}`;
     if (r.id !== id) return { error: `pruefpunkt ${i + 1}: id must be ${id}` };
     if (out.some((o) => o.text === text)) return { error: `pruefpunkt twice: ${String(text)}` };
-    out.push({ id, text: text as string });
+    const b = (r as { bilder?: unknown }).bilder;
+    if (
+      b !== undefined &&
+      (!Array.isArray(b) || b.length > MAX_REFS || !b.every((x) => typeof x === 'string' && UUID_RE.test(x)))
+    )
+      return { error: `pruefpunkt ${id}: bilder must be up to ${MAX_REFS} kopie ids` };
+    out.push({
+      id,
+      text: text as string,
+      ...(Array.isArray(b) && b.length ? { bilder: [...new Set(b as string[])] } : {}),
+    });
   }
   return out;
 }
