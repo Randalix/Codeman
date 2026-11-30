@@ -106,11 +106,23 @@ Object.assign(CodemanApp.prototype, {
     return null;
   },
 
-  /** The marked rows (or the focused one), as keys of movable nodes. */
+  /** The marked rows (or the focused one), as keys of movable nodes; only the topmost ones. */
   _boardOrdAuswahl() {
     const s = this._boardOrd();
     const keys = s.mehr.size > 1 ? [...s.mehr] : [s.focus ?? s.sel].filter(Boolean);
-    return keys.filter((k) => this._boardOrdNode(k));
+    return this._boardOrdOberste(keys.filter((k) => this._boardOrdNode(k)));
+  },
+
+  /**
+   * Leave out every key whose ancestor is in the list too: a marked range over an open folder or
+   * point takes the folder or point along, never its children one by one (review O2 W1).
+   */
+  _boardOrdOberste(keys) {
+    const set = new Set(keys);
+    return keys.filter((k) => {
+      for (let p = this._boardOrdParent(k); p; p = this._boardOrdParent(p.key)) if (set.has(p.key)) return false;
+      return true;
+    });
   },
 
   // ── Writes, each with its counter step ──────────────────────────────────
@@ -385,7 +397,8 @@ Object.assign(CodemanApp.prototype, {
   _boardBaumOrdnerTaste(ev) {
     const b = this._board;
     const s = b?.baum;
-    if (b?.view !== 'baum' || !s?.data) return false;
+    // The point page runs in the Baum view too: its keys are its own (review O2 K2).
+    if (b?.view !== 'baum' || !s?.data || s.seite) return false;
     const t = ev.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
     const o = this._boardOrd();

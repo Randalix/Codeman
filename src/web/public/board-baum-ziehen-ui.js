@@ -137,7 +137,7 @@ Object.assign(CodemanApp.prototype, {
         const s = this._boardOrd();
         const keys =
           !ablage && s.mehr.has(r.key) && s.mehr.size > 1
-            ? [...s.mehr].filter((k) => this._boardOrdBewegbar(this._boardOrdNode(k)))
+            ? this._boardOrdOberste([...s.mehr].filter((k) => this._boardOrdBewegbar(this._boardOrdNode(k))))
             : [r.key];
         s.zieh = { keys, ablage: !!ablage };
         ev.dataTransfer?.setData?.('text/plain', n.name);

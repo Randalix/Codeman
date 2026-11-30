@@ -228,6 +228,33 @@ describe('making folders', () => {
   });
 });
 
+describe('review O2', () => {
+  it('W1: a marked range over an open folder takes the folder, not its children one by one', async () => {
+    const { app, doc, win, s } = await boot();
+    s.focus = 'bereich:level';
+    for (const k of ['ordner:ziele', `karte:${U(1)}`, `karte:${U(2)}`, `karte:${U(3)}`, 'punkt:lv-06', `karte:${U(4)}`])
+      s.mehr.add(k);
+    expect(app._boardOrdAuswahl()).toEqual(['ordner:ziele', 'punkt:lv-06']);
+    key(app, 'g', { ctrlKey: true });
+    const inp = doc.querySelector('.pb-ord-neu input') as HTMLInputElement;
+    inp.value = 'Alles';
+    inp.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter' }));
+    await vi.waitFor(() => expect(posts(win).length).toBe(2));
+    expect(posts(win)[1][1].knoten).toEqual(['ordner:ziele', 'punkt:lv-06']);
+  });
+
+  it('K2: on the point page the folder keys are off', async () => {
+    const { app, win, s } = await boot();
+    s.focus = 'punkt:lv-07';
+    s.seite = { key: 'punkt:lv-07' };
+    expect(app._boardBaumOrdnerTaste({ key: 'f', target: null, preventDefault() {} })).toBe(false);
+    expect(app._boardBaumOrdnerTaste({ key: 'ArrowLeft', altKey: true, target: null, preventDefault() {} })).toBe(
+      false
+    );
+    expect(win.fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('moving with keys', () => {
   it('Alt+↓ in a folder: folge with the next index; at the top Alt+↑ sends nothing', async () => {
     const { app, win, s } = await boot();

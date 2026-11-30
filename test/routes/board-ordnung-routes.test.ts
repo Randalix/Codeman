@@ -184,7 +184,25 @@ describe('order layer (routes)', () => {
     expect((await post('/platz', asUi, { knoten: [`karte:${T1}`], heimat: `ordner:${auto}` })).statusCode).toBe(409);
     expect((await post('/platz', asUi, { knoten: [`karte:${T1}`], heimat: 'bereich:autos' })).statusCode).toBe(409);
     expect((await post('/platz', asUi, { knoten: [`karte:${T1}`], heimat: 'bereich:level' })).statusCode).toBe(200);
-    expect(zeilen().at(-1)).toMatchObject({ t: 'platz', heimat: null, folgeVon: 'bereich:level' });
+    // Without an index no new list: the old one still knows the place (review O2 K1).
+    expect(zeilen().at(-1)).toMatchObject({ t: 'platz', heimat: null, folgeVon: null, folge: [] });
+  });
+
+  it('review O2: a node beside its own ancestor is 409; heimat null with an index writes the list', async () => {
+    const f = await anlegen('F', 'bereich:level');
+    const g = await anlegen('G', 'bereich:level');
+    await post('/platz', asUi, { knoten: ['punkt:lv-06'], heimat: `ordner:${f}` });
+    const r = await post('/platz', asUi, {
+      knoten: [`ordner:${f}`, 'punkt:lv-06', `karte:${T2}`],
+      heimat: `ordner:${g}`,
+    });
+    expect(r.statusCode).toBe(409);
+    expect(r.body).toContain('nur den obersten legen');
+    expect((await post('/platz', asUi, { knoten: [`ordner:${f}`], heimat: `ordner:${g}` })).statusCode).toBe(200);
+    expect(await kinder(`ordner:${f}`)).toEqual(['punkt:lv-06']);
+    expect((await post('/platz', asUi, { knoten: ['punkt:lv-06'], heimat: null, index: 0 })).statusCode).toBe(200);
+    expect(zeilen().at(-1)).toMatchObject({ heimat: null, folgeVon: 'bereich:level' });
+    expect((await baum()).wurzeln.find((w: any) => w.id === 'bereich:level').kinder[0].id).toBe('punkt:lv-06');
   });
 
   it('§11: a card under a milestone into a folder: ↗ row under the point, back with heimat null', async () => {

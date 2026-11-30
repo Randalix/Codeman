@@ -62,6 +62,10 @@ Object.assign(CodemanApp.prototype, {
 
   _boardOrdMenue(key, x, y) {
     const s = this._boardOrd();
+    // A phone may send both the long press and contextmenu: open once (review O2 K3).
+    const jetzt = Date.now();
+    if (s.menue?.key === key && jetzt - (s.menueSeit ?? 0) < 800) return;
+    s.menueSeit = jetzt;
     s.menue = { key, x, y };
     this._renderBoard();
   },

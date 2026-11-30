@@ -76,6 +76,8 @@ interface Lage {
   inhalt: Map<string, number>;
   roots: Set<string>;
   o: Ordnung;
+  /** The tree as shown: the parent of every node (made on first use). */
+  oben?: Map<string, string>;
 }
 
 const GRUPPE_RE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -144,6 +146,20 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     };
     for (const w of gezeigt.wurzeln) kids(w);
     return { root, parent, kinder, inhalt, roots: new Set(roh.wurzeln.map((w) => w.id)), o };
+  };
+
+  /** Whether an ancestor of `id` in the tree as shown is in `ids`. */
+  const vorfahrIn = (l: Lage, id: string, ids: Set<string>): boolean => {
+    if (!l.oben) {
+      l.oben = new Map();
+      for (const [par, ks] of l.kinder) for (const k of ks) if (!l.oben.has(k)) l.oben.set(k, par);
+    }
+    const seen = new Set<string>();
+    for (let p = l.oben.get(id); p && p !== 'wurzel' && !seen.has(p); p = l.oben.get(p)) {
+      if (ids.has(p)) return true;
+      seen.add(p);
+    }
+    return false;
   };
 
   /** A standing folder, else 404/409. */
@@ -383,6 +399,9 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
       nein(400, 'knoten: punkt:, karte:<uuid>, bereich: oder ordner:');
     const ids = ks as string[];
     if (new Set(ids).size !== ids.length) nein(400, 'knoten: jeder nur einmal');
+    // Review O2 W1: a node goes with its ancestor, never on its own beside it.
+    const vorfahr = ids.find((k) => vorfahrIn(l, k, new Set(ids)));
+    if (vorfahr) nein(409, `${vorfahr}: liegt in einem anderen Knoten der Liste (nur den obersten legen)`);
     const bereiche = ids.map((k) => bereichVon(l, k));
     // W1: a home is null or a folder; the own root becomes null; anything else is refused.
     let heimat: string | null;
@@ -418,7 +437,9 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
       if (f) return f.bereich ? `bereich:${f.bereich}` : 'wurzel';
       return l.parent.get(k) ?? 'wurzel';
     };
-    const folgeVon = heimat ?? (new Set(ids.map(standard)).size === 1 ? standard(ids[0]) : null);
+    // Back to the default place without an index: the old list still knows the place (review O2 K1).
+    const folgeVon =
+      heimat ?? (body.index === undefined ? null : new Set(ids.map(standard)).size === 1 ? standard(ids[0]) : null);
     const folge = folgeVon ? neueFolge(l, folgeVon, ids, body.index) : [];
     return { zeilen: [{ t: 'platz', knoten: ids, heimat, folgeVon, folge }] };
   });
