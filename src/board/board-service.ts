@@ -19,7 +19,8 @@ import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
-import { loadProjects, projectOfTw, type BoardProjects } from './board-projects.js';
+import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
+import type { BaumKarte } from './board-baum.js';
 import { OHNE } from './board-paths.js';
 import { deriveKarte, type KarteZustand } from './board-karte.js';
 import {
@@ -591,6 +592,27 @@ export class BoardService {
     const mit = new Set(this.msInfo?.keys(key) ?? []);
     for (const m of allMilestones(map)) m.steckbrief = mit.has(m.key) && !!this.msInfo?.read(key, m.key).length;
     return map;
+  }
+
+  /** What the project tree needs besides the points and relations: the map and every card of the project. */
+  async baumQuelle(key: string): Promise<{ projekt: BoardProject; map: ProjectMap; karten: BaumKarte[] } | null> {
+    const projekt = this.projects().list.find((p) => p.key === key);
+    if (!projekt) return null;
+    const map = await this.projectMap(key);
+    if (!map) return null;
+    const { cards } = await this.allCards();
+    const karten: BaumKarte[] = cards
+      .filter((c) => c.projekt === key)
+      .map((c) => ({
+        task: c.task,
+        title: c.titelJoe?.text ?? c.title,
+        category: c.category,
+        abt: c.abt,
+        erledigt: istErledigt(c),
+        erledigtTw: istErledigtTw(c),
+        meilenstein: map.zuordnung[c.task]?.meilenstein ?? c.meilensteinEintrag?.key ?? null,
+      }));
+    return { projekt, map, karten };
   }
 
   /**

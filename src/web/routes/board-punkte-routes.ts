@@ -8,6 +8,8 @@
  *   POST   /api/board/projekt/:projekt/beziehung/:id/bestaetigen
  *   DELETE /api/board/projekt/:projekt/beziehung/:id
  *
+ *   GET    /api/board/projekt/:projekt/baum                        the project tree (read only, board-baum.ts)
+ *
  * Joe writes from the board UI; sessions with `codeman agent board punkt|beziehung`. Rights and
  * herkunft per role: see board-punkte.ts.
  */
@@ -20,6 +22,7 @@ import { UUID_RE } from '../../board/board-store.js';
 import { deriveKarte } from '../../board/board-karte.js';
 import { abteilungOf } from '../../board/board-projects.js';
 import type { EntscheidStore } from '../../board/board-entscheide.js';
+import { deriveBaum } from '../../board/board-baum.js';
 import {
   bereichVonPunkt,
   herkunftFuer,
@@ -160,6 +163,24 @@ export function registerBoardPunkteRoutes(
     } catch (err) {
       return storeError(err, reply);
     }
+  });
+
+  // The project tree: read only, derived from points, relations and cards. Writes nothing.
+  app.get(`${base}/baum`, async (req, reply) => {
+    const p = projectOf((req.params as { projekt: string }).projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    const quelle = await deps.service.baumQuelle(p.key);
+    if (!quelle) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    return {
+      success: true,
+      data: deriveBaum({
+        projekt: p,
+        map: quelle.map,
+        punkte: punkteOf(p),
+        beziehungen: deps.punkte.beziehungen(p.key),
+        karten: quelle.karten,
+      }),
+    };
   });
 
   app.get(`${base}/beziehungen`, async (req, reply) => {
