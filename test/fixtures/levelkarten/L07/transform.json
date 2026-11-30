@@ -1,0 +1,57 @@
+{
+ "level": 7,
+ "map": "nk_konzept",
+ "einheit": "m",
+ "achsen": "Welt x -> Bild rechts, Welt z -> Bild unten (Norden = -Z oben); keine Spiegelung",
+ "gespiegelt": false,
+ "px_per_m": 2.0,
+ "welt_x_min": -510.0,
+ "welt_z_min": 66.12,
+ "y_offset_px": 60,
+ "formel": {
+  "px": "(x - welt_x_min) * px_per_m",
+  "py": "(z - welt_z_min) * px_per_m + y_offset_px"
+ },
+ "bild_breite_px": 1784,
+ "bild_hoehe_px": 2128,
+ "kartenversion": {
+  "dev_sha": "cd6051985",
+  "dev_sha_voll": "cd60519858b62666b2f67e6994959195cddbf219",
+  "level_starts_md5": "1511afdcc39d",
+  "routen_export": "nk_konzept-L7-geo-d8eea872b2d60e2f.json",
+  "routen_export_datum": "30.11.2026",
+  "stand_hinweis": ""
+ },
+ "pruefung_start_ziel": {
+  "start": {
+   "xz": [
+    242.19,
+    865.0
+   ],
+   "bild_px": [
+    1504.4,
+    1657.8
+   ],
+   "abstand_mittellinie_m": 0.0,
+   "strasse": "all.av.apo",
+   "ok": true
+  },
+  "ziel": {
+   "xz": [
+    104.37,
+    788.93
+   ],
+   "bild_px": [
+    1228.7,
+    1505.6
+   ],
+   "abstand_mittellinie_m": 0.0,
+   "strasse": "all.main.speed_b",
+   "ok": true
+  },
+  "toleranz_m": 3.0
+ },
+ "roads_json_md5": "70e80f0eebeb1f10182ea3eabb5c888a",
+ "quelle_route": "nk_konzept-L7-geo-d8eea872b2d60e2f.json",
+ "dev_sha": "cd6051985"
+}

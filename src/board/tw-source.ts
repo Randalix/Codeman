@@ -72,6 +72,8 @@ export interface BoardConfig {
   abendliste?: string | null;
   /** Browser notification "Board: wartet auf dich"; absent = on, `false` = off (board-melder.ts). */
   benachrichtigung?: boolean;
+  /** Folder of the level maps (`Lxx/Lxx.json`, `transform.json`, `Lxx.png`); only an absolute path switches them on. */
+  levelkarten?: string;
 }
 
 export interface ExecResult {

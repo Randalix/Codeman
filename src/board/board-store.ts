@@ -322,13 +322,31 @@ export function normalizeUrteil(raw: unknown): BoardUrteil | { error: string } {
 export const TEIL_ZUSTAENDE = ['ok', 'knapp', 'geht-nicht', 'offen'] as const;
 export type TeilZustand = (typeof TEIL_ZUSTAENDE)[number];
 export const MAX_TEILE = 12;
+/** Where a picture comes from: a drawn scheme or a real capture from the game (level page, Joe 30.11.). */
+export const BILDARTEN = ['schema', 'spiel'] as const;
+export type Bildart = (typeof BILDARTEN)[number];
+/** Metres on the route of a level map: at most this, one decimal. */
+export const MAX_TEIL_METER = 100_000;
 
-/** One part of a request or decision: name, state, an optional picture (a kopie id of the same entry), a sentence. */
+/**
+ * One part of a request or decision: name, state, an optional picture (a kopie id of the same entry), a sentence.
+ * `m` (and `m_bis` for a stretch) place the picture on a level's route in metres, `bildart` says scheme or game
+ * capture. An older build drops all three on read (its normalizeTeile knows only the first four), nothing breaks.
+ */
 export interface BoardTeil {
   name: string;
   zustand: TeilZustand;
   bild?: string;
   text?: string;
+  m?: number;
+  m_bis?: number;
+  bildart?: Bildart;
+}
+
+/** A metre as sent: finite, 0…MAX_TEIL_METER, rounded to 0.1; null when it is none. */
+function meterWert(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > MAX_TEIL_METER) return null;
+  return Math.round(v * 10) / 10;
 }
 
 /** Parts as sent; `bild` must name one of the entry's copies (checked by the route). */
@@ -349,11 +367,28 @@ export function normalizeTeile(raw: unknown): BoardTeil[] | { error: string } {
     if (x.bild !== undefined && (typeof x.bild !== 'string' || !UUID_RE.test(x.bild)))
       return { error: 'teil.bild must be a kopie id' };
     if (out.some((o) => o.name === x.name)) return { error: `teil ${String(x.name)} twice` };
+    let m: number | undefined;
+    let mBis: number | undefined;
+    if (x.m !== undefined) {
+      const v = meterWert(x.m);
+      if (v === null) return { error: `teil.m: a number from 0 to ${MAX_TEIL_METER}` };
+      m = v;
+    }
+    if (x.m_bis !== undefined) {
+      const v = meterWert(x.m_bis);
+      if (v === null || m === undefined || v <= m) return { error: 'teil.m_bis: only with m, and greater than m' };
+      mBis = v;
+    }
+    if (x.bildart !== undefined && !BILDARTEN.includes(x.bildart as Bildart))
+      return { error: `teil.bildart: ${BILDARTEN.join(', ')}` };
     out.push({
       name: x.name as string,
       zustand: x.zustand as TeilZustand,
       ...(typeof x.bild === 'string' ? { bild: x.bild } : {}),
       ...(typeof x.text === 'string' ? { text: x.text } : {}),
+      ...(m !== undefined ? { m } : {}),
+      ...(mBis !== undefined ? { m_bis: mBis } : {}),
+      ...(x.bildart !== undefined ? { bildart: x.bildart as Bildart } : {}),
     });
   }
   return out;

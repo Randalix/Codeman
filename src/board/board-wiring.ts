@@ -41,6 +41,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
   koordinator: (projekt?: string | null) => BoardSessionView | null;
   koordinatoren: (projekt?: string | null) => BoardSessionView[];
   gf: (projekt?: string | null) => BoardSessionView | null;
+  levelkarten: () => string | undefined;
 } {
   const store = new BoardStore();
   const views = () => [...sessions()].map(sessionView);
@@ -72,6 +73,8 @@ export function createBoard(sessions: () => Iterable<Session>): {
     koordinator: (projekt?: string | null) => service.koordinatorOf(projekt),
     koordinatoren: (projekt?: string | null) => service.koordinatorenOf(projekt),
     gf: (projekt?: string | null) => service.gfOf(projekt),
+    // Read per request, like the rest of board.json: an absolute folder switches the level maps on.
+    levelkarten: () => loadBoardConfig()?.levelkarten,
   };
 }
 

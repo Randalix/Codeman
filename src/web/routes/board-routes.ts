@@ -90,6 +90,7 @@ import { JoeBilder, bilderZeile, registerJoeBildRoute } from './board-joe-bild.j
 import { herkunft, KONSOLE_HINWEIS } from '../../board/board-comments.js';
 import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
+import { registerBoardLevelkarteRoutes } from './board-levelkarte-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
 import { registerBoardPunkteRoutes } from './board-punkte-routes.js';
 import type { PunktStore } from '../../board/board-punkte.js';
@@ -127,6 +128,8 @@ export interface BoardRouteDeps {
   ordnung?: OrdnungStore;
   /** bezug → decisions, clicks, answers and relations per project (Block 7). */
   index?: BoardIndex;
+  /** board.json `levelkarten` (an absolute folder), read per request; absent or relative switches the level maps off. */
+  levelkarten?: () => string | undefined | null;
 }
 
 /** Whether a session is one of a project's coordinators (the rights; mail still goes to `koordinator`). */
@@ -1799,6 +1802,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     takeNeu: (key) => limiterNeu.take(key),
     caller,
   });
+  registerBoardLevelkarteRoutes(app, { levelkarten: deps.levelkarten });
   if (deps.msInfo)
     registerBoardMsRoutes(app, ctx, { ...deps, msInfo: deps.msInfo, take: (key) => limiter.take(key), caller });
   if (deps.entscheide)

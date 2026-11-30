@@ -350,6 +350,53 @@ interface TeilEingabe {
   zustand: 'ok' | 'knapp' | 'geht-nicht' | 'offen';
   datei?: string;
   text?: string;
+  /** Metres on the level's route (`m=640`), and the end of a stretch (`m=70-200`). */
+  m?: number;
+  m_bis?: number;
+  bildart?: 'schema' | 'spiel';
+}
+
+/** `m=640`, `m=70.5`, `m=70-200`: the metres of a picture on the route (one decimal at most, end after start). */
+const TEIL_METER_RE = /^m=(\d+(?:\.\d)?)(?:-(\d+(?:\.\d)?))?$/;
+const TEIL_BILDART_RE = /^bildart=(schema|spiel)$/;
+/** The largest metre the board takes (src/board/board-store.ts MAX_TEIL_METER). */
+const TEIL_METER_MAX = 100_000;
+
+/**
+ * The optional key fields at the END of a `--teil` value: `bildart=schema|spiel` then `m=…`, in that order,
+ * each at most once. Only a LAST field that starts with `m=` or `bildart=` is read as one, so a sentence with
+ * a `|` in it stays a sentence; a field that starts that way but is malformed is an error, nothing is written.
+ */
+function teilSchluessel(
+  felder: string[],
+  v: string
+): { rest: string[]; m?: number; m_bis?: number; bildart?: 'schema' | 'spiel' } | { error: string } {
+  const rest = [...felder];
+  const out: { m?: number; m_bis?: number; bildart?: 'schema' | 'spiel' } = {};
+  const hint = `--teil ${v}: Schlüsselfelder nur am Ende, erst bildart=schema|spiel, dann m=640 oder m=70-200`;
+  const istSchluessel = (f: string | undefined) => !!f && /^(m|bildart)=/.test(f);
+  if (rest.length > 2 && istSchluessel(rest[rest.length - 1]) && rest[rest.length - 1].startsWith('m=')) {
+    const f = rest.pop() as string;
+    const mm = TEIL_METER_RE.exec(f);
+    if (!mm) return { error: `${hint} (m= so: 640, 70.5 oder 70-200)` };
+    const a = Number(mm[1]);
+    const b = mm[2] === undefined ? undefined : Number(mm[2]);
+    if (a > TEIL_METER_MAX || (b !== undefined && (b > TEIL_METER_MAX || b <= a)))
+      return {
+        error: `--teil ${v}: m= von 0 bis ${TEIL_METER_MAX}, bei einem Bereich muss das Ende hinter dem Anfang liegen`,
+      };
+    out.m = a;
+    if (b !== undefined) out.m_bis = b;
+  }
+  if (rest.length > 2 && istSchluessel(rest[rest.length - 1]) && rest[rest.length - 1].startsWith('bildart=')) {
+    const f = rest.pop() as string;
+    const mb = TEIL_BILDART_RE.exec(f);
+    if (!mb) return { error: `${hint} (bildart= schema oder spiel)` };
+    out.bildart = mb[1] as 'schema' | 'spiel';
+  }
+  // A key field left in front of the end (wrong order, twice) is a mistake, not part of the sentence.
+  if (rest.length > 2 && istSchluessel(rest[rest.length - 1])) return { error: hint };
+  return { rest, ...out };
 }
 
 const TEIL_ZUSTAND: Record<string, TeilEingabe['zustand']> = {
@@ -371,7 +418,10 @@ export function parseTeile(
   const exists = o.fileExists ?? existsSync;
   const out: TeilEingabe[] = [];
   for (const v of list) {
-    const [name = '', zustandRaw = '', datei = '', ...rest] = v.split('|').map((x) => x.trim());
+    const alle = v.split('|').map((x) => x.trim());
+    const sk = teilSchluessel(alle, v);
+    if ('error' in sk) return sk;
+    const [name = '', zustandRaw = '', datei = '', ...rest] = sk.rest;
     const text = rest.join('|').trim();
     const zustand = TEIL_ZUSTAND[zustandRaw.toLowerCase()];
     if (!name || name.length > 24 || !zustand)
@@ -385,7 +435,15 @@ export function parseTeile(
       if (!KOPIE_TYPES[(abs.split('.').pop() ?? '').toLowerCase()])
         return { error: `--teil ${name}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)` };
     }
-    out.push({ name, zustand, ...(abs ? { datei: abs } : {}), ...(text ? { text } : {}) });
+    out.push({
+      name,
+      zustand,
+      ...(abs ? { datei: abs } : {}),
+      ...(text ? { text } : {}),
+      ...(sk.m !== undefined ? { m: sk.m } : {}),
+      ...(sk.m_bis !== undefined ? { m_bis: sk.m_bis } : {}),
+      ...(sk.bildart ? { bildart: sk.bildart } : {}),
+    });
   }
   return out;
 }
@@ -437,7 +495,15 @@ export function parsePruef(
 function teileBody(teile: TeilEingabe[], refs: Record<string, unknown>[]) {
   return teile.map((t) => {
     const k = t.datei ? (refs.find((r) => r.pfad === t.datei)?.kopie as { id: string } | undefined) : undefined;
-    return { name: t.name, zustand: t.zustand, ...(k ? { bild: k.id } : {}), ...(t.text ? { text: t.text } : {}) };
+    return {
+      name: t.name,
+      zustand: t.zustand,
+      ...(k ? { bild: k.id } : {}),
+      ...(t.text ? { text: t.text } : {}),
+      ...(t.m !== undefined ? { m: t.m } : {}),
+      ...(t.m_bis !== undefined ? { m_bis: t.m_bis } : {}),
+      ...(t.bildart ? { bildart: t.bildart } : {}),
+    };
   });
 }
 
@@ -2506,7 +2572,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     )
     .option(
       '--teil <teil>',
-      "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12)",
+      "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12). Level pictures: end it with '|bildart=schema' or '|bildart=spiel' (a drawn scheme or a capture from the game) and/or '|m=640' (metres on the level's route) or '|m=70-200' (a stretch), always in that order and last",
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
