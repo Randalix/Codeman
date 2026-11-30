@@ -76,7 +76,7 @@ describe('pictures from Joe: Nachbessern panel', () => {
     const { app, win, doc } = boot(async () => ok({}));
     app._renderBoardDetail();
     const input = doc.querySelector('.pb-bild input[type=file]') as HTMLInputElement;
-    expect(input.accept).toBe('image/png,image/jpeg,image/webp');
+    expect(input.accept).toBe('image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp');
     expect(input.multiple).toBe(true);
     expect(input.hasAttribute('capture')).toBe(false);
     expect((doc.querySelector('.pb-bild-btn') as HTMLElement).textContent).toBe('Bild anhängen');
@@ -103,6 +103,58 @@ describe('pictures from Joe: Nachbessern panel', () => {
     expect(klick).toMatchObject({ art: 'nachbessern', text: 'bei 0:13 noch sichtbar', bilder: ['id-1', 'id-2'] });
     // after the save the draft is released
     await vi.waitFor(() => expect(win.URL.revokeObjectURL).toHaveBeenCalledTimes(2));
+  });
+
+  it('a file without a type goes by its extension (Android file managers; review K7)', () => {
+    const { app, win, doc } = boot(async () => ok({}));
+    app._renderBoardDetail();
+    const untyped = (name: string) => {
+      const f = new win.File(['x'], name, { type: '' });
+      Object.defineProperty(f, 'size', { value: 10 });
+      return f;
+    };
+    pick(win, doc, [untyped('c.JPG'), untyped('d.gif')]);
+    expect(doc.querySelectorAll('.pb-bild-tile img')).toHaveLength(1);
+    expect(app._boardToast).toHaveBeenCalledWith('Nur PNG, JPEG oder WebP.');
+  });
+
+  it('after a failed send the next send uploads again (the server may have dropped the file; review K3)', async () => {
+    let n = 0;
+    let klicks = 0;
+    const { app, win, doc } = boot(async (url) => {
+      if (url.endsWith('/joe-bild')) return ok({ id: `id-${++n}` });
+      klicks++;
+      return klicks === 1
+        ? { ok: false, status: 409, json: async () => ({ success: false, error: 'veraltet' }) }
+        : ok({ posted: { ok: true } });
+    });
+    app._renderBoardDetail();
+    pick(win, doc, [png(win, 'a.png')]);
+    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'noch sichtbar';
+    (doc.querySelector('.pb-btn.danger') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(klicks).toBe(1));
+    // A failed click re-renders the board (mocked here): draw the panel again, the draft survives.
+    await vi.waitFor(() => expect(app._renderBoard).toHaveBeenCalled());
+    app._renderBoardDetail();
+    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'noch sichtbar';
+    (doc.querySelector('.pb-btn.danger') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(klicks).toBe(2));
+    expect(n).toBe(2);
+    expect(JSON.parse(win.fetch.mock.calls.at(-1)[1].body).bilder).toEqual(['id-2']);
+  });
+
+  it('an upload older than 50 minutes is sent again before the klick (review K3)', async () => {
+    let n = 0;
+    const { app, win, doc } = boot(async (url) => (url.endsWith('/joe-bild') ? ok({ id: `id-${++n}` }) : ok({})));
+    app._renderBoardDetail();
+    pick(win, doc, [png(win, 'a.png')]);
+    const draft = Object.values(app._board.bildDrafts)[0] as { items: { id?: string; at?: number }[] };
+    draft.items[0].id = 'alt';
+    draft.items[0].at = Date.now() - 51 * 60 * 1000;
+    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'x';
+    (doc.querySelector('.pb-btn.danger') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(urls(win).filter((u: string) => u.endsWith('/klick'))).toHaveLength(1));
+    expect(JSON.parse(win.fetch.mock.calls.at(-1)[1].body).bilder).toEqual(['id-1']);
   });
 
   it('Abnehmen carries the pictures too', async () => {

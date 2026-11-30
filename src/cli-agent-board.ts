@@ -144,6 +144,7 @@ interface KommentarRow {
   autor: { name: string } | null;
   antworten: unknown[];
   bilder?: string[];
+  notiz?: true;
 }
 
 const kommentarLine = (k: KommentarRow) =>
@@ -162,7 +163,8 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
     return BOARD_EXIT.ok;
   }
   const c = data.card;
-  const offen = (data.kommentare ?? []).filter((k) => k.status !== 'erledigt');
+  // Imported Taskwarrior notes are history, never open (as in the list, the mailer and the UI).
+  const offen = (data.kommentare ?? []).filter((k) => k.status !== 'erledigt' && !k.notiz);
   out(
     deps,
     `${c.task.slice(0, 8)} ${c.titelJoe ? `${c.titelJoe.text} (TW: ${c.title})` : c.title} [${CATEGORY_WORD[c.category]}]${c.owner ? ` owner ${c.owner.name}` : ''}`

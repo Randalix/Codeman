@@ -21,6 +21,9 @@
 const BOARD_BILD_MAX = 6;
 const BOARD_BILD_BYTES = 10 * 1024 * 1024;
 const BOARD_BILD_TYPEN = ['image/png', 'image/jpeg', 'image/webp'];
+const BOARD_BILD_ENDUNG = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+/** An upload stays usable on the server for 1 h; re-upload well before that. */
+const BOARD_BILD_FRISCH_MS = 50 * 60 * 1000;
 
 /** A draft: the picked pictures, each `{ file, url, id? }` (`id` once uploaded). */
 function boardBildState() {
@@ -31,7 +34,14 @@ function boardBildState() {
 function boardBildAdd(state, files, toast) {
   let added = 0;
   for (const file of files) {
-    if (!BOARD_BILD_TYPEN.includes(file.type)) {
+    // Some Android file managers send no type: then the extension decides here; the server checks the bytes.
+    const ext = (
+      String(file.name || '')
+        .split('.')
+        .pop() || ''
+    ).toLowerCase();
+    const typ = file.type || BOARD_BILD_ENDUNG[ext] || '';
+    if (!BOARD_BILD_TYPEN.includes(typ)) {
       toast('Nur PNG, JPEG oder WebP.');
       continue;
     }
@@ -85,13 +95,18 @@ async function boardBildUpload(task, file) {
 async function boardBildHochladen(task, state) {
   const ids = [];
   for (const it of state.items) {
-    if (!it.id) {
+    // An id is good for one send and less than an hour: after a failed send the server may have
+    // dropped the file (409, expiry), so a draft sent again uploads again.
+    if (!it.id || it.gesendet || Date.now() - (it.at || 0) > BOARD_BILD_FRISCH_MS) {
       const r = await boardBildUpload(task, it.file);
       if (!r.ok) return { ok: false, error: r.error };
       it.id = r.id;
+      it.at = Date.now();
+      it.gesendet = false;
     }
     ids.push(it.id);
   }
+  for (const it of state.items) it.gesendet = true;
   return { ok: true, ids };
 }
 
@@ -106,7 +121,7 @@ function boardBildBox(state, opts) {
   pick.type = 'button';
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = BOARD_BILD_TYPEN.join(',');
+  input.accept = [...BOARD_BILD_TYPEN, '.png', '.jpg', '.jpeg', '.webp'].join(',');
   input.multiple = true;
   input.hidden = true;
   input.setAttribute('aria-label', 'Bild auswählen');

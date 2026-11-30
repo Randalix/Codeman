@@ -329,6 +329,64 @@ describe('agent board ls/show', () => {
   });
 });
 
+describe('board show: imported notes are never open (review K4)', () => {
+  it('counts only real open comments', async () => {
+    const row = (id: string, extra = {}) => ({
+      id: id.repeat(8),
+      text: 'x',
+      status: 'offen',
+      autor: null,
+      antworten: [],
+      ...extra,
+    });
+    const x = deps({
+      json: {
+        success: true,
+        data: {
+          card: {
+            task: T1,
+            title: 'Alt',
+            abt: 'welt',
+            category: 'done',
+            dots: ['', '', '', '', '', ''],
+            owner: null,
+            lastActivity: '2026-11-29T09:00:00Z',
+            joeOk: false,
+          },
+          flow: { nodes: [], notes: [] },
+          kommentare: [
+            row('a', { autor: { name: 'Import aus Taskwarrior' }, notiz: true }),
+            row('b', { autor: { name: 'Import aus Taskwarrior' }, notiz: true }),
+          ],
+        },
+      },
+    });
+    expect(await agentBoardShow(x.d, '3f2a')).toBe(0);
+    expect(x.out.join('\n')).not.toMatch(/anmerk\./);
+    const y = deps({
+      json: {
+        success: true,
+        data: {
+          card: {
+            task: T1,
+            title: 'Alt',
+            abt: 'welt',
+            category: 'done',
+            dots: ['', '', '', '', '', ''],
+            owner: null,
+            lastActivity: '2026-11-29T09:00:00Z',
+            joeOk: false,
+          },
+          flow: { nodes: [], notes: [] },
+          kommentare: [row('a', { notiz: true }), row('c')],
+        },
+      },
+    });
+    expect(await agentBoardShow(y.d, '3f2a')).toBe(0);
+    expect(y.out.join('\n')).toMatch(/anmerk\.\s+1 offen/);
+  });
+});
+
 describe('board show: Joe pictures', () => {
   const card = {
     task: T1,
