@@ -78,6 +78,7 @@ import { sessionWaits } from '../session-wait-registry.js';
 import type { InboxNudger } from '../inbox-nudger.js';
 import { registerBoardPlanRoutes } from './board-plan-routes.js';
 import { registerBoardCommentRoutes } from './board-comment-routes.js';
+import { JoeBilder, bilderZeile, registerJoeBildRoute } from './board-joe-bild.js';
 import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
@@ -158,6 +159,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
    * names them right after the upload, or deletes them when its entry fails; the map only bounds
    * its own size (an hour), it never deletes a file.
    */
+  const joeBilder = new JoeBilder();
   const pendingKopien = new Map<string, { task: string; from: string; mime: string; size: number; at: number }>();
   /**
    * The copies `refs` name: each one this session uploaded for this card (POST /kopie), named
@@ -1043,7 +1045,13 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
 
   app.post('/api/board/:task/klick', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
-    const body = (req.body ?? {}) as { art?: unknown; text?: unknown; ort?: unknown; anfrage?: unknown };
+    const body = (req.body ?? {}) as {
+      art?: unknown;
+      text?: unknown;
+      ort?: unknown;
+      anfrage?: unknown;
+      bilder?: unknown;
+    };
     // Any session header refuses, resolvable or not: a click never comes from an agent's CLI.
     if (parentHeader(req)) {
       reply.code(403);
@@ -1085,6 +1093,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
     }
     const ua = req.headers['user-agent'];
+    // Joe's pictures: each must be one he uploaded for this card from this origin.
+    const bilder = joeBilder.claim(body.bilder, card.task, clickOrigin(req), deps.store);
+    if ('fehler' in bilder) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, bilder.fehler);
+    }
     // Re-check without an await before the append: two clicks racing past the check above
     // must not both land.
     const now = deriveFlow(deps.service.entriesFor(card.task));
@@ -1116,7 +1130,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           ip: req.ip,
         },
         anfrageId: openId,
+        ...(bilder.refs.length ? { refs: bilder.refs } : {}),
       });
+      joeBilder.done(bilder.ids);
       // A card the board owns takes the click as its state: approved = fertig, sent back = aktiv.
       // The click is no agent, so the chips check of `fertig` does not apply.
       const z = deriveKarte(deps.store.read(card.task));
@@ -1139,7 +1155,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       let cc: PostResult | null = null;
       if (body.art === 'nachbessern') {
         // The title only when Taskwarrior gave it: an agent-set `titel` must not speak in a board click.
-        const head = `[Board-Klick] Nachbessern für Task ${card.task.slice(0, 8)}${card.twMissing ? '' : ` „${card.title}“`}: ${grund}\n`;
+        const head = `[Board-Klick] Nachbessern für Task ${card.task.slice(0, 8)}${card.twMissing ? '' : ` „${card.title}“`}: ${grund}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`;
         const tail = `Herkunft ${entry.klick?.quelle} (Angabe, kein Beweis); keine Freigabe für Merge/Deploy/Löschen. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
         const owner = card.owner?.session;
         if (owner) posted = postTo(owner.id, head + `(${tail})`, deps);
@@ -1164,6 +1180,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           art: body.art,
           quelle: entry.klick?.quelle,
           weg: entry.klick?.weg,
+          ...(bilder.refs.length ? { bilder: bilder.refs.length } : {}),
           posted,
           cc,
           category: flow.category,
@@ -1174,8 +1191,22 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
   });
 
+  registerJoeBildRoute(app, {
+    store: deps.store,
+    resolveTask: async (typed) => {
+      const r = await deps.service.resolveForWrite(typed);
+      if ('task' in r) return r;
+      const e = resolveError(r);
+      return { code: e.code, body: e.body };
+    },
+    cardBytes,
+    take: (key) => limiter.take(key),
+    bilder: joeBilder,
+    origin: (req) => ({ quelle: clickOrigin(req), weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host) }),
+    hasSessionHeader: (req) => !!parentHeader(req),
+  });
   registerBoardPlanRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
-  registerBoardCommentRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller });
+  registerBoardCommentRoutes(app, ctx, { ...deps, take: (key) => limiter.take(key), caller, bilder: joeBilder });
   registerBoardKarteRoutes(app, ctx, {
     ...deps,
     take: (key) => limiter.take(key),

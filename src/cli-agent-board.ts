@@ -66,6 +66,7 @@ interface FlowNodeRow {
   ts?: string;
   autor?: { name: string } | null;
   via?: string;
+  refs?: { art: string; pfad?: string; kopie?: unknown }[];
 }
 
 const CATEGORY_WORD: Record<CardRow['category'], string> = {
@@ -142,10 +143,11 @@ interface KommentarRow {
   status: 'offen' | 'gesehen' | 'erledigt';
   autor: { name: string } | null;
   antworten: unknown[];
+  bilder?: string[];
 }
 
 const kommentarLine = (k: KommentarRow) =>
-  `  ${k.id.slice(0, 8)} ${k.status.padEnd(7)} ${k.autor ? k.autor.name : 'Joe'}: ${k.text.replace(/\s+/g, ' ').slice(0, 120)}${k.antworten.length ? ` (${k.antworten.length} Antw.)` : ''}`;
+  `  ${k.id.slice(0, 8)} ${k.status.padEnd(7)} ${k.autor ? k.autor.name : 'Joe'}: ${k.text.replace(/\s+/g, ' ').slice(0, 120)}${k.antworten.length ? ` (${k.antworten.length} Antw.)` : ''}${k.bilder?.length ? ` | Bilder: ${k.bilder.join(', ')}` : ''}`;
 
 export async function agentBoardShow(deps: AgentDeps, task: string, options: { kurz?: boolean } = {}): Promise<number> {
   const res = await deps.request(deps.ctx, { method: 'GET', path: `/api/board/${encodeURIComponent(task)}` });
@@ -188,6 +190,11 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
             ? 'ok'
             : 'da';
     out(deps, `  ${st.padEnd(8)} ${mark.padEnd(11)} ${last.title}${extra}${last.warn ? `  ! ${last.warn}` : ''}`);
+  }
+  // Joe's pictures (a rework click or an answer): the stored copies, readable on this host.
+  for (const n of data.flow.nodes) {
+    const pfade = (n.refs ?? []).flatMap((r) => (r.art === 'datei' && r.kopie && r.pfad ? [r.pfad] : []));
+    if (!n.autor && pfade.length) out(deps, `  bilder   ${n.station}: ${pfade.join(', ')}`);
   }
   if (data.flow.notes.length) out(deps, `  notizen  ${data.flow.notes.length}`);
   if (offen.length) out(deps, `  anmerk.  ${offen.length} offen (codeman agent board anmerkungen)`);

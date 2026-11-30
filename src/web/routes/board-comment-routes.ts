@@ -21,6 +21,8 @@ import { deriveComments, oneLine, wer, type BoardKommentar } from '../../board/b
 import { CommentMailer, nodeLabel, recipientOf, TICK_MS } from '../../board/board-comment-mailer.js';
 import type { BoardCard } from '../../board/board-service.js';
 import { cardProjekt } from '../../board/board-projects.js';
+import { klickWeg } from '../../board/board-leitplanke.js';
+import { JoeBilder } from './board-joe-bild.js';
 import { agentInbox, MESSAGE_TTL_MS } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
 import {
@@ -52,7 +54,11 @@ export interface AnmerkungView {
 export function registerBoardCommentRoutes(
   app: FastifyInstance,
   ctx: SessionPort & EventPort,
-  deps: BoardRouteDeps & { take: (key: string) => boolean; caller: (req: FastifyRequest) => string | undefined }
+  deps: BoardRouteDeps & {
+    take: (key: string) => boolean;
+    caller: (req: FastifyRequest) => string | undefined;
+    bilder: JoeBilder;
+  }
 ): CommentMailer {
   const mailer = new CommentMailer({
     store: deps.store,
@@ -124,7 +130,14 @@ export function registerBoardCommentRoutes(
   const klick = (req: FastifyRequest, autor: BoardAuthor | null) => {
     if (autor) return {};
     const ua = req.headers['user-agent'];
-    return { klick: { quelle: clickOrigin(req), ...(typeof ua === 'string' ? { ua } : {}), ip: req.ip } };
+    return {
+      klick: {
+        quelle: clickOrigin(req),
+        weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host),
+        ...(typeof ua === 'string' ? { ua } : {}),
+        ip: req.ip,
+      },
+    };
   };
   const badText = (raw: unknown, reply: FastifyReply) => {
     const why = textProblem(raw, MAX_TEXT_CHARS, 'text');
@@ -149,7 +162,7 @@ export function registerBoardCommentRoutes(
 
   app.post('/api/board/:task/kommentar', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
-    const body = (req.body ?? {}) as { text?: unknown; ref?: unknown };
+    const body = (req.body ?? {}) as { text?: unknown; ref?: unknown; bilder?: unknown };
     const bad = badText(body.text, reply);
     if (bad) return bad;
     const snap = await deps.service.snapshot();
@@ -169,6 +182,16 @@ export function registerBoardCommentRoutes(
       }
       ref = target.id;
     }
+    // Pictures belong to Joe's comments only; a session never uploads (no joe-bild for it).
+    if (body.bilder !== undefined && parentHeader(req)) {
+      reply.code(403);
+      return createErrorResponse(ApiErrorCode.FORBIDDEN, 'pictures come from Joe in the browser, not from a session');
+    }
+    const bilder = deps.bilder.claim(body.bilder, r.task, clickOrigin(req), deps.store);
+    if ('fehler' in bilder) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, bilder.fehler);
+    }
     const who = authorOf(req, reply);
     if ('error' in who) return who.error;
     try {
@@ -178,8 +201,10 @@ export function registerBoardCommentRoutes(
         text: body.text as string,
         autor: who.autor,
         ...(ref ? { ref } : {}),
+        ...(bilder.refs.length ? { refs: bilder.refs } : {}),
         ...klick(req, who.autor),
       });
+      deps.bilder.done(bilder.ids);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
       const now = deps.service.cardNow(r.task);
       const route = now

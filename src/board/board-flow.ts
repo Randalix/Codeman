@@ -236,6 +236,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         autor: e.autor,
         state: e.station === 'abnahme' ? 'ok' : 'bad',
         via: e.ort ?? 'Board',
+        ...(e.refs.length ? { refs: e.refs } : {}),
       };
       if (e.klick) {
         node.klick = e.klick.quelle;
