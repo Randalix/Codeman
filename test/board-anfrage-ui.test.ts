@@ -62,8 +62,10 @@ describe('approval request in the board UI', () => {
     expect(box.querySelector('.pb-technik')!.textContent).toBe('Technik: commit a1b2c3d');
     expect(box.textContent).toContain('⚑ Prüfer übersteuert, beanstandet: board-flow.ts');
     expect(box.querySelector('.pb-file')).toBeNull();
-    // The decision buttons answer this request.
-    expect(box.textContent).toContain('Deine Entscheidung');
+    // The card does not answer (K1): no decision buttons, no reason field; "Für dich" does.
+    expect(box.textContent).not.toContain('Deine Entscheidung');
+    expect(box.querySelector('#pbReason')).toBeNull();
+    expect(box.querySelector('.pb-btn.danger')).toBeNull();
   });
 
   it('old card with evidence but no request: no buttons, a hint in the head', () => {

@@ -172,7 +172,7 @@ describe('check points in the board UI', () => {
     expect(ok.textContent).toBe('Abnehmen');
   });
 
-  it('the head: "Abnehmen …" opens the request with its points instead of approving; the dialog has the list', async () => {
+  it('the head: no Abnehmen/Nachbessern button, one line "wartet auf dich → Für dich"; the dialog lists the points read-only', async () => {
     const { app, doc, posts, tick } = await boot();
     app._board.task = T;
     app._board.detail = (await app._apiJson(`/api/board/${T}`)) as never;
@@ -183,18 +183,25 @@ describe('check points in the board UI', () => {
       doc.body.append(h);
     }
     app._renderBoardHead();
-    const a = doc.getElementById('pbHeadApprove') as HTMLButtonElement;
-    expect(a.textContent).toBe('Abnehmen …');
-    expect(a.title).toBe('noch 2 Punkte nicht ok');
-    a.click();
+    expect(doc.getElementById('pbHeadApprove')).toBeNull();
+    expect([...h.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('Nachbessern …');
+    const zeile = h.querySelector('.pb-wartet-zeile')!;
+    expect(zeile.textContent).toContain('⚑ wartet auf dich: Abnahme');
+    (zeile.querySelector('button') as HTMLButtonElement).click();
     for (let i = 0; i < 5; i++) await tick();
     expect(posts).toHaveLength(0);
-    expect(app._board.nid).toBe('n1');
-    // The dialog (the node's detail) carries the same list, active on the open request.
+    expect(app._board.view).toBe('fuer');
+    expect(app._board.task).toBe(T);
+    // The dialog (the node's detail) carries the same list, read-only even on the open request.
     const box = doc.createElement('div');
     app._boardRenderAnfrage(box, app._board.detail, app._board.detail.flow.nodes[0]);
     expect(box.querySelectorAll('.pb-pruef-punkt')).toHaveLength(2);
-    expect((box.querySelector('[data-wert="ok"]') as HTMLButtonElement).disabled).toBe(false);
+    expect([...box.querySelectorAll('button')].every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(box.querySelector('textarea')).toBeNull();
+    // "Für dich" keeps the buttons (Joe judges only there).
+    app._board.view = 'fuer';
+    const fuer = app._boardPruefFuer(app._board.detail, app._board.detail.flow.nodes[0]) as HTMLElement;
+    expect((fuer.querySelector('[data-wert="ok"]') as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('a replaced or decided request shows its points read-only', async () => {

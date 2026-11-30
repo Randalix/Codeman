@@ -587,7 +587,7 @@ Object.assign(CodemanApp.prototype, {
       const teile = [`${drin} drin`, `${n.zaehler.offen} offen`];
       for (const el of meta?.querySelectorAll('.pb-mono') ?? []) if (/offen · /.test(el.textContent)) el.remove();
       meta?.append(boardEl('span', 'pb-mono', teile.join(' · ')));
-      if (n.wartet) meta?.append(boardEl('span', 'pb-pill warn', `${n.wartet} wartet auf dich`));
+      // The number of cards waiting below a folder is the mark `● n` every row carries (board-baum-ui.js).
     }
     if (n.unsicher) meta?.prepend(boardEl('span', 'pb-pill pb-ord-pruefen', '? prüfen'));
     if (n.inOrdnern) meta?.append(boardEl('span', 'pb-mono', `${n.inOrdnern} in Ordnern`));

@@ -155,9 +155,10 @@ Object.assign(CodemanApp.prototype, {
     return true;
   },
 
-  /** The list for a request node: active only on the open request, else read-only. */
-  _boardPruefFuer(d, n) {
-    const offen = n.state === 'wait' && !n.ersetzt && !n.zurueckgezogen && d.flow.waitNodeId === n.id;
+  /** The list for a request node: active only on the open request (and not `nurLesen`), else read-only. */
+  _boardPruefFuer(d, n, opt = {}) {
+    // `nurLesen`: the card shows the verdicts, no button (Joe judges only in "Für dich").
+    const offen = !opt.nurLesen && n.state === 'wait' && !n.ersetzt && !n.zurueckgezogen && d.flow.waitNodeId === n.id;
     return boardPruefEl(
       n,
       offen ? (punkt, wert, text) => this._boardUrteil(d.card.task, n.id, punkt, wert, text) : null

@@ -96,7 +96,14 @@ Object.assign(CodemanApp.prototype, {
   /** `mark`: the card whose tile Stufe 2 highlights (and scrolls to); any other move clears it. */
   _boardZielGo(stufe, bereich, task, mark) {
     const b = this._board;
+    // The overview levels (areas, milestones) are gone: the way there ends at the node in the tree.
+    if (stufe < 3 && !b.zielAlt) {
+      void this._boardZielGoBaum(bereich, mark);
+      return;
+    }
     b.steckbrief = null;
+    // The card is the one thing the old project view still shows (K1): from the tree it takes the view.
+    if (stufe === 3) b.view = 'projekt';
     b.zielStufe = stufe;
     b.zielMark = mark ?? null;
     if (stufe >= 2) b.zielBereich = bereich ?? null;
@@ -107,6 +114,26 @@ Object.assign(CodemanApp.prototype, {
     }
     this._renderBoard();
     if (stufe < 3) document.getElementById('pbZiel')?.scrollTo?.(0, 0);
+  },
+
+  /** What an entry on level 1 or 2 means now: the tree, the card's node when one is marked, else the area. */
+  _boardZielGoBaum(bereich, mark) {
+    if (mark) return this._boardBaumZeigenKarte(mark);
+    return this._boardBaumZeigen(bereich ? [`bereich:${bereich}`] : []);
+  },
+
+  /** A state left on level 1 or 2 (an open tab at the roll-out, a stray entry) is shown as the tree. */
+  _boardZielZuBaum() {
+    const b = this._board;
+    const f = b.zielFokus;
+    const mark = f?.task ?? b.zielMark ?? null;
+    const bereich = f ? f.bereich : b.zielBereich;
+    b.zielFokus = null;
+    b.zielMark = null;
+    b.zielStufe = 1;
+    b.view = 'baum';
+    b.steckbrief = null;
+    void this._boardZielGoBaum(bereich, mark);
   },
 
   /**
@@ -156,6 +183,16 @@ Object.assign(CodemanApp.prototype, {
     if (nav.hidden) return;
     const m = b.karte;
     const stufe = this._boardZielStufe();
+    if (!b.zielAlt) {
+      // The card: no tabs, no levels, one way back.
+      const back = boardEl('button', 'pb-btn pb-karte-zurueck', '← Baum');
+      back.type = 'button';
+      back.title = 'Zurück in den Baum (Esc)';
+      back.onclick = () => this._boardBaumZeigenKarte(b.task);
+      const c = this._boardZielCards().get(b.task);
+      nav.append(back, boardEl('span', 'pb-krume akt', boardKurzTitel(c?.title ?? b.task ?? '')));
+      return;
+    }
     const crumb = (txt, on, fn) => {
       const x = boardEl('button', `pb-krume${on ? ' akt' : ''}`, txt);
       x.type = 'button';
@@ -641,7 +678,7 @@ Object.assign(CodemanApp.prototype, {
           ghost(
             `Meilenstein: ${ms.name}`,
             ms.vorlaeufig ? 'vorläufig' : ms.abgeleitet ? 'abgeleitet' : 'abgelesen',
-            () => this._boardZielGo(2, z.bereich, null, b.task)
+            () => this._boardBaumZeigen([`punkt:${z.meilenstein}`, z.bereich ? `bereich:${z.bereich}` : null])
           )
         );
       for (const p of m.pfeile.filter((x) => x.nach === b.task))

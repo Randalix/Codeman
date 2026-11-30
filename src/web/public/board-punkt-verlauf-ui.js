@@ -102,6 +102,8 @@ Object.assign(CodemanApp.prototype, {
         pills.append(boardEl('span', `pb-pill stand-${n.textStand}`, BAUM_STAND[n.textStand] ?? n.textStand));
     }
     kopf.append(pills);
+    const wartetZeile = this._boardWartetZeileEl?.(n);
+    if (wartetZeile) kopf.append(wartetZeile);
     const auch = [];
     if (n.liegtAuch?.length)
       auch.push(`Liegt auch in: ${n.liegtAuch.map((id) => this._boardPunktName(id)).join(', ')}`);

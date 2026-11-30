@@ -3717,3 +3717,44 @@ button.pb-bild-tile:focus-visible {
 .pb-melder[hidden] {
   display: none;
 }
+
+/* Konsolidierung K1: Marke "● n" im Baum, Zeile "wartet auf dich" auf Karte und Steckbrief, Filter in "Für dich" */
+.pb-baum-wartet {
+  flex: none;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--pb-accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pb-accent);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pb-baum-wartet:hover,
+.pb-baum-wartet:focus-visible {
+  background: var(--pb-accent);
+  color: var(--pb-paper);
+}
+.pb-wartet-zeile,
+.pb-wartet-knoten {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  margin: 8px 0;
+  color: var(--pb-accent);
+  font-weight: 600;
+}
+.pb-wartet-text {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.pb-fuer-filter {
+  align-self: flex-start;
+  margin: 4px 0 8px;
+}
+.pb-karte-zurueck {
+  flex: none;
+}

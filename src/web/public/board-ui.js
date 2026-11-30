@@ -368,8 +368,10 @@ Object.assign(CodemanApp.prototype, {
       const keys = (b.list?.projekte ?? []).map((p) => p.key);
       if (a.projekt && keys.includes(a.projekt)) this._boardSetProjekt(a.projekt, true);
     } else {
-      // Every opening starts at "Für dich"; the project follows the first list (as an address does).
+      // A notification shows "Für dich" even though every other opening starts in the tree; the project
+      // follows the first list (as an address does).
       this.openBoard();
+      this._boardSetView?.('fuer');
       this._board.adresse = { projekt: a.projekt, knoten: null };
     }
     return true;
@@ -410,8 +412,9 @@ Object.assign(CodemanApp.prototype, {
     if (!this._board)
       this._board = { filter: 'alle', task: null, nid: null, list: null, detail: null, epoch: 0, view: 'fuer' };
     const b = this._board;
-    // Every opening starts at "Für dich" (board-fuerdich-ui.js), when that view is loaded.
-    b.view = this._boardRenderView ? 'fuer' : 'projekt';
+    // Every opening starts in the tree (board-baum-ui.js); without that module at "Für dich", else the card view.
+    b.view = this._boardRenderBaum ? 'baum' : this._boardRenderView ? 'fuer' : 'projekt';
+    b.fuerFilter = null;
     b.fuerAt = 0;
     b.steckbrief = null;
     b.baum = null;
@@ -599,7 +602,8 @@ Object.assign(CodemanApp.prototype, {
     }
     this._boardFuerPick?.();
     this._boardLoadKarte?.(epoch);
-    if (b.view === 'baum') this._boardBaumLoad?.();
+    // The tree is read while it is shown, and while "Für dich" is narrowed to a node of it (Review W3).
+    if (b.view === 'baum' || (b.view === 'fuer' && b.fuerFilter)) this._boardBaumLoad?.();
     this._boardBegriffeLaden?.();
     this._boardWegeLaden?.();
     this._boardBezugArtenLaden?.();
@@ -675,6 +679,8 @@ Object.assign(CodemanApp.prototype, {
     // The tree goes, and with it an open point page and its address (board-punkt-ui.js).
     if (b.baum?.seite) this._boardPunktAdresse?.(null, 'replace');
     b.baum = null;
+    // A filter names a node of the old project's tree.
+    b.fuerFilter = null;
     if (b.view === 'baum') this._boardBaumLoad?.();
     b.zielStufe = 1;
     b.zielBereich = null;
@@ -741,7 +747,12 @@ Object.assign(CodemanApp.prototype, {
     this._renderBoardList();
     this._renderBoardHead();
     this._renderBoardFlow();
-    this._boardRenderDecisions?.();
+    // Decisions are answered in "Für dich" only (K1): the box above the flowchart stays empty.
+    const ents = document.getElementById('pbEnts');
+    if (ents) {
+      ents.replaceChildren();
+      ents.hidden = true;
+    }
     this._renderBoardDetail();
     this._boardRenderComments?.();
   },
@@ -1038,30 +1049,10 @@ Object.assign(CodemanApp.prototype, {
     // The card's own text (`board bearbeiten --text`, BK db786f62): on top, older versions in the history.
     if (c.karte?.text) h.append(boardEl('p', 'pb-karte-text', c.karte.text));
     const acts = boardEl('div', 'pb-actions');
-    const w = d.flow.nodes.find((n) => n.state === 'wait');
-    if (w) {
-      const a = boardEl('button', 'pb-btn primary', 'Abnehmen');
-      a.type = 'button';
-      a.id = 'pbHeadApprove';
-      const pruefRest = typeof boardPruefHinweis === 'function' ? boardPruefHinweis(w.pruefpunkte) : '';
-      if (pruefRest) {
-        // A point not ok yet: the tap opens the request with its points instead of approving.
-        a.textContent = 'Abnehmen …';
-        a.title = pruefRest;
-        a.onclick = () => {
-          this._board.nid = w.id;
-          this._renderBoard();
-        };
-      } else this._boardArmConfirm(a, () => this._boardClick('abnahme', 'Board (Kopfzeile)'));
-      const r = boardEl('button', 'pb-btn danger', 'Nachbessern …');
-      r.type = 'button';
-      r.onclick = () => {
-        this._board.nid = w.id;
-        this._renderBoard();
-        setTimeout(() => document.getElementById('pbReason')?.focus(), 0);
-      };
-      acts.append(a, r);
-    } else if (d.flow.nodes.some((n) => n.wartetAufAnfrage)) {
+    // Nothing is answered on the card: what waits for Joe is one line that opens "Für dich" at this card.
+    const zeile = this._boardWartetKarteEl?.(c.task);
+    if (zeile) acts.append(zeile);
+    else if (d.flow.nodes.some((n) => n.wartetAufAnfrage)) {
       // Evidence without a request: no buttons, the agent must ask first.
       acts.append(boardEl('span', 'pb-pill', 'wartet auf Abnahme-Anfrage des Agenten'));
     }
@@ -1190,14 +1181,7 @@ Object.assign(CodemanApp.prototype, {
     if (du && this._boardSetView && (this._boardFuerQueue?.() ?? []).some((x) => x.task === c.task)) {
       const go = boardEl('button', 'pb-btn primary', 'In „Für dich“ öffnen');
       go.type = 'button';
-      go.onclick = () => {
-        const b = this._board;
-        b.view = 'fuer';
-        const q = this._boardFuerQueue?.() ?? [];
-        const at = q.findIndex((x) => x.task === c.task);
-        b.fuerAt = Math.max(0, at);
-        this._renderBoard();
-      };
+      go.onclick = () => this._boardFuerOeffnen({ task: c.task });
       box.append(go);
     }
     return box;
@@ -1315,85 +1299,6 @@ Object.assign(CodemanApp.prototype, {
     if (c.joeOk && n.state === 'ok')
       box.append(boardEl('p', 'pb-note', 'Zusätzlich in Taskwarrior per Login bestätigt (joe_ok, nur Anzeige).'));
 
-    // Approval at several places: the open approval node, and the evidence leading to it.
-    const waitNode = d.flow.nodes.find((x) => x.state === 'wait');
-    const canDecide =
-      waitNode && (n.id === waitNode.id || (n.station === 'beleg' && (waitNode.parents || []).includes(n.id)));
-    if (canDecide) {
-      box.append(boardEl('div', 'pb-panel-h', 'Deine Entscheidung'));
-      const acts = boardEl('div', 'pb-actions');
-      const ok = boardEl('button', 'pb-btn primary', 'Abnehmen');
-      ok.type = 'button';
-      // Not every check point ok yet: no approval (the server refuses it too), the hint says why.
-      const pruefRest = typeof boardPruefHinweis === 'function' ? boardPruefHinweis(waitNode.pruefpunkte) : '';
-      if (pruefRest) {
-        ok.disabled = true;
-        ok.textContent = `Abnehmen (${pruefRest})`;
-        ok.classList.add('pb-pruef-gesperrt');
-      }
-      this._boardArmConfirm(ok, async () => {
-        const bildKey = `${c.task}:entscheid`;
-        const up = (await this._boardBildSenden?.(c.task, bildKey)) ?? { ok: true, ids: [] };
-        if (!up.ok) {
-          this._renderBoard();
-          return;
-        }
-        const done = await this._boardClick(
-          'abnahme',
-          n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)',
-          undefined,
-          up.ids
-        );
-        if (done) this._boardBildFertig?.(bildKey);
-      });
-      acts.append(ok);
-      box.append(acts);
-      const lab = boardEl('label', 'pb-label', 'Nachbessern, mit Grund:');
-      lab.htmlFor = 'pbReason';
-      const ta = boardEl('textarea', 'pb-textarea');
-      ta.id = 'pbReason';
-      ta.maxLength = 2000;
-      ta.placeholder = 'z. B. bei 0:13 noch sichtbar, rechter Kegel';
-      // The verdicts give the reason ahead; Joe may change it.
-      if (pruefRest && typeof boardPruefGrund === 'function') ta.value = boardPruefGrund(waitNode.pruefpunkte);
-      const send = boardEl('button', 'pb-btn danger', `Zurück an ${c.owner?.name ?? 'den Zuständigen'}`);
-      send.type = 'button';
-      const bildKey = `${c.task}:entscheid`;
-      send.onclick = async () => {
-        const v = ta.value.trim();
-        if (!v) {
-          this._boardToast('Bitte kurz sagen, was fehlt.');
-          ta.focus();
-          return;
-        }
-        send.disabled = true;
-        const up = (await this._boardBildSenden?.(c.task, bildKey)) ?? { ok: true, ids: [] };
-        if (!up.ok) {
-          send.disabled = false;
-          return;
-        }
-        const ok = await this._boardClick(
-          'nachbessern',
-          n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)',
-          v,
-          up.ids
-        );
-        if (ok) this._boardBildFertig?.(bildKey);
-      };
-      box.append(lab, ta);
-      if (typeof boardBildBox === 'function') {
-        box.append(this._boardBildPicker(bildKey, ta));
-        box.append(boardEl('p', 'pb-note', 'Die Bilder gehen mit, ob du abnimmst oder nachbesserst.'));
-      }
-      box.append(send, this._boardAgentJump(c.owner));
-      box.append(
-        boardEl(
-          'p',
-          'pb-note',
-          'Ein Board-Klick ist eine Abnahme wie auf der Abnahmeseite. Merge main, Play und Löschen nur an der Konsole. Die Herkunft (Board oder API) wird als Angabe gespeichert, nicht als Beweis.'
-        )
-      );
-    }
     if (d.flow.notes.length) {
       box.append(boardEl('div', 'pb-panel-h', `Notizen (${d.flow.notes.length})`));
       for (const e of d.flow.notes.slice(-5)) {
@@ -1460,8 +1365,8 @@ Object.assign(CodemanApp.prototype, {
       });
       box.append(g);
     }
-    // Check points (board-pruef-ui.js): Joe judges each; active only on the open request.
-    if (n.pruefpunkte?.length && this._boardPruefFuer) box.append(this._boardPruefFuer(d, n));
+    // Check points (board-pruef-ui.js): only read here; Joe judges them in "Für dich".
+    if (n.pruefpunkte?.length && this._boardPruefFuer) box.append(this._boardPruefFuer(d, n, { nurLesen: true }));
     if (a.technik) box.append(boardEl('p', 'pb-technik', `Technik: ${a.technik}`));
     if (a.uebersteuert?.length)
       box.append(boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${a.uebersteuert.join(', ')}`));

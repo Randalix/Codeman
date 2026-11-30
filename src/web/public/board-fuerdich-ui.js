@@ -28,10 +28,105 @@ Object.assign(CodemanApp.prototype, {
     return this._board.fuerAlle === false ? this._boardProjectCards() : (this._board.list?.cards ?? []);
   },
 
-  _boardFuerQueue() {
+  /** Every card waiting for Joe, oldest question first, never filtered (the tab's number, the tree's marks). */
+  _boardFuerQueueAlle() {
     return this._boardFuerCards()
       .filter((c) => c.wartet)
       .sort((a, b) => (a.wartet.ts || '').localeCompare(b.wartet.ts || ''));
+  },
+
+  /**
+   * THE one source for the number at the tab, the marks in the tree and the filter (Review W2): the
+   * tasks of every waiting card, unfiltered. Unit: cards (a card with two questions counts once).
+   */
+  _boardWartendeTasks() {
+    return new Set(this._boardFuerQueueAlle().map((c) => c.task));
+  },
+
+  /**
+   * The queue "Für dich" shows: everything waiting, or only what waits below the filter's node. The
+   * set is worked out anew at every call from the current tree (Review W3), nothing is frozen.
+   */
+  _boardFuerQueue() {
+    const alle = this._boardFuerQueueAlle();
+    const menge = this._boardFuerFilterMenge();
+    return menge ? alle.filter((c) => menge.has(c.task)) : alle;
+  },
+
+  /**
+   * The tasks the filter lets through, or null while there is no filter (or the tree is not here yet).
+   * A node that is gone lifts the filter with a note.
+   */
+  _boardFuerFilterMenge() {
+    const b = this._board;
+    const f = b?.fuerFilter;
+    if (!f) return null;
+    const s = b.baum;
+    if (!s?.idx) {
+      // The tree has not loaded (a reload, another project): show everything until it does.
+      if (!f.laedt) {
+        f.laedt = true;
+        void this._boardBaumLoad?.();
+      }
+      return null;
+    }
+    if (!s.idx.byKey.has(f.knoten)) {
+      b.fuerFilter = null;
+      this._boardToast?.(`Filter aufgehoben: ${f.name} gibt es nicht mehr`);
+      return null;
+    }
+    return this._boardBaumWartet(f.knoten);
+  },
+
+  /**
+   * On the card: the one line that says what waits for Joe ("⚑ wartet auf dich: Abnahme" or the question)
+   * and opens "Für dich" at this card, whole queue. Null when nothing waits: no line.
+   */
+  _boardWartetKarteEl(task) {
+    const c = this._boardFuerQueueAlle().find((x) => x.task === task);
+    if (!c) return null;
+    const zeile = boardEl('div', 'pb-wartet-zeile');
+    const was = c.wartet.art === 'entscheidung' ? `Frage „${c.wartet.text ?? ''}“` : 'Abnahme';
+    zeile.append(boardEl('span', 'pb-wartet-text', `⚑ wartet auf dich: ${was}`));
+    const go = boardEl('button', 'pb-btn primary pb-wartet-go', '→ Für dich');
+    go.type = 'button';
+    go.onclick = () => this._boardFuerOeffnen({ task });
+    zeile.append(go);
+    return zeile;
+  },
+
+  /** Lifts the filter ("alle zeigen", the ✕, the tab) and shows the whole queue. */
+  _boardFuerFilterAus() {
+    const b = this._board;
+    if (!b.fuerFilter) return;
+    b.fuerFilter = null;
+    if (b.view !== 'fuer') return;
+    const before = b.task;
+    this._boardFuerPick();
+    this._renderBoard();
+    if (b.task !== before) this._loadBoardDetail();
+  },
+
+  /**
+   * Opens "Für dich": at `task` when the queue holds it, narrowed to `filter` ({ knoten, name }) when
+   * one is given. Only a mark sets a filter; any other way in shows the whole queue.
+   */
+  _boardFuerOeffnen(opt = {}) {
+    const b = this._board;
+    b.fuerFilter = opt.filter ? { knoten: opt.filter.knoten, name: opt.filter.name } : null;
+    b.fuerRueckPos = -1;
+    b.fuerOpen = null;
+    const before = b.task;
+    if (opt.task && this._boardFuerQueue().some((c) => c.task === opt.task)) {
+      b.task = opt.task;
+      b.nid = null;
+    }
+    if (b.view !== 'fuer') this._boardSetView('fuer', { behalteFilter: true });
+    else {
+      this._boardFuerPick();
+      this._renderBoard();
+    }
+    if (b.task !== before) this._loadBoardDetail();
   },
 
   /**
@@ -71,8 +166,15 @@ Object.assign(CodemanApp.prototype, {
     else this._renderBoard();
   },
 
-  _boardSetView(view) {
+  _boardSetView(view, opt = {}) {
     const b = this._board;
+    // Only a mark in the tree sets the filter; the tab (and everything else) shows the whole queue.
+    if (view === 'fuer' && b.fuerFilter && !opt.behalteFilter) {
+      if (b.view === 'fuer') return this._boardFuerFilterAus();
+      b.fuerFilter = null;
+    }
+    // The project view has no tab any more: its old entries land in the tree (board-ziel-ui.js).
+    if (view === 'projekt' && !b.zielAlt) view = 'baum';
     if (b.view === view) return;
     // Another view closes a point page (board-punkt-ui.js) and clears its address.
     if (b.baum?.seite) {
@@ -81,7 +183,7 @@ Object.assign(CodemanApp.prototype, {
     }
     b.view = view;
     b.steckbrief = null;
-    // The project view opens at its overview each time.
+    // The (old) project view opens at its overview each time.
     if (view === 'projekt') {
       b.zielStufe = 1;
       b.zielMark = null;
@@ -102,15 +204,12 @@ Object.assign(CodemanApp.prototype, {
     if (!box) return;
     const b = this._board;
     box.replaceChildren();
-    const n = b.list ? this._boardFuerQueue().length : null;
-    for (const [k, t] of [
-      ['fuer', 'Für dich'],
-      ['projekt', 'Projekt'],
-      ...(this._boardRenderBaum ? [['baum', 'Baum']] : []),
-    ]) {
+    // The number is the size of the one set the marks and the filter use: never narrowed by a filter.
+    const n = b.list ? this._boardWartendeTasks().size : null;
+    for (const [k, t] of [['fuer', 'Für dich'], ...(this._boardRenderBaum ? [['baum', 'Baum']] : [])]) {
       const btn = boardEl('button', 'pb-chip pb-view', t);
       btn.type = 'button';
-      btn.setAttribute('aria-pressed', String(b.view === k));
+      btn.setAttribute('aria-pressed', String(b.view === k || (k === 'baum' && b.view === 'projekt')));
       if (k === 'fuer' && n !== null) btn.append(boardEl('span', 'pb-n', String(n)));
       btn.onclick = () => this._boardSetView(k);
       box.append(btn);
@@ -123,6 +222,8 @@ Object.assign(CodemanApp.prototype, {
     const fuer = document.getElementById('pbFuer');
     const app = document.getElementById('pbApp');
     const filters = document.getElementById('pbFilters');
+    // The project view's overview levels are gone: an old state (an open tab, an entry) lands in the tree.
+    if (b.view === 'projekt' && !b.zielAlt && this._boardZielStufe?.() < 3) this._boardZielZuBaum?.();
     this._boardRenderViewSwitch();
     const baum = document.getElementById('pbBaum');
     if (baum) baum.hidden = b.view !== 'baum';
@@ -174,14 +275,29 @@ Object.assign(CodemanApp.prototype, {
       count(cards.filter((c) => c.category === 'stuck').length, 'hängt')
     );
     main.append(z);
+    const filter = b.fuerFilter && this._boardFuerFilterMenge() ? b.fuerFilter : null;
+    if (filter) {
+      const chip = boardEl('button', 'pb-chip pb-fuer-filter');
+      chip.type = 'button';
+      chip.title = 'Filter aufheben';
+      chip.append(boardEl('span', null, `nur: ${filter.name} `), boardEl('b', null, '✕'));
+      chip.onclick = () => this._boardFuerFilterAus();
+      main.append(chip);
+    }
     const rueck = this._boardFuerRueck();
     const card = rueck ? cards.find((c) => c.task === rueck.task) : q.find((c) => c.task === b.task);
     if (!card) {
       const done = boardEl('div', 'pb-fuer-card pb-fuer-fertig');
-      done.append(
-        boardEl('h2', null, 'Alles erledigt ✓'),
-        boardEl('p', 'pb-note', 'Nichts wartet mehr auf dich. Die Agenten haben deine Antworten.')
-      );
+      if (filter) {
+        const alle = boardEl('button', 'pb-btn primary pb-fuer-alle', 'alle zeigen');
+        alle.type = 'button';
+        alle.onclick = () => this._boardFuerFilterAus();
+        done.append(boardEl('h2', null, 'Hier wartet nichts mehr.'), alle);
+      } else
+        done.append(
+          boardEl('h2', null, 'Alles erledigt ✓'),
+          boardEl('p', 'pb-note', 'Nichts wartet mehr auf dich. Die Agenten haben deine Antworten.')
+        );
       const zur = this._boardFuerZurueckKnopf();
       if (zur) done.append(zur);
       main.append(done);
@@ -235,7 +351,7 @@ Object.assign(CodemanApp.prototype, {
     for (const c of cards.filter((x) => x.category === 'run' || x.category === 'stuck')) {
       const btn = boardEl('button', `pb-fuer-lk${c.category === 'stuck' ? ' stuck' : ''}`);
       btn.type = 'button';
-      btn.title = 'Im Projekt zeigen';
+      btn.title = 'Im Baum zeigen';
       btn.append(
         this._boardFuerThumb(c, 'pb-fuer-lk-img'),
         boardEl('span', 'pb-fuer-lk-t', c.titelJoe?.text || c.title),
@@ -264,21 +380,21 @@ Object.assign(CodemanApp.prototype, {
     this._loadBoardDetail();
   },
 
-  /** "im Projekt zeigen": the project view with this card selected (the Zielkarte opens at its area). */
+  /**
+   * "im Baum zeigen": the tree with this card's node selected (its main point when the card has no
+   * row of its own). The project view's overview levels no longer exist.
+   */
   _boardFuerShowInProject(task) {
     const b = this._board;
     // "Alle Projekte": the card may live in another project than the one chosen.
     const card = (b.list?.cards ?? []).find((c) => c.task === task);
     if (card?.projekt && card.projekt !== this._boardProjekt()) this._boardSetProjekt(card.projekt, true);
-    const z = b.karte?.zuordnung?.[task];
-    b.zielFokus = { task, bereich: z?.bereich ?? null, meilenstein: z?.meilenstein ?? null };
-    b.view = 'projekt';
     if (b.task !== task) {
       b.task = task;
       b.nid = null;
       this._loadBoardDetail();
     }
-    this._renderBoard();
+    void this._boardBaumZeigenKarte(task);
   },
 
   /**
@@ -783,7 +899,7 @@ Object.assign(CodemanApp.prototype, {
       v.title = 'Meilensteine aus board.json und dem Board, bis Taskwarrior sie liefert';
       box.append(v);
     }
-    const a = boardEl('a', 'pb-fuer-link', 'im Projekt zeigen →');
+    const a = boardEl('a', 'pb-fuer-link', 'im Baum zeigen →');
     a.href = '#';
     a.onclick = (ev) => {
       ev.preventDefault();

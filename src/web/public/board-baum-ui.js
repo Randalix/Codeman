@@ -109,6 +109,90 @@ Object.assign(CodemanApp.prototype, {
     this._boardBaumSpringe(id, b.baum.sel, opt);
   },
 
+  /**
+   * Shows the tree with the first of `kandidaten` (node ids, best first) that the tree holds selected;
+   * with none, just the tree as it stands. The way every old entry into the project view ends up here.
+   */
+  async _boardBaumZeigen(kandidaten) {
+    const b = this._board;
+    if (b.view !== 'baum') {
+      if (b.baum?.seite) {
+        b.baum.seite = null;
+        this._boardPunktAdresse?.(null, 'replace');
+      }
+      b.view = 'baum';
+      b.steckbrief = null;
+    }
+    if (!b.baum?.idx) await this._boardBaumLoad();
+    const s = b.baum;
+    const id = (kandidaten || []).filter(Boolean).find((i) => s?.idx?.byId.has(i) || s?.idx?.byKey.has(i));
+    if (id) this._boardBaumSpringe(id, s.sel);
+    else this._renderBoard();
+  },
+
+  /** The tree with `task`'s card selected: its own row, else its milestone, else its area. */
+  _boardBaumZeigenKarte(task) {
+    const z = this._board.karte?.zuordnung?.[task];
+    return this._boardBaumZeigen([
+      `karte:${task}`,
+      z?.meilenstein ? `punkt:${z.meilenstein}` : null,
+      z?.bereich ? `bereich:${z.bereich}` : null,
+    ]);
+  },
+
+  /**
+   * The cards below a node (its subtree) that wait for Joe: the main cards (no ↗ copies; a ↗ row has no
+   * children, so a folder link never counts a card twice) cut with the ONE set of waiting tasks
+   * (`_boardWartendeTasks`, the number at the tab). A Set of tasks: the unit is cards.
+   */
+  _boardBaumWartet(key) {
+    const out = new Set();
+    const node = this._board?.baum?.idx?.byKey.get(key)?.node;
+    if (!node) return out;
+    const wart = this._boardWartRender ?? this._boardWartendeTasks?.() ?? new Set();
+    const walk = (k) => {
+      if (k.art === 'karte' && k.haupt !== false) {
+        const t = k.id.slice(6);
+        if (wart.has(t)) out.add(t);
+      }
+      for (const c of k.kinder) walk(c);
+    };
+    walk(node);
+    return out;
+  },
+
+  /** "3 Karten warten auf dich" (the unit is cards, not questions). */
+  _boardWartetText(n) {
+    return n === 1 ? '1 Karte wartet auf dich' : `${n} Karten warten auf dich`;
+  },
+
+  /** The mark `● n` of a tree row: a click opens "Für dich" narrowed to this node, the selection stays. */
+  _boardBaumWartetMarke(node, n) {
+    const m = boardEl('button', 'pb-baum-wartet', `● ${n}`);
+    m.type = 'button';
+    m.tabIndex = -1;
+    m.title = this._boardWartetText(n);
+    m.setAttribute('aria-label', m.title);
+    m.onclick = (ev) => {
+      ev.stopPropagation();
+      this._boardFuerOeffnen?.({ filter: { knoten: node.key, name: node.name } });
+    };
+    return m;
+  },
+
+  /** The line "● n Karten warten auf dich → Für dich" of a profile or a point page; null when nothing waits. */
+  _boardWartetZeileEl(node) {
+    const n = this._boardBaumWartet(node.key).size;
+    if (!n) return null;
+    const zeile = boardEl('p', 'pb-wartet-knoten');
+    zeile.append(boardEl('span', null, `● ${this._boardWartetText(n)} `));
+    const go = boardEl('button', 'pb-link', '→ Für dich');
+    go.type = 'button';
+    go.onclick = () => this._boardFuerOeffnen?.({ filter: { knoten: node.key, name: node.name } });
+    zeile.append(go);
+    return zeile;
+  },
+
   /** What the selection needs besides the tree: a milestone's Steckbrief, a finished card's detail. */
   _boardBaumSelected(render = true) {
     const b = this._board;
@@ -255,6 +339,8 @@ Object.assign(CodemanApp.prototype, {
         meta.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
       if (n.bezuege.length && !r.offen) meta.append(boardEl('span', 'pb-mono', `↗ ${n.bezuege.length}`));
       row.append(meta);
+      const wartet = this._boardBaumWartet(r.key).size;
+      if (wartet) row.append(this._boardBaumWartetMarke(n, wartet));
       const plus = this._boardBaumPlusKnopf?.(n);
       if (plus) row.append(plus);
       // A click only SELECTS and shows the profile at the right (Joe 30.11., replacing Review P2 K1: "a click
@@ -432,11 +518,17 @@ Object.assign(CodemanApp.prototype, {
     list.append(kopf);
     const rows = this._boardBaumRows();
     if (!rows.some((r) => r.key === s.focus)) s.focus = rows.some((r) => r.key === s.sel) ? s.sel : rows[0]?.key;
-    for (const r of rows) list.append(this._boardBaumRowEl(r, s.focus));
-    const pane = boardEl('aside', 'pb-baum-pane');
-    pane.setAttribute('aria-label', 'Steckbrief');
-    this._boardBaumPane(pane);
-    box.append(list, pane);
+    // One set of waiting tasks for every row of this render (marks, folder numbers, the profile).
+    this._boardWartRender = this._boardWartendeTasks?.() ?? new Set();
+    try {
+      for (const r of rows) list.append(this._boardBaumRowEl(r, s.focus));
+      const pane = boardEl('aside', 'pb-baum-pane');
+      pane.setAttribute('aria-label', 'Steckbrief');
+      this._boardBaumPane(pane);
+      box.append(list, pane);
+    } finally {
+      this._boardWartRender = null;
+    }
     this._boardOrdMenueEl?.(box);
     this._boardOrdWahlEl?.(box);
     // Back from a point page: where the list stood before it opened.
@@ -489,6 +581,8 @@ Object.assign(CodemanApp.prototype, {
       pills.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
     head.append(pills);
     pane.append(head);
+    const wartetZeile = this._boardWartetZeileEl(n);
+    if (wartetZeile) pane.append(wartetZeile);
     // The whole page of a main point (not a ↗ copy); below 600px this is the only way in.
     if (n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen) {
       const seite = boardEl('button', 'pb-btn primary pb-baum-seite', 'Ganze Seite ↗');

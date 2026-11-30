@@ -26,10 +26,13 @@ const anfrage = {
 };
 
 function boot(fetchImpl: (url: string, init: any) => Promise<any>, extra: Record<string, unknown>[] = []) {
-  const dom = new JSDOM(`<!doctype html><body><div id="pbDetail"></div><div id="pbComments"></div></body>`, {
-    url: 'http://localhost/',
-    runScripts: 'outside-only',
-  });
+  const dom = new JSDOM(
+    `<!doctype html><body><div id="pbDetail"></div><div id="pbComments"></div><div id="pbFuer"></div></body>`,
+    {
+      url: 'http://localhost/',
+      runScripts: 'outside-only',
+    }
+  );
   const win = dom.window as any;
   win.matchMedia = () => ({ matches: false });
   win.URL.createObjectURL = vi.fn((f: any) => `blob:${f.name}`);
@@ -42,21 +45,37 @@ function boot(fetchImpl: (url: string, init: any) => Promise<any>, extra: Record
       'board-media-ui.js',
       'board-comment-ui.js',
       'board-bild-ui.js',
+      'board-decision-ui.js',
+      'board-fuerdich-ui.js',
     ]
       .map(read)
       .join('\n')}\nwindow.__App = CodemanApp;`
   );
   const app = Object.create(win.__App.prototype);
-  const card = { task: T, title: 'Kegel-Ringe', titelJoe: null, owner: { name: 'welt-w2' } };
+  const card = {
+    task: T,
+    title: 'Kegel-Ringe',
+    titelJoe: null,
+    owner: { name: 'welt-w2' },
+    wartet: { art: 'abnahme', text: 'Sind die Ringe weg?', ts: '2026-11-29T09:00:00Z', id: 'a1' },
+  };
   const nodes = [anfrage, ...extra];
   app.sessions = new Map();
-  app._board = { list: { cards: [card], projekte: [] }, task: T, nid: 'a1', open: true };
+  app._board = { list: { cards: [card], projekte: [] }, task: T, nid: 'a1', open: true, view: 'fuer', fuerAt: 0 };
   app._boardCurrent = () => ({ card, flow: { nodes, notes: [], waitNodeId: 'a1' }, kommentare: [] });
   app._boardToast = vi.fn();
   app.loadBoard = vi.fn(async () => {});
   app._renderBoard = vi.fn();
   return { app, win, doc: win.document as Document };
 }
+
+/** "Für dich" on the waiting card with the reason panel ("↩ Nachbessern") open. */
+const fuerPanel = (app: any) => {
+  app._boardRenderFuer();
+  app._boardFuerOpen('grund');
+};
+const sendGrund = (doc: Document) =>
+  (doc.querySelector('.pb-fuer-text button[type=submit]') as HTMLButtonElement).click();
 
 const png = (win: any, name = 'a.png', size = 10) => {
   const f = new win.File(['x'], name, { type: 'image/png' });
@@ -71,10 +90,14 @@ const pick = (win: any, doc: Document, files: unknown[]) => {
 const ok = (data: unknown) => ({ ok: true, json: async () => ({ success: true, data }) });
 const urls = (win: any) => win.fetch.mock.calls.map((c: any[]) => c[0]);
 
-describe('pictures from Joe: Nachbessern panel', () => {
+/**
+ * The card no longer answers (K1): the reason panel with the picker lives in "Für dich"
+ * (board-fuerdich-ui.js, "↩ Nachbessern"). Same upload and limit rules, so the tests moved there.
+ */
+describe('pictures from Joe: reason panel in "Für dich"', () => {
   it('the picker takes png/jpeg/webp, several, no capture; tiles show blob URLs', () => {
     const { app, win, doc } = boot(async () => ok({}));
-    app._renderBoardDetail();
+    fuerPanel(app);
     const input = doc.querySelector('.pb-bild input[type=file]') as HTMLInputElement;
     expect(input.accept).toBe('image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp');
     expect(input.multiple).toBe(true);
@@ -90,10 +113,10 @@ describe('pictures from Joe: Nachbessern panel', () => {
     const { app, win, doc } = boot(async (url) =>
       url.endsWith('/joe-bild') ? ok({ id: `id-${++n}`, mime: 'image/png', size: 1 }) : ok({ posted: { ok: true } })
     );
-    app._renderBoardDetail();
+    fuerPanel(app);
     pick(win, doc, [png(win, 'a.png'), png(win, 'b.png')]);
-    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'bei 0:13 noch sichtbar';
-    (doc.querySelector('.pb-btn.danger') as HTMLButtonElement).click();
+    (doc.getElementById('pbFuer-grund') as HTMLTextAreaElement).value = 'bei 0:13 noch sichtbar';
+    sendGrund(doc);
     await vi.waitFor(() => expect(win.fetch.mock.calls.length).toBe(3));
     expect(urls(win)).toEqual([`/api/board/${T}/joe-bild`, `/api/board/${T}/joe-bild`, `/api/board/${T}/klick`]);
     const first = win.fetch.mock.calls[0][1];
@@ -107,7 +130,7 @@ describe('pictures from Joe: Nachbessern panel', () => {
 
   it('a file without a type goes by its extension (Android file managers; review K7)', () => {
     const { app, win, doc } = boot(async () => ok({}));
-    app._renderBoardDetail();
+    fuerPanel(app);
     const untyped = (name: string) => {
       const f = new win.File(['x'], name, { type: '' });
       Object.defineProperty(f, 'size', { value: 10 });
@@ -128,16 +151,16 @@ describe('pictures from Joe: Nachbessern panel', () => {
         ? { ok: false, status: 409, json: async () => ({ success: false, error: 'veraltet' }) }
         : ok({ posted: { ok: true } });
     });
-    app._renderBoardDetail();
+    fuerPanel(app);
     pick(win, doc, [png(win, 'a.png')]);
-    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'noch sichtbar';
-    (doc.querySelector('.pb-btn.danger') as HTMLButtonElement).click();
+    (doc.getElementById('pbFuer-grund') as HTMLTextAreaElement).value = 'noch sichtbar';
+    sendGrund(doc);
     await vi.waitFor(() => expect(klicks).toBe(1));
-    // A failed click re-renders the board (mocked here): draw the panel again, the draft survives.
+    // A failed click re-renders the board (mocked here) and "Für dich" draws the panel again, the draft survives.
     await vi.waitFor(() => expect(app._renderBoard).toHaveBeenCalled());
-    app._renderBoardDetail();
-    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'noch sichtbar';
-    (doc.querySelector('.pb-btn.danger') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(doc.getElementById('pbFuer-grund')).not.toBeNull());
+    (doc.getElementById('pbFuer-grund') as HTMLTextAreaElement).value = 'noch sichtbar';
+    sendGrund(doc);
     await vi.waitFor(() => expect(klicks).toBe(2));
     expect(n).toBe(2);
     expect(JSON.parse(win.fetch.mock.calls.at(-1)[1].body).bilder).toEqual(['id-2']);
@@ -146,26 +169,29 @@ describe('pictures from Joe: Nachbessern panel', () => {
   it('an upload older than 50 minutes is sent again before the klick (review K3)', async () => {
     let n = 0;
     const { app, win, doc } = boot(async (url) => (url.endsWith('/joe-bild') ? ok({ id: `id-${++n}` }) : ok({})));
-    app._renderBoardDetail();
+    fuerPanel(app);
     pick(win, doc, [png(win, 'a.png')]);
     const draft = Object.values(app._board.bildDrafts)[0] as { items: { id?: string; at?: number }[] };
     draft.items[0].id = 'alt';
     draft.items[0].at = Date.now() - 51 * 60 * 1000;
-    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'x';
-    (doc.querySelector('.pb-btn.danger') as HTMLButtonElement).click();
+    (doc.getElementById('pbFuer-grund') as HTMLTextAreaElement).value = 'x';
+    sendGrund(doc);
     await vi.waitFor(() => expect(urls(win).filter((u: string) => u.endsWith('/klick'))).toHaveLength(1));
     expect(JSON.parse(win.fetch.mock.calls.at(-1)[1].body).bilder).toEqual(['id-1']);
   });
 
-  it('Abnehmen carries the pictures too', async () => {
+  it('Abnehmen in "Für dich" carries no pictures (they go with "Zurückgeben")', async () => {
     const { app, win, doc } = boot(async (url) => (url.endsWith('/joe-bild') ? ok({ id: 'i1' }) : ok({})));
-    app._renderBoardDetail();
+    fuerPanel(app);
     pick(win, doc, [png(win)]);
-    const abn = doc.querySelector('.pb-btn.primary') as HTMLButtonElement;
+    const abn = doc.getElementById('pbFuerApprove') as HTMLButtonElement;
     abn.click();
     abn.click();
     await vi.waitFor(() => expect(urls(win)).toContain(`/api/board/${T}/klick`));
-    expect(JSON.parse(win.fetch.mock.calls.at(-1)[1].body)).toMatchObject({ art: 'abnahme', bilder: ['i1'] });
+    expect(urls(win)).not.toContain(`/api/board/${T}/joe-bild`);
+    const body = JSON.parse(win.fetch.mock.calls.at(-1)[1].body);
+    expect(body).toMatchObject({ art: 'abnahme', ort: 'Board (Für dich)' });
+    expect(body.bilder).toBeUndefined();
   });
 
   it('a failed upload sends nothing and says why', async () => {
@@ -174,10 +200,10 @@ describe('pictures from Joe: Nachbessern panel', () => {
       status: 413,
       json: async () => ({ success: false, error: 'Bild zu groß' }),
     }));
-    app._renderBoardDetail();
+    fuerPanel(app);
     pick(win, doc, [png(win)]);
-    (doc.getElementById('pbReason') as HTMLTextAreaElement).value = 'Grund';
-    const send = doc.querySelector('.pb-btn.danger') as HTMLButtonElement;
+    (doc.getElementById('pbFuer-grund') as HTMLTextAreaElement).value = 'Grund';
+    const send = doc.querySelector('.pb-fuer-text button[type=submit]') as HTMLButtonElement;
     send.click();
     await vi.waitFor(() => expect(app._boardToast).toHaveBeenCalled());
     expect(urls(win)).toEqual([`/api/board/${T}/joe-bild`]);
@@ -190,7 +216,7 @@ describe('pictures from Joe: Nachbessern panel', () => {
 
   it('at most 6 pictures, nothing over 10 MB, only png/jpeg/webp', () => {
     const { app, win, doc } = boot(async () => ok({}));
-    app._renderBoardDetail();
+    fuerPanel(app);
     pick(
       win,
       doc,
@@ -200,7 +226,7 @@ describe('pictures from Joe: Nachbessern panel', () => {
     expect(app._boardToast).toHaveBeenCalledWith('Höchstens 6 Bilder.');
     expect((doc.querySelector('.pb-bild-btn') as HTMLButtonElement).disabled).toBe(true);
     const fresh = boot(async () => ok({}));
-    fresh.app._renderBoardDetail();
+    fuerPanel(fresh.app);
     pick(fresh.win, fresh.doc, [png(fresh.win, 'big.png', 10 * 1024 * 1024 + 1)]);
     expect(fresh.doc.querySelectorAll('.pb-bild-tile').length).toBe(0);
     expect(fresh.app._boardToast).toHaveBeenCalledWith('Das Bild ist größer als 10 MB.');
@@ -210,8 +236,8 @@ describe('pictures from Joe: Nachbessern panel', () => {
 
   it('paste of an image goes into the draft; pasted text is left alone', () => {
     const { app, win, doc } = boot(async () => ok({}));
-    app._renderBoardDetail();
-    const ta = doc.getElementById('pbReason')!;
+    fuerPanel(app);
+    const ta = doc.getElementById('pbFuer-grund')!;
     const file = png(win, 'clip.png');
     const ev = new win.Event('paste', { bubbles: true, cancelable: true });
     (ev as any).clipboardData = { items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] };
@@ -227,9 +253,9 @@ describe('pictures from Joe: Nachbessern panel', () => {
 
   it('removing a tile revokes its URL; the draft survives a re-render', () => {
     const { app, win, doc } = boot(async () => ok({}));
-    app._renderBoardDetail();
+    fuerPanel(app);
     pick(win, doc, [png(win, 'a.png'), png(win, 'b.png')]);
-    app._renderBoardDetail();
+    app._boardRenderFuer();
     expect(doc.querySelectorAll('.pb-bild-tile').length).toBe(2);
     (doc.querySelector('.pb-bild-x') as HTMLButtonElement).click();
     expect(win.URL.revokeObjectURL).toHaveBeenCalledWith('blob:a.png');

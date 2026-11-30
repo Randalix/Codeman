@@ -243,6 +243,9 @@ async function boot(map: typeof karte = karte) {
   });
   win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: {} }) }));
   app.openBoard();
+  // The overview levels (Stufe 1/2) have no tab and no way in any more (K1); `zielAlt` keeps their code
+  // reachable here until K4b removes it. test/board-konsolidierung-k1.test.ts covers the new way in.
+  app._board.zielAlt = true;
   const tick = async () => {
     for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
   };
@@ -256,8 +259,10 @@ async function boot(map: typeof karte = karte) {
     (typeof sel === 'string' ? (doc.querySelector(sel) as HTMLElement) : (sel as HTMLElement)).click();
     await tick();
   };
-  const toProjekt = async () =>
-    click([...doc.querySelectorAll('#pbViews button')].find((b) => b.textContent === 'Projekt')!);
+  const toProjekt = async () => {
+    app._boardSetView('projekt');
+    await tick();
+  };
   const hidden = (id: string) => (doc.getElementById(id) as HTMLElement).hidden;
   return { app, doc, key, click, toProjekt, hidden, tick };
 }
@@ -424,9 +429,11 @@ describe('Zielkarte', () => {
     expect(keys.sort()).toEqual(['release', 'welt']);
   });
 
-  it('"im Projekt zeigen" opens the map at the card\'s area with its tile marked', async () => {
-    const { doc, click } = await boot();
-    await click('.pb-fuer-link');
+  it("the old focus (zielFokus) opens the map at the card's area with its tile marked (code kept until K4b)", async () => {
+    const { app, doc, tick } = await boot();
+    app._board.zielFokus = { task: U(1), bereich: 'welt', meilenstein: 'verkehr' };
+    app._boardSetView('projekt');
+    await tick();
     expect(doc.querySelector('#pbKrumen [aria-pressed="true"]')!.textContent).toBe('2 Meilensteine');
     expect((doc.querySelector('.pb-tk.fokus') as HTMLElement).dataset.n).toBe(U(1));
   });

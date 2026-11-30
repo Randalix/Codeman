@@ -161,11 +161,18 @@ describe('folders in the tree: what shows', () => {
   });
 
   it('folder row: proposal mark, counts, waits for you; "? prüfen"; ↗ row under the point; text only', async () => {
-    const { doc } = await boot();
+    const { app, doc } = await boot();
+    // The number is the mark `● n` every row carries, counted in the browser from the cards that wait
+    // (board-baum-ui.js _boardBaumWartet), no longer the server's `wartet` of the folder.
+    app._boardWartendeTasks = () => new Set([U(2)]);
+    app._renderBoard();
     const z = row(doc, 'ordner:ziele');
     expect(z.querySelector('.pb-ord-vorschlag')!.textContent).toBe('Vorschlag');
     expect(z.textContent).toContain('3 drin · 3 offen');
-    expect(z.textContent).toContain('1 wartet auf dich');
+    const marke = z.querySelector('.pb-baum-wartet') as HTMLElement;
+    expect(marke.textContent).toBe('● 1');
+    expect(marke.title).toBe('1 Karte wartet auf dich');
+    expect(z.textContent).not.toContain('wartet auf dich ');
     expect(z.querySelector('.pb-baum-t')!.textContent).toBe('Ziele <b>x</b>');
     expect(z.querySelector('b')).toBeNull();
     expect(row(doc, `karte:${U(1)}`).querySelector('.pb-ord-pruefen')!.textContent).toBe('? prüfen');

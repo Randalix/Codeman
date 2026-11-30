@@ -393,13 +393,14 @@ describe('"Für dich" start view', () => {
     expect(app._board.fuerZurueck[19].id).toBe('x24');
   });
 
-  it('"im Projekt zeigen" switches to the project view with the card selected', async () => {
+  it('"im Baum zeigen" asks the tree for the card\'s node (the project view is gone; test/board-konsolidierung-k1.test.ts walks the real tree)', async () => {
     const { app, doc } = await boot();
+    app._boardBaumZeigenKarte = vi.fn(async () => {});
+    expect((doc.querySelector('.pb-fuer-link') as HTMLAnchorElement).textContent).toBe('im Baum zeigen →');
     (doc.querySelector('.pb-fuer-link') as HTMLAnchorElement).click();
-    expect(app._board.view).toBe('projekt');
-    expect(app._board.zielFokus).toEqual({ task: U(1), bereich: 'welt', meilenstein: 'sicher' });
-    expect((doc.getElementById('pbFuer') as HTMLElement).hidden).toBe(true);
-    expect((doc.getElementById('pbApp') as HTMLElement).hidden).toBe(false);
+    expect(app._boardBaumZeigenKarte).toHaveBeenCalledWith(U(1));
+    expect(app._board.view).not.toBe('projekt');
+    expect(app._board.zielFokus).toBeUndefined();
   });
 });
 
