@@ -1195,10 +1195,13 @@ export async function agentBoardEntscheid(deps: AgentDeps, o: BoardEntscheidOpti
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
   const d = res.json.data as { entscheid: Entscheid; neu: boolean };
   if (deps.json) deps.io.out(JSON.stringify(d));
-  else
+  else {
+    // The id first, so a chain (`ersetzt`) or a --joe-ref can name it without a lookup (Welt via BK d680d0d3).
     deps.io.out(
-      `${GLYPH.ok} ${d.neu ? 'Entscheid erfasst' : 'gab es schon'} (${pr.projekt}, ${d.entscheid.art}, ${d.entscheid.quelle}): „${d.entscheid.wortlaut.slice(0, 80)}“`
+      `${GLYPH.ok} entscheid:${d.entscheid.id} ${d.neu ? 'erfasst' : 'gab es schon'} (${pr.projekt}, ${d.entscheid.art}, ${d.entscheid.quelle}): „${d.entscheid.wortlaut.slice(0, 80)}“`
     );
+    deps.io.out(`  Ersetzt sie eine ältere: board beziehung entscheid:${d.entscheid.id} ersetzt entscheid:<alt>`);
+  }
   return BOARD_EXIT.ok;
 }
 
