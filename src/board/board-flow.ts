@@ -190,6 +190,11 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         };
       continue;
     }
+    // A quiet server note (a refused milestone) shows with the notes but is no activity (Review K5).
+    if (e.station === 'notiz' && e.leise) {
+      notes.push(e);
+      continue;
+    }
     lastActivity = e.ts;
     if (e.station === 'notiz') {
       notes.push(e);

@@ -219,6 +219,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         station: 'notiz',
         text: `abgelehnt: ${teile.join(', ')} durch ${name}`,
         autor: { session: from, name },
+        leise: true,
       });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
     } catch {

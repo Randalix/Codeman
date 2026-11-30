@@ -220,6 +220,8 @@ export interface BoardEntry {
   post?: string;
   /** zugestellt: a re-send after the earlier post expired unread. */
   erneut?: boolean;
+  /** notiz written by the server (a refused milestone): shown with the notes, no activity (Review K5). */
+  leise?: boolean;
   /** projekt: the card moved from one project folder to another. */
   wechsel?: { von: string; nach: string };
   /** karte: the head of a card the board owns (board-karte.ts). */
@@ -681,6 +683,7 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   if (uuidList(e.kids)) entry.kids = [...e.kids];
   if (typeof e.post === 'string' && UUID_RE.test(e.post)) entry.post = e.post;
   if (e.erneut === true) entry.erneut = true;
+  if (e.leise === true && entry.station === 'notiz') entry.leise = true;
   if (
     e.wechsel &&
     typeof e.wechsel === 'object' &&
@@ -738,6 +741,7 @@ export interface AppendInput {
   kids?: string[];
   post?: string;
   erneut?: boolean;
+  leise?: boolean;
   /** The project folder for a card's FIRST write (ignored once the card has a folder). */
   projekt?: string;
   /** The card's own state (board-karte.ts); each only with its station. */
@@ -1281,6 +1285,10 @@ export class BoardStore {
       entry.post = input.post;
     }
     if (input.erneut) entry.erneut = true;
+    if (input.leise) {
+      if (input.station !== 'notiz') throw new BoardInputError('leise only with notiz');
+      entry.leise = true;
+    }
     if (input.station === 'projekt') {
       if (!input.wechsel) throw new BoardInputError('projekt needs von and nach');
       entry.wechsel = { von: input.wechsel.von, nach: input.wechsel.nach };

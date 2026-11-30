@@ -117,6 +117,19 @@ describe('BoardRateLimiter', () => {
 describe('deriveFlow', () => {
   const now = () => clock;
 
+  it('Review K5: a quiet server note (refused milestone) shows with the notes but is no activity; leise only with notiz', () => {
+    add('ursache', 'U');
+    const vorher = deriveFlow(store.read(T1), { now: now() }).lastActivity;
+    const { entry } = add('notiz', 'abgelehnt: Meilenstein keiner → l6-10 durch level-w5', { leise: true });
+    expect(store.read(T1).at(-1)).toMatchObject({ id: entry.id, leise: true });
+    const f = deriveFlow(store.read(T1), { now: now() });
+    expect(f.notes.map((e) => e.id)).toEqual([entry.id]);
+    expect(f.lastActivity).toBe(vorher);
+    add('notiz', 'laut');
+    expect(deriveFlow(store.read(T1), { now: now() }).lastActivity).not.toBe(vorher);
+    expect(() => add('befund', 'B', { leise: true })).toThrow(/leise only with notiz/);
+  });
+
   it('shows placeholders; complete evidence waits for the request; only the request opens the decision', () => {
     add('ursache', 'U');
     let f = deriveFlow(store.read(T1), { now: now() });

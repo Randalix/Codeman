@@ -1438,6 +1438,7 @@ describe('board milestones (meilenstein) and the project map', () => {
       expect(notiz()[0]).toMatchObject({
         text: 'abgelehnt: Meilenstein keiner → l6-10 durch level-w5',
         autor: { session: 'cccccccc-3333-4333-8333-333333333333', name: 'level-w5' },
+        leise: true,
       });
       h.clock.t += 10 * 60_000;
       vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000);
