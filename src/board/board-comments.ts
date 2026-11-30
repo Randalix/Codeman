@@ -34,6 +34,8 @@ export interface BoardKommentar {
   /** The agent session that wrote it; null = a board click (Joe, by the UI's own marking). */
   autor: BoardAuthor | null;
   quelle?: 'browser-ui' | 'api';
+  /** How the click came: domain or local (Review Spieltest 1, K1). */
+  weg?: 'domain' | 'lokal';
   /** Paths of the pictures attached to it (Joe's, kept in the board's own store). */
   bilder?: string[];
   /** The entry's refs as stored (pictures carry `kopie`); always an array. */
@@ -78,9 +80,13 @@ export function herkunft(e: {
   autor?: BoardAuthor | null;
   klick?: { quelle?: string; weg?: string } | null;
   quelle?: string;
+  weg?: string;
 }): string {
   if (e.autor) return `Herkunft: Session ${e.autor.name}`;
-  return (e.quelle ?? e.klick?.quelle) === 'browser-ui' ? 'Herkunft: Joe (Browser)' : 'Herkunft: nicht Joe (API)';
+  const wer = (e.quelle ?? e.klick?.quelle) === 'browser-ui' ? 'Herkunft: Joe (Browser)' : 'Herkunft: nicht Joe (API)';
+  // The way the click came (domain or local), for comments too (Review Spieltest 1, K1).
+  const weg = e.weg ?? e.klick?.weg;
+  return weg ? `${wer} · ${weg}` : wer;
 }
 
 /** Every comment on a card, oldest first, with answers, delivery and status. */
@@ -98,7 +104,7 @@ export function deriveComments(entries: readonly BoardEntry[]): BoardKommentar[]
         refs: e.refs,
         ref: e.ref ?? null,
         autor: e.autor,
-        ...(e.klick ? { quelle: e.klick.quelle } : {}),
+        ...(e.klick ? { quelle: e.klick.quelle, ...(e.klick.weg ? { weg: e.klick.weg } : {}) } : {}),
         ...(bilderPfade(e.refs).length
           ? {
               bilder: bilderPfade(e.refs),

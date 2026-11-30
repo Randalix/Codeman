@@ -67,7 +67,10 @@ export function letzteFaelligkeit(now: Date, minuten: number): Date {
 
 export interface KlickEintrag {
   task: string;
-  art: 'abnahme' | 'nachbessern';
+  /** pruefpunkt: Joe sent one check point back (station urteil, wert nachbessern; Review Prüfpunkte W2). */
+  art: 'abnahme' | 'nachbessern' | 'pruefpunkt';
+  /** pruefpunkt: which one (p1…). */
+  punkt?: string;
   ts: string;
   quelle: 'browser-ui' | 'api';
   /** Absent on clicks stored before the Leitplanke. */
@@ -88,13 +91,15 @@ export function sammleKlicks(store: BoardStore, von: Date, bis: Date): KlickEint
       continue;
     }
     for (const e of entries) {
-      if (e.station !== 'abnahme' && e.station !== 'nachbessern') continue;
+      const pruef = e.station === 'urteil' && e.urteil?.wert === 'nachbessern';
+      if (e.station !== 'abnahme' && e.station !== 'nachbessern' && !pruef) continue;
       if (!e.klick) continue;
       const t = Date.parse(e.ts);
       if (!(t > von.getTime() && t <= bis.getTime())) continue;
       out.push({
         task,
-        art: e.station,
+        art: pruef ? 'pruefpunkt' : (e.station as 'abnahme' | 'nachbessern'),
+        ...(pruef && e.urteil ? { punkt: e.urteil.punkt } : {}),
         ts: e.ts,
         quelle: e.klick.quelle,
         ...(e.klick.weg ? { weg: e.klick.weg } : {}),
@@ -182,6 +187,10 @@ export function formatListe(
   const nb = klicks.filter((k) => k.art === 'nachbessern').map(name);
   if (ab.length) teile.push(`${wann} abgenommen: ${ab.join(', ')}`);
   if (nb.length) teile.push(`${ab.length ? 'nachgebessert' : `${wann} nachgebessert`}: ${nb.join(', ')}`);
+  const pp = klicks
+    .filter((k) => k.art === 'pruefpunkt')
+    .map((k) => name(k).replace(/^([^(]*?)( \(|$)/, `$1 ${(k.punkt ?? '').toUpperCase()}$2`));
+  if (pp.length) teile.push(`${teile.length ? 'Prüfpunkt zurück' : `${wann} Prüfpunkt zurück`}: ${pp.join(', ')}`);
   if (stimmt.length) {
     const namen = stimmt.map((x) => {
       const t = (x.name || x.knoten.slice(x.knoten.indexOf(':') + 1)).replace(/\s+/g, ' ').trim();

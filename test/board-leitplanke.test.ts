@@ -114,10 +114,23 @@ describe('click route stores weg', () => {
         aenderung: 'Kegel ohne Ringe',
         frage: 'Sind die Ringe weg?',
         refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie: up.json().data.kopie }],
+        pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [up.json().data.kopie.id] }],
       },
     });
     expect(res.statusCode).toBe(200);
-    return res.json().data.id as string;
+    const id = res.json().data.id as string;
+    // Joe's ok on the one check point, straight into the store: these tests are about the click's way.
+    store.append({
+      task: T1,
+      station: 'urteil',
+      text: 'p1 ok',
+      autor: null,
+      ort: 'Board',
+      ref: id,
+      urteil: { punkt: 'p1', wert: 'ok' },
+      klick: { quelle: 'browser-ui', weg: 'domain' },
+    });
+    return id;
   };
   const click = (headers: Record<string, string>, remoteAddress: string, anfrage: string) =>
     app.inject({

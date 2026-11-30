@@ -199,6 +199,8 @@ const KARTEN_STATIONEN = new Set([
   'erledigt',
   'kommentar',
   'antwort',
+  // Joe's verdict on a check point (Review Prüfpunkte W2): a click, joeKlick only from the browser.
+  'urteil',
 ]);
 const KOMMENTAR = new Set(['kommentar', 'antwort']);
 
@@ -310,7 +312,11 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
     for (const e of liste) {
       const antwort = e.station === 'entschieden' && !!e.wahl;
       const art: VerlaufArt =
-        e.station === 'abnahme' || e.station === 'nachbessern' ? 'klick' : antwort ? 'board-entscheidung' : 'karte';
+        e.station === 'abnahme' || e.station === 'nachbessern' || e.station === 'urteil'
+          ? 'klick'
+          : antwort
+            ? 'board-entscheidung'
+            : 'karte';
       const browser = e.klick?.quelle === 'browser-ui';
       const joeKlick = KOMMENTAR.has(e.station) ? browser && e.autor === null : browser;
       const text = antwort ? (e.wahl?.text ?? '') : e.text;

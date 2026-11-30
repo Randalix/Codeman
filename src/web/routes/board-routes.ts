@@ -53,6 +53,7 @@ import {
   NO_FLOW_STATION_SET,
   MAX_PRUEFPUNKTE,
   normalizePruefpunkte,
+  normalizeUrteil,
   normalizeTeile,
   sniffOk,
   textProblem,
@@ -72,7 +73,7 @@ import type {
   BoardSessionView,
   ResolveResult,
 } from '../../board/board-service.js';
-import { deriveFlow } from '../../board/board-flow.js';
+import { deriveFlow, pruefStand, type FlowPruefpunkt } from '../../board/board-flow.js';
 import { cardProjekt } from '../../board/board-projects.js';
 import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
 import { startPunkte } from '../../board/board-punkte.js';
@@ -872,6 +873,24 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   // A card's milestone and "folgt aus" cards (`board meilenstein`): the provisional source until
   // Taskwarrior delivers milestones (tag meilenstein + depends). Any session; the newest counts.
   // Joe from the board too (the map's "+ Aufgabe": the draft shows in its column at once), as Board.
+  /** Owner (the card's session, or its creator while it has none), lead of its department, or coordinator. */
+  const darfMeilenstein = (card: BoardCard, from: string): boolean => {
+    if (card.owner?.session?.id === from) return true;
+    const entries = deps.store.read(card.task);
+    const z = deriveKarte(entries);
+    const owner = z?.zustaendig
+      ? z.zustaendig.session
+      : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
+    if (owner === from) return true;
+    if (deps.service.istKoordinator(card.projekt, from)) return true;
+    if (!card.abt) return false;
+    const p = deps.service.projects().list.find((x) => x.key === card.projekt);
+    return (p?.bereiche ?? []).some(
+      (b) =>
+        (b.key === card.abt || b.abteilungen.includes(card.abt as string)) &&
+        deps.service.istLeitung(card.projekt, b.key, from)
+    );
+  };
   app.post('/api/board/:task/meilenstein', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
     const from = caller(req);
@@ -902,6 +921,18 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
     const card = det.card;
     const projekt = deps.service.projects().list.find((p) => p.key === card.projekt);
+    // Who sets a card's milestone (Joe, BK 2cff1807): its owner, the lead of its department, the
+    // coordinator, or the board. Anyone else gets 409 and the attempt goes to the server log.
+    if (from && !darfMeilenstein(card, from)) {
+      console.warn(
+        `[board] meilenstein verweigert: ${ctx.sessions.get(from)?.name ?? from.slice(0, 8)} (${from.slice(0, 8)}) auf Karte ${card.task.slice(0, 8)} (${card.projekt}, Abteilung ${card.abt ?? '–'}): ${JSON.stringify({ meilenstein: body.meilenstein, folgt: body.folgt })}`
+      );
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        `milestone of this card: its owner (${card.owner?.name ?? 'none'}), the lead of ${card.abt ?? 'its department'} or the coordinator of ${card.projekt} (${deps.service.koordinatorOf(card.projekt)?.name ?? 'none in board.json'})`
+      );
+    }
     if (body.meilenstein !== undefined && body.meilenstein !== null) {
       // A milestone of board.json, or one only punkte.jsonl knows (`board punkt --art meilenstein`; a
       // sub-point is no milestone, not even a topic one).
@@ -1305,11 +1336,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'art must be abnahme or nachbessern');
     }
     const ort = typeof body.ort === 'string' && body.ort.trim() ? body.ort.trim().slice(0, 60) : 'Board';
-    const grund = typeof body.text === 'string' ? body.text.trim() : '';
-    if (body.art === 'nachbessern' && !grund) {
-      reply.code(400);
-      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'nachbessern needs a reason');
-    }
+    let grund = typeof body.text === 'string' ? body.text.trim() : '';
     const detail = await deps.service.detail(typed);
     if (!('card' in detail)) {
       const e = resolveError(detail as Exclude<ResolveResult, { task: string }>);
@@ -1358,6 +1385,25 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         'a newer approval request arrived since this view: reload and look again'
       );
     }
+    // Check points (vertrag-pruefpunkte §4): approved only once every point is ok; a rework without
+    // a reason takes it from the verdicts.
+    const punkte = now.nodes.find((n) => n.id === openId)?.pruefpunkte;
+    const stand = pruefStand(punkte);
+    if (body.art === 'abnahme' && stand.nichtOk.length) {
+      joeBilder.release(bilder.ids);
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        `noch nicht alle Prüfpunkte ok (${stand.ok} von ${stand.n}): ${nichtOkText(punkte ?? [])}`
+      );
+    }
+    if (body.art === 'nachbessern' && !grund) grund = nachbessernAusUrteilen(punkte ?? []);
+    if (body.art === 'nachbessern' && !grund) {
+      joeBilder.release(bilder.ids);
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'nachbessern needs a reason');
+    }
+    const standZeile = stand.n ? ` (Prüfpunkte: ${standText(punkte ?? [])})` : '';
     try {
       const { entry } = deps.store.append({
         task: card.task,
@@ -1401,10 +1447,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         // agent-set `titel` must not speak in a board click.
         const titel = card.twMissing ? '' : ` „${card.title}“`;
         const ereignis = `Ereignis ${entry.id.slice(0, 8)}`;
-        const head =
-          body.art === 'nachbessern'
-            ? `[Board-Klick] Nachbessern für Task ${card.task.slice(0, 8)}${titel} (${ereignis}): ${grund}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`
-            : `[Board-Klick] Abgenommen: Task ${card.task.slice(0, 8)}${titel} (${ereignis})${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`;
+        const kopf = (art: string) =>
+          art === 'nachbessern'
+            ? `Nachbessern für Task ${card.task.slice(0, 8)}${titel} (${ereignis})${standZeile}: ${grund}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`
+            : `Abgenommen: Task ${card.task.slice(0, 8)}${titel} (${ereignis})${standZeile}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`;
+        const head = `[Board-Klick] ${kopf(body.art)}`;
         const tail = `${herkunft(entry)}; ${KONSOLE_HINWEIS}. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
         const owner = card.owner?.session;
         if (owner) posted = postTo(owner.id, head + `(${tail})`, deps);
@@ -1415,7 +1462,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
             const why = !owner
               ? `Owner ${card.owner?.name ?? '?'} hat keine Codeman-Session`
               : `Owner ${card.owner?.name} ${owner.status === 'sleep' ? 'schläft' : 'ist offline'}, der Post wartet in dessen Mailbox`;
-            cc = postTo(k.id, head + `(cc Koordinator: ${why}. ${tail})`, deps);
+            // The coordinator's copy says what it is (Review Spieltest 1, K3): for his knowledge, nothing to approve.
+            cc = postTo(
+              k.id,
+              `[Board-Klick, Kopie zur Kenntnis] ${kopf(body.art)}` + `(cc Koordinator: ${why}. ${tail})`,
+              deps
+            );
           }
         }
       }
@@ -1437,6 +1489,106 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       };
     } catch (err) {
       joeBilder.release(bilder.ids); // a no-op once the entry named them
+      return storeError(err, reply);
+    }
+  });
+
+  // Joe's verdict on one check point of the open request (vertrag-pruefpunkte §4): the same gates as a click.
+  app.post('/api/board/:task/urteil', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const body = (req.body ?? {}) as {
+      anfrage?: unknown;
+      punkt?: unknown;
+      wert?: unknown;
+      text?: unknown;
+      ort?: unknown;
+    };
+    if (parentHeader(req)) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'an agent session cannot judge check points: board clicks are for Joe in the browser'
+      );
+    }
+    const urteil = normalizeUrteil({ punkt: body.punkt, wert: body.wert, text: body.text });
+    if ('error' in urteil) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, urteil.error);
+    }
+    const detail = await deps.service.detail(typed);
+    if (!('card' in detail)) {
+      const e = resolveError(detail as Exclude<ResolveResult, { task: string }>);
+      reply.code(e.code);
+      return e.body;
+    }
+    const { card } = detail;
+    const openId = detail.flow.waitNodeId;
+    if (!openId || body.anfrage !== openId) {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        openId ? 'a newer approval request arrived since this view: reload and look again' : 'no open approval request'
+      );
+    }
+    const punkte = detail.flow.nodes.find((n) => n.id === openId)?.pruefpunkte ?? [];
+    const punkt = punkte.find((x) => x.id === urteil.punkt);
+    if (!punkt) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, `this request has no check point ${urteil.punkt}`);
+    }
+    const weg = klickWeg(req.raw.socket.remoteAddress, req.headers.host);
+    if (!limiter.take(klickSchluessel(clickOrigin(req), weg))) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
+    }
+    // Re-check without an await before the append (a decision racing past the check above).
+    if (deriveFlow(deps.service.entriesFor(card.task)).waitNodeId !== openId) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'already decided: reload and look again');
+    }
+    const ort = typeof body.ort === 'string' && body.ort.trim() ? body.ort.trim().slice(0, 60) : 'Board';
+    const ua = req.headers['user-agent'];
+    try {
+      const { entry } = deps.store.append({
+        task: card.task,
+        station: 'urteil',
+        text: `${urteil.punkt} ${urteil.wert}${urteil.text ? `: ${urteil.text}` : ''}`,
+        autor: null,
+        ort,
+        ref: openId,
+        urteil,
+        klick: { quelle: clickOrigin(req), weg, ...(typeof ua === 'string' ? { ua } : {}), ip: req.ip },
+      });
+      const jetzt =
+        deriveFlow(deps.service.entriesFor(card.task)).nodes.find((n) => n.id === openId)?.pruefpunkte ?? [];
+      // Only a rework goes out at once (Review O1); ok and offen show as the state in the closing line.
+      let posted: PostResult | null = null;
+      let cc: PostResult | null = null;
+      if (urteil.wert === 'nachbessern') {
+        const titel = card.twMissing ? '' : ` „${card.title}“`;
+        const line = `Task ${card.task.slice(0, 8)}${titel} ${urteil.punkt.toUpperCase()} „${kurz(punkt.text, 60)}“: nachbessern${urteil.text ? ` – ${urteil.text}` : ''} (Ereignis ${entry.id.slice(0, 8)}; ${standText(jetzt)}) | ${herkunft(entry)}; keine Freigabe für Merge/Deploy/Löschen.`;
+        const owner = card.owner?.session;
+        if (owner) posted = postTo(owner.id, `[Board-Prüfpunkt] ${line}`, deps);
+        if (!owner || owner.status === 'sleep' || owner.status === 'gone') {
+          const k = deps.koordinator?.(cardProjekt(card));
+          if (k && k.id !== owner?.id) cc = postTo(k.id, `[Board-Prüfpunkt, Kopie zur Kenntnis] ${line}`, deps);
+        }
+      }
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+      return {
+        success: true,
+        data: {
+          id: entry.id,
+          punkt: urteil.punkt,
+          wert: urteil.wert,
+          stand: pruefStand(jetzt),
+          quelle: entry.klick?.quelle,
+          weg: entry.klick?.weg,
+          posted,
+          cc,
+        },
+      };
+    } catch (err) {
       return storeError(err, reply);
     }
   });
@@ -1481,6 +1633,42 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       take: (key) => limiter.take(key),
       caller,
     });
+}
+
+const kurz = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+
+/** The points not ok yet, for the 409 of an approval: "p2 nachbessern, p3 offen". */
+export function nichtOkText(punkte: readonly FlowPruefpunkt[]): string {
+  return punkte
+    .filter((p) => p.urteil?.wert !== 'ok')
+    .map((p) => `${p.id} ${p.urteil?.wert ?? 'offen'}`)
+    .join(', ');
+}
+
+/** Where the points stand in one line: "3 ok" or "1 ok, 1 nachbessern, 1 offen". */
+export function standText(punkte: readonly FlowPruefpunkt[]): string {
+  const st = pruefStand(punkte);
+  const offen = st.n - st.ok - st.nachbessern;
+  return [
+    st.ok ? `${st.ok} ok` : '',
+    st.nachbessern ? `${st.nachbessern} nachbessern` : '',
+    offen ? `${offen} offen` : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
+/** A rework's reason from the verdicts (no reason typed): "P2 nachbessern: <text>; P3 offen", at most 2000 characters (Review K3). */
+export function nachbessernAusUrteilen(punkte: readonly FlowPruefpunkt[]): string {
+  const teile = punkte
+    .filter((p) => p.urteil?.wert === 'nachbessern' || p.urteil?.wert === 'offen' || !p.urteil)
+    .map((p) => {
+      const id = p.id.toUpperCase();
+      if (p.urteil?.wert === 'nachbessern') return `${id} nachbessern: ${kurz(p.urteil.text ?? p.text, 300)}`;
+      return `${id} offen (${kurz(p.text, 80)})`;
+    });
+  if (!punkte.some((p) => p.urteil?.wert === 'nachbessern' || p.urteil?.wert === 'offen')) return '';
+  return kurz(teile.join('; '), 2000);
 }
 
 export interface PostResult {

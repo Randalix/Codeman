@@ -5,7 +5,7 @@
  * clicks never from a session, with origin (browser UI vs API), user agent and IP recorded;
  * rework posts to the owner's mailbox; a second approval is refused.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs';
@@ -124,7 +124,7 @@ describe('board routes', () => {
       payload: { station, text, refs },
     });
   /** The agent's approval request with one stored picture; returns its id. */
-  const ask = async (aenderung = 'Kegel ohne Ringe', frage = 'Sind die Ringe weg?', code = 200) => {
+  const ask = async (aenderung = 'Kegel ohne Ringe', frage = 'Sind die Ringe weg?', code = 200, ok = true) => {
     const m = multipartFile('l6.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
     const up = await h.app.inject({
       method: 'POST',
@@ -137,10 +137,28 @@ describe('board routes', () => {
       method: 'POST',
       url: '/api/board/3f2a/anfrage',
       headers: asAgent,
-      payload: { aenderung, frage, refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }] },
+      payload: {
+        aenderung,
+        frage,
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }],
+        pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [kopie.id] }],
+      },
     });
     expect(res.statusCode).toBe(code);
-    return res.json().data?.id as string;
+    const id = res.json().data?.id as string;
+    // Joe's ok on the one check point (straight into the store, no click budget): approval stays possible.
+    if (id && ok)
+      h.store.append({
+        task: T1,
+        station: 'urteil',
+        text: 'p1 ok',
+        autor: null,
+        ort: 'Board',
+        ref: id,
+        urteil: { punkt: 'p1', wert: 'ok' },
+        klick: { quelle: 'browser-ui', weg: 'domain' },
+      });
+    return id;
   };
   const fill = async () => {
     await entry('ursache', 'U');
@@ -169,7 +187,14 @@ describe('board routes', () => {
         method: 'POST',
         url,
         headers: asAgent,
-        payload: { aenderung: 'Strecken L6 bis L10', frage: 'Passen die Strecken?', refs, teile, ...extra },
+        payload: {
+          aenderung: 'Strecken L6 bis L10',
+          frage: 'Passen die Strecken?',
+          refs,
+          pruefpunkte: [{ text: 'Passt die Strecke L6?', bilder: [k1.id] }],
+          teile,
+          ...extra,
+        },
       });
     const bad = await send([{ name: 'L6', zustand: 'ok', bild: k2.id }]);
     expect(bad.statusCode).toBe(400);
@@ -371,9 +396,12 @@ describe('board routes', () => {
       .map((m) => m.text)
       .join('\n');
     expect(mail).toMatch(
-      new RegExp(`^\\[Board-Klick\\] Abgenommen: Task 3f2a91c0.*\\(Ereignis ${e.id.slice(0, 8)}\\)$`, 'm')
+      new RegExp(
+        `^\\[Board-Klick\\] Abgenommen: Task 3f2a91c0.*\\(Ereignis ${e.id.slice(0, 8)}\\) \\(Prüfpunkte: 1 ok\\)$`,
+        'm'
+      )
     );
-    expect(mail).toMatch(/Herkunft: Joe \(Browser\); Merge main, Play, Löschen nur an der Konsole\./);
+    expect(mail).toMatch(/Herkunft: Joe \(Browser\) · lokal; Merge main, Play, Löschen nur an der Konsole\./);
     const again = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
@@ -640,7 +668,8 @@ describe('board routes', () => {
       .unseen(KOORD)
       .map((m) => m.text)
       .join('\n');
-    expect(copy).toMatch(/^\[Board-Klick\] Nachbessern/);
+    // Review Spieltest 1, K3: the coordinator's copy says it is for his knowledge.
+    expect(copy).toMatch(/^\[Board-Klick, Kopie zur Kenntnis\] Nachbessern/);
     expect(copy).toMatch(/cc Koordinator: Owner welt-w2 schläft/);
     const card = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.card;
     expect(card).toMatchObject({ reworkOpen: true, owner: { session: { status: 'sleep' } } });
@@ -723,18 +752,21 @@ describe('board routes', () => {
           headers: { ...asAgent, 'content-type': m.contentType },
         })
       ).json().data.kopie;
-    const post = async (p: Record<string, unknown>, withPic = true) =>
-      h.app.inject({
+    const post = async (p: Record<string, unknown>, withPic = true) => {
+      const k = withPic ? await kopie() : null;
+      return h.app.inject({
         method: 'POST',
         url: '/api/board/3f2a/anfrage',
         headers: asAgent,
         payload: {
           aenderung: 'Kegel ohne Ringe',
           frage: 'Sind die Ringe weg?',
-          refs: withPic ? [{ art: 'datei', host: 'h', pfad: '/x/l6.png', kopie: await kopie() }] : [],
+          refs: k ? [{ art: 'datei', host: 'h', pfad: '/x/l6.png', kopie: k }] : [],
+          pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', ...(k ? { bilder: [k.id] } : {}) }],
           ...p,
         },
       });
+    };
     expect((await post({ aenderung: '' })).statusCode).toBe(400);
     expect((await post({ aenderung: 'x'.repeat(81) })).statusCode).toBe(400);
     expect((await post({ frage: 'Passt das' })).statusCode).toBe(400);
@@ -1018,7 +1050,7 @@ describe('board decisions (entscheidung)', () => {
       `[Board-Entscheidung] 3f2a91c0 Welche Farbe soll der Himmel nachts haben?: b) Schwarz mit Sternen (Ereignis ${h.store
         .read(T1)
         .find((e) => e.station === 'entschieden')!
-        .id.slice(0, 8)}) | Herkunft: Joe (Browser)`
+        .id.slice(0, 8)}) | Herkunft: Joe (Browser) · lokal`
     );
     d = await detail();
     expect(d.card.entscheidungenOffen).toBe(1);
@@ -1061,7 +1093,18 @@ describe('board decisions (entscheidung)', () => {
         aenderung: 'Kegel ohne Ringe',
         frage: 'Sind die Ringe weg?',
         refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }],
+        pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [kopie.id] }],
       },
+    });
+    h.store.append({
+      task: T1,
+      station: 'urteil',
+      text: 'p1 ok',
+      autor: null,
+      ort: 'Board',
+      ref: req.json().data.id,
+      urteil: { punkt: 'p1', wert: 'ok' },
+      klick: { quelle: 'browser-ui', weg: 'domain' },
     });
     const klick = await h.app.inject({
       method: 'POST',
@@ -1113,10 +1156,11 @@ describe('board milestones (meilenstein) and the project map', () => {
           neon: {
             tw_projekt: 'neon',
             bereiche: [
-              { key: 'welt', name: 'Welt', abteilungen: ['welt'], baut_auf: ['release'] },
+              { key: 'welt', name: 'Welt', abteilungen: ['welt'], baut_auf: ['release'], leitung: 'welt-chef' },
               { key: 'level', name: 'Level' },
               { key: 'release', name: 'Release' },
             ],
+            koordinator: 'gf',
             meilensteine: [
               { key: 'l6-10', bereich: 'level', name: 'Strecken L6–L10' },
               { key: 'sicher', bereich: 'welt', name: 'Karte sicher', status: 'fertig' },
@@ -1206,7 +1250,7 @@ describe('board milestones (meilenstein) and the project map', () => {
   it('a milestone on a task created a moment ago (not yet in the cache) is accepted', async () => {
     await h.app.inject({ method: 'GET', url: '/api/board' });
     const FRESH = 'f1f1f1f1-1111-4222-8333-444455556666';
-    h.twTasks.push({ uuid: FRESH, description: 'Neu', project: 'neon.welt', tags: ['problem'] });
+    h.twTasks.push({ uuid: FRESH, description: 'Neu', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' });
     h.clock.t += 6_000;
     const r = await setMs(FRESH, { meilenstein: 'l6-10', folgt: [T2] });
     expect(r.statusCode).toBe(200);
@@ -1215,6 +1259,34 @@ describe('board milestones (meilenstein) and the project map', () => {
     const c = await setMs(FRESH, { folgt: [] });
     expect(c.statusCode).toBe(200);
     expect(c.json().data.meilenstein).toEqual({ folgt: [] });
+  });
+
+  it('Joe (BK 2cff1807): only owner, lead of the card department, coordinator or the board set it; others 409, logged', async () => {
+    const base = h.ctx.sessions.get(AGENT) as unknown as Record<string, unknown>;
+    const as = (id: string, name: string) => {
+      h.ctx.sessions.set(id, { ...base, id, name } as never);
+      return { 'x-codeman-parent-session': id };
+    };
+    const fremd = as('cccccccc-3333-4333-8333-333333333333', 'level-w5');
+    const chef = as('bbbbbbbb-2222-4222-8222-222222222222', 'welt-chef');
+    const koord = as(KOORD, 'gf');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const r = await setMs('3f2a', { meilenstein: 'l6-10' }, fremd);
+      expect(r.statusCode).toBe(409);
+      expect(r.json().error).toMatch(/its owner \(welt-w2\), the lead of welt or the coordinator of neon \(gf\)/);
+      expect(warn.mock.calls.flat().join('\n')).toMatch(
+        /\[board\] meilenstein verweigert: level-w5 \(cccccccc\) auf Karte 3f2a91c0/
+      );
+      expect((await setMs('3f2a', { folgt: [T2] }, fremd)).statusCode).toBe(409);
+      expect(h.store.read(T1).some((e) => e.station === 'meilenstein')).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+    expect((await setMs('3f2a', { meilenstein: 'l6-10' })).statusCode).toBe(200); // owner
+    expect((await setMs('3f2a', { meilenstein: null }, chef)).statusCode).toBe(200); // lead of welt
+    expect((await setMs('3f2a', { meilenstein: 'l6-10' }, koord)).statusCode).toBe(200); // coordinator
+    expect((await setMs('3f2a', { meilenstein: null }, asUi)).statusCode).toBe(200); // the board
   });
 
   it('a Taskwarrior milestone task is not a card', async () => {

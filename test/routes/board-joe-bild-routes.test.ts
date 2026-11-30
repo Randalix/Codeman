@@ -132,10 +132,22 @@ describe('Joe pictures', () => {
         aenderung: 'Kegel ohne Ringe',
         frage: 'Sind die Ringe weg?',
         refs: [{ art: 'datei', host: 'h', pfad: '/x/l6.png', kopie: k }],
+        pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [k.id] }],
       },
     });
     expect(a.statusCode).toBe(200);
     open = a.json().data.id as string;
+    // Joe's ok on the check point (store, no click budget): these tests are about the pictures.
+    store.append({
+      task: T1,
+      station: 'urteil',
+      text: 'p1 ok',
+      autor: null,
+      ort: 'Board',
+      ref: open,
+      urteil: { punkt: 'p1', wert: 'ok' },
+      klick: { quelle: 'browser-ui', weg: 'domain' },
+    });
     return open;
   };
   const klick = (payload: Record<string, unknown>, headers: Record<string, string> = asUi) =>
