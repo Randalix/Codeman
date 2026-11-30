@@ -193,7 +193,11 @@ Object.assign(CodemanApp.prototype, {
     if (typ) pills.append(boardEl('span', 'pb-pill pb-lv-typ', typ));
     const key = bereich?.id?.startsWith('bereich:') ? bereich.id.slice(8) : null;
     const leitung = (this._board?.karte?.bereiche || []).find((x) => x.key === key)?.leitung ?? null;
-    if (leitung) pills.append(boardEl('span', 'pb-pill pb-lv-leitung', `Leitung ${leitung}`));
+    if (leitung) {
+      // The lead's NAME (board.json may hold an id), by the same role rule as "Zuständig" (board-ui.js boardRolleAnzeige).
+      const a = boardRolleAnzeige(leitung, this.sessions?.values?.());
+      pills.append(boardEl('span', 'pb-pill pb-lv-leitung', `Leitung ${a.name}${a.mehrdeutig ? ' (mehrdeutig)' : ''}`));
+    }
     if (d?.karten?.length) pills.append(boardEl('span', 'pb-pill pb-lv-karten', `${d.karten.length} Karten`));
     return pills;
   },

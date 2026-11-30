@@ -154,7 +154,7 @@ const sleep = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 async function seite(
   lesen: (f: string) => string,
   key: string,
-  opt: { karte?: boolean; zusatz?: string[]; ueberApi?: boolean } = {}
+  opt: { karte?: boolean; zusatz?: string[]; ueberApi?: boolean; leitung?: string } = {}
 ): Promise<string> {
   const dom = new JSDOM('<!doctype html><body><div id="problemBoard"><div id="pbToast"></div></div></body>', {
     url: 'http://localhost/',
@@ -175,7 +175,7 @@ async function seite(
     projekt: 'neon',
     karte: {
       projekt: 'neon',
-      bereiche: [{ key: 'level', name: 'Level', leitung: 'gameplay-leitung', meilensteine: [] }],
+      bereiche: [{ key: 'level', name: 'Level', leitung: opt.leitung ?? 'gameplay-leitung', meilensteine: [] }],
       ohneBereich: { meilensteine: [], karten: [] },
     },
     list: { cards: [], projekte: [{ key: 'neon', name: 'Neon', abteilungen: [] }] },
@@ -258,6 +258,17 @@ describe('the level page is the same, built from blocks or by the old method', (
     const nachher = await seite(neu, 'lv-07', { karte: false, zusatz: NEU_ZUSATZ, ueberApi: true });
     expect(vorher).toContain('Karte fehlt');
     if (vorher !== nachher) throw new Error(`DOM weicht ab, ${erstes(vorher, nachher)}`);
+  });
+  // The ONE allowed difference besides the switch (BK 4cf4c24f): board.json holds an id, the head says the id, now 8 characters.
+  it('with an id as lead the pill is the only difference, and it is not masked', async () => {
+    const id = '0aa31b5f-94ec-4d00-8a00-000000000000';
+    const vorher = (await seite(alt, 'lv-07', { leitung: id })).split('\n');
+    const nachher = (await seite(neu, 'lv-07', { zusatz: NEU_ZUSATZ, ueberApi: true, leitung: id })).split('\n');
+    expect(nachher).toHaveLength(vorher.length);
+    const abweichung = vorher.map((z, i) => [z, nachher[i]]).filter(([a, b]) => a !== b);
+    expect(abweichung).toEqual(
+      [[`"Leitung ${id}"`.padStart(0), '"Leitung 0aa31b5f"']].map(([a, b]) => [`        ${a}`, `        ${b}`])
+    );
   });
   it('the comparison can fail: another page differs', async () => {
     expect(await seite(neu, 'lv-07', { zusatz: NEU_ZUSATZ, ueberApi: true })).not.toBe(

@@ -165,15 +165,12 @@ Object.assign(CodemanApp.prototype, {
       p.append(boardEl('span', null, 'keine Leitung eingetragen'));
       return p;
     }
-    // The same role rule as the server (board-ui.js boardRolleTraeger): an id in board.json finds its session by prefix.
-    const treffer = boardRolleTraeger(leitung, this.sessions?.values?.());
-    const sess = treffer.length === 1 ? treffer[0] : null;
-    // The session's name; without a session an id is cut to 8 characters, a name stays as written.
-    const idForm = BOARD_ROLLEN_ID_RE.test(String(leitung).trim().toLowerCase());
+    // The same role rule as the server (board-ui.js): an id in board.json finds its session by prefix; the name is shown.
+    const a = boardRolleAnzeige(leitung, this.sessions?.values?.());
     const owner = {
-      name: sess ? sess.name || String(sess.id).slice(0, 8) : idForm ? String(leitung).trim().slice(0, 8) : leitung,
-      ...(sess ? { session: { id: sess.id, name: sess.name, status: sess.status } } : {}),
-      ...(treffer.length > 1 ? { mehrdeutig: treffer.length } : {}),
+      name: a.name,
+      ...(a.session ? { session: a.session } : {}),
+      ...(a.mehrdeutig ? { mehrdeutig: a.mehrdeutig } : {}),
     };
     p.append(this._boardAgentEl?.(owner) ?? boardEl('span', null, leitung), boardEl('span', 'pb-mono', ' (Leitung) '));
     if (this._boardAgentJump) p.append(this._boardAgentJump(owner));
