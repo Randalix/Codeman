@@ -400,33 +400,42 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, tc.error);
     }
     for (const w of tc.words) if (!words.includes(w)) words.push(w);
-    // Check points (`--pruef`): texts only, the ids are the server's (Review: never from the agent).
-    let pruefpunkte: { id: string; text: string }[] | undefined;
-    if (body.pruefpunkte !== undefined) {
-      if (
-        !Array.isArray(body.pruefpunkte) ||
-        body.pruefpunkte.length > MAX_PRUEFPUNKTE ||
-        !body.pruefpunkte.every((x) => typeof x === 'string')
-      ) {
-        reply.code(400);
-        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `pruefpunkte: höchstens ${MAX_PRUEFPUNKTE} Texte`);
-      }
-      const p = normalizePruefpunkte(body.pruefpunkte.map((text: string, i: number) => ({ id: `p${i + 1}`, text })));
-      if ('error' in p) {
-        reply.code(400);
-        return createErrorResponse(ApiErrorCode.INVALID_INPUT, p.error);
-      }
-      const pw = jargonIn(p.map((x) => x.text).join(' '));
-      if (pw.length && body.trotzdem !== true) {
-        reply.code(400);
-        return createErrorResponse(
-          ApiErrorCode.INVALID_INPUT,
-          `Fachbegriffe in den Prüfpunkten: ${pw.join(', ')} (oder --trotzdem, dann markiert)`
-        );
-      }
-      for (const w of pw) if (!words.includes(w)) words.push(w);
-      if (p.length) pruefpunkte = p;
+    // Check points (`--pruef`): at least one (BK 9131de57); text and the copies it is about; the ids
+    // are the server's (Review: never from the agent).
+    const rawP = Array.isArray(body.pruefpunkte) ? body.pruefpunkte : [];
+    if (
+      !Array.isArray(body.pruefpunkte) ||
+      !rawP.length ||
+      rawP.length > MAX_PRUEFPUNKTE ||
+      !rawP.every((x) => !!x && typeof x === 'object')
+    ) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `pruefpunkte: 1 bis ${MAX_PRUEFPUNKTE} Prüfpunkte (--pruef "worauf Joe achten soll|bild.png")`
+      );
     }
+    const p = normalizePruefpunkte(
+      rawP.map((x: { text?: unknown; bilder?: unknown }, i: number) => ({
+        id: `p${i + 1}`,
+        text: x.text,
+        bilder: x.bilder,
+      }))
+    );
+    if ('error' in p) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, p.error);
+    }
+    const pw = jargonIn(p.map((x) => x.text).join(' '));
+    if (pw.length && body.trotzdem !== true) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `Fachbegriffe in den Prüfpunkten: ${pw.join(', ')} (oder --trotzdem, dann markiert)`
+      );
+    }
+    for (const w of pw) if (!words.includes(w)) words.push(w);
+    const pruefpunkte = p;
     if (!Array.isArray(body.refs)) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'refs must be an array');
@@ -451,6 +460,20 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return createErrorResponse(
         ApiErrorCode.INVALID_INPUT,
         'ref kopie is not a copy this session uploaded for this card'
+      );
+    }
+    // Every picture of the request is named by a check point, and a point names only these copies.
+    const genannt = new Set(pruefpunkte.flatMap((x) => x.bilder ?? []));
+    if ([...genannt].some((id) => !named.includes(id))) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'pruefpunkt.bilder must be copies this entry names');
+    }
+    const ohne = named.filter((id) => !genannt.has(id));
+    if (ohne.length) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `${ohne.length === 1 ? 'Ein Bild hat' : `${ohne.length} Bilder haben`} keinen Prüfpunkt (worauf achten?): jedes Bild in mindestens einem --pruef nennen`
       );
     }
     if (!teilBilderOk(tc.teile, named)) {
@@ -480,7 +503,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           frage,
           ...(technik ? { technik } : {}),
           ...(tc.teile ? { teile: tc.teile } : {}),
-          ...(pruefpunkte ? { pruefpunkte } : {}),
+          pruefpunkte,
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {
