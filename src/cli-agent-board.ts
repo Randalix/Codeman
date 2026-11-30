@@ -42,6 +42,7 @@ import {
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
 import { normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
 import { MAX_MS_FELD_HARD } from './board/board-ms-info.js';
+import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
 export const BOARD_EXIT = { ok: 0, error: 1, unknown: 3, refused: 4, rateLimited: 5 } as const;
@@ -703,6 +704,10 @@ export interface BoardMeilensteinInfoOptions {
   joe?: string;
   dateien?: string[];
   teile?: string[];
+  /** Level concept (L3): `--spieltyp`, `--kapitel 'nr|name|details'`, `--interessant 'Satz|bild=<uuid>|m=600'` (repeat). */
+  spieltyp?: string;
+  kapitel?: string;
+  interessant?: string[];
   trotzdem?: boolean;
   host?: string;
   fileExists?: (p: string) => boolean;
@@ -741,8 +746,15 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   if (joe && joe.length > 160) return failWith(deps, '--joe: ein Satz, höchstens 160 Zeichen', BOARD_EXIT.refused);
   const teile = parseTeile(o.teile, o);
   if ('error' in teile) return failWith(deps, teile.error, BOARD_EXIT.refused);
+  const konzept = parseKonzeptOptionen(o);
+  if (konzept && 'error' in konzept) return failWith(deps, konzept.error, BOARD_EXIT.refused);
   const words = jargonIn(
-    [...Object.values(felder), joe ?? '', ...teile.map((t) => `${t.name} ${t.text ?? ''}`)].join(' \n ')
+    [
+      ...Object.values(felder),
+      joe ?? '',
+      ...teile.map((t) => `${t.name} ${t.text ?? ''}`),
+      ...(konzept ? konzeptTexte(konzept) : []),
+    ].join(' \n ')
   );
   if (words.length && !o.trotzdem) {
     return failWith(
@@ -765,8 +777,13 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   // The board takes at most 10 pictures per entry: refuse before anything is uploaded.
   if (files.length > 10)
     return failWith(deps, `höchstens 10 Bilder oder Videos je Eintrag (jetzt ${files.length})`, BOARD_EXIT.refused);
-  if (!Object.keys(felder).length && !joe && !files.length && !teile.length)
-    return failWith(deps, 'nichts zu speichern: --feld, --joe, --datei oder --teil angeben', BOARD_EXIT.refused);
+  const hatInfo = !!(Object.keys(felder).length || joe || files.length || teile.length);
+  if (!hatInfo && !konzept)
+    return failWith(
+      deps,
+      'nichts zu speichern: --feld, --joe, --datei, --teil, --spieltyp, --kapitel oder --interessant angeben',
+      BOARD_EXIT.refused
+    );
   let projekt = o.projekt?.trim();
   if (!projekt) {
     const l = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
@@ -776,6 +793,8 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   if (!MS_KEY_RE.test(projekt))
     return failWith(deps, `--projekt ${projekt}: ein Projektschlüssel wie neon`, BOARD_EXIT.refused);
   const base = `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(key)}`;
+  // Only the level concept: no profile entry, no copies (a `bild=` names a copy an earlier entry holds).
+  if (!hatInfo && konzept) return konzeptSenden(deps, base, projekt, key, konzept, o.trotzdem === true);
   const refs: Record<string, unknown>[] = [];
   const takeBack = async () => {
     for (const r of refs) {
@@ -835,6 +854,12 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     return failWith(deps, describeFailure(res), codeFor(res.status));
   }
   const d = res.json.data as { id: string; projekt: string; key: string };
+  // With a profile entry AND a concept: the concept follows; the entry stays when it is refused.
+  if (konzept) {
+    const kz = await konzeptSenden(deps, base, projekt, key, konzept, o.trotzdem === true);
+    if (kz !== BOARD_EXIT.ok) return kz;
+  }
+  if (deps.json && konzept) return BOARD_EXIT.ok; // the concept's own JSON line was printed
   if (deps.json) {
     deps.io.out(
       JSON.stringify({
@@ -856,6 +881,67 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     deps,
     `ok Steckbrief ${d.projekt}/${d.key} – ${was.join(' – ')}${words.length ? ` – Prüfer übersteuert: ${words.join(', ')}` : ''}`
   );
+  return BOARD_EXIT.ok;
+}
+
+/** The texts of a level concept as Joe reads them (for the jargon check). */
+function konzeptTexte(k: KonzeptEingabeCli): string[] {
+  return [
+    k.spieltyp ?? '',
+    k.kapitel?.name ?? '',
+    k.kapitel?.details ?? '',
+    ...(k.interessant ?? []).map((x) => x.text),
+  ];
+}
+
+/** `POST …/konzept` and its report: the version in force, and the hint when the metre was only checked loosely. */
+async function konzeptSenden(
+  deps: AgentDeps,
+  base: string,
+  projekt: string,
+  key: string,
+  k: KonzeptEingabeCli,
+  trotzdem: boolean
+): Promise<number> {
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `${base}/konzept`,
+    body: { ...k, ...(trotzdem ? { trotzdem: true } : {}) },
+  });
+  if (!res.json?.success) {
+    if (res.status === 404)
+      return failWith(
+        deps,
+        `Meilenstein ${key} gibt es im Projekt ${projekt} nicht (Zielkarte prüfen)`,
+        BOARD_EXIT.unknown
+      );
+    return failWith(deps, describeFailure(res), codeFor(res.status));
+  }
+  const d = res.json.data as {
+    id: string;
+    genannt?: string[];
+    hinweis?: string;
+    levelkonzept?: {
+      spieltyp: string | null;
+      kapitel: { nr?: number; name: string } | null;
+      interessant: unknown[];
+    } | null;
+  };
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ projekt, key, ...d }));
+    return BOARD_EXIT.ok;
+  }
+  const g = d.levelkonzept;
+  const gilt = [
+    `Spieltyp ${g?.spieltyp ?? 'leer'}`,
+    g?.kapitel ? `Kapitel ${g.kapitel.nr !== undefined ? `${g.kapitel.nr} ` : ''}${g.kapitel.name}` : 'Kapitel leer',
+    `${g?.interessant.length ?? 0} Höhepunkt(e)`,
+  ];
+  out(
+    deps,
+    `ok Level-Konzept ${projekt}/${key} – gespeichert: ${(d.genannt ?? []).join(', ')} – gilt jetzt: ${gilt.join(' · ')}`
+  );
+  if (d.hinweis) out(deps, palette.muted(`Hinweis: ${d.hinweis}`));
   return BOARD_EXIT.ok;
 }
 
@@ -2575,6 +2661,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12). Level pictures: end it with '|bildart=schema' or '|bildart=spiel' (a drawn scheme or a capture from the game) and/or '|m=640' (metres on the level's route) or '|m=70-200' (a stretch), always in that order and last",
       (v: string, prev: string[] = []) => [...prev, v]
     )
+    .option('--spieltyp <text>', "Level concept: the play type, e.g. 'Flucht' (one line, at most 40; '' empties it)")
+    .option(
+      '--kapitel <nr|name|details>',
+      "Level concept: the chapter, e.g. '2|Stadtrand|Details …' (number 0-99 or empty, name at most 80, details at most 1000; only the first two | split; '' empties it)"
+    )
+    .option(
+      '--interessant <satz>',
+      "Level concept: one highlight, e.g. 'Satz|bild=<Kopie-Id>|m=600' (repeat, up to 6; the keys only at the end, first bild= then m=; m is metres on the route; the whole list is replaced; '' alone empties it)",
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
     .action(
@@ -2585,6 +2681,9 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           feld?: string[];
           joe?: string;
           datei?: string[];
+          spieltyp?: string;
+          kapitel?: string;
+          interessant?: string[];
           teil?: string[];
           trotzdem?: boolean;
           json?: boolean;
@@ -2598,6 +2697,9 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             joe: opts.joe,
             dateien: opts.datei,
             teile: opts.teil,
+            spieltyp: opts.spieltyp,
+            kapitel: opts.kapitel,
+            interessant: opts.interessant,
             trotzdem: opts.trotzdem,
           })
         )

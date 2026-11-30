@@ -1482,6 +1482,9 @@ describe('agent board meilenstein-info', () => {
       '--joe',
       '--datei',
       '--teil',
+      '--spieltyp',
+      '--kapitel',
+      '--interessant',
       '--trotzdem',
       '--json',
     ]);

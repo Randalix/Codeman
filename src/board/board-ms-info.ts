@@ -32,6 +32,14 @@ import {
 import { KEY_RE } from './board-projects.js';
 import { PUNKT_KEY_RE } from './board-punkte.js';
 import { meilensteineDir } from './board-paths.js';
+import {
+  type Hoehepunkt,
+  type MsKonzeptEntry,
+  baueKonzeptZeile,
+  geltendesKonzept,
+  normalizeKonzept,
+  parseKonzeptLine,
+} from './board-ms-konzept.js';
 
 /** A profile field: its key and the label the profile shows. Areas name theirs in board.json. */
 export interface MsFeldDef {
@@ -255,6 +263,7 @@ interface Slot {
   entries: MsInfoEntry[];
   abschnitte: MsAbschnitteEntry[];
   wiki: MsWikiEntry[];
+  konzept: MsKonzeptEntry[];
   /** Every line of any kind (the file's entry limit counts them all). */
   alle: number;
 }
@@ -365,6 +374,11 @@ export class MsInfoStore {
     return this.slot(projekt, key)?.wiki ?? [];
   }
 
+  /** The level concept lines (art konzept, L3), oldest first. */
+  readKonzept(projekt: string, key: string): MsKonzeptEntry[] {
+    return this.slot(projekt, key)?.konzept ?? [];
+  }
+
   private slot(projekt: string, key: string): Slot | null {
     const file = this.fileOf(projekt, key);
     const ck = `${projekt}/${key}`;
@@ -377,9 +391,23 @@ export class MsInfoStore {
     }
     const hit = this.cache.get(ck);
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit;
-    const slot: Slot = { size: st.size, mtimeMs: st.mtimeMs, entries: [], abschnitte: [], wiki: [], alle: 0 };
+    const slot: Slot = {
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      entries: [],
+      abschnitte: [],
+      wiki: [],
+      konzept: [],
+      alle: 0,
+    };
     for (const line of readFileSync(file, 'utf8').split('\n')) {
       if (!line.trim()) continue;
+      const kz = parseKonzeptLine(line, projekt, key);
+      if (kz) {
+        slot.konzept.push(kz);
+        slot.alle++;
+        continue;
+      }
       const e = parseAnyLine(line, projekt, key);
       if (!e) continue;
       slot.alle++;
@@ -392,7 +420,7 @@ export class MsInfoStore {
   }
 
   /** Append a line of another kind; the limits are the file's own. */
-  private appendLine(projekt: string, key: string, line: MsAbschnitteEntry | MsWikiEntry): void {
+  private appendLine(projekt: string, key: string, line: MsAbschnitteEntry | MsWikiEntry | MsKonzeptEntry): void {
     const file = this.fileOf(projekt, key);
     if ((this.slot(projekt, key)?.alle ?? 0) >= MAX_MS_ENTRIES)
       throw new BoardInputError(`milestone has ${MAX_MS_ENTRIES} entries already`, 'full');
@@ -432,6 +460,32 @@ export class MsInfoStore {
       ...input.wiki,
       autor: { session: input.autor.session, name: input.autor.name.slice(0, 120) },
     };
+    this.appendLine(input.projekt, input.key, e);
+    return e;
+  }
+
+  /**
+   * A level concept line (L3): the parts named are checked against the version in force (hid kept for the same
+   * text) and the point's own copies (K4); `maxM` is the route length or the fallback.
+   */
+  appendKonzept(input: {
+    projekt: string;
+    key: string;
+    teile: { spieltyp?: unknown; kapitel?: unknown; interessant?: unknown };
+    maxM: number;
+    uebersteuert?: string[];
+    autor: BoardAuthor;
+  }): MsKonzeptEntry {
+    const alt = this.readKonzept(input.projekt, input.key);
+    const vorher: Hoehepunkt[] = geltendesKonzept(alt)?.interessant ?? [];
+    const infos = this.read(input.projekt, input.key);
+    const n = normalizeKonzept(input.teile, {
+      maxM: input.maxM,
+      kopie: (id) => namedKopie(infos, id) !== null,
+      vorher,
+    });
+    if ('error' in n) throw new BoardInputError(n.error);
+    const e = baueKonzeptZeile({ ...input, teile: n }, randomUUID(), this.now().toISOString());
     this.appendLine(input.projekt, input.key, e);
     return e;
   }

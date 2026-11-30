@@ -74,6 +74,7 @@ export function registerBoardVerlaufRoute(
       bereiche: p.bereiche.map((b) => b.key),
       felder: p.bereiche.find((b) => b.key === bereich)?.steckbriefFelder ?? MS_FELDER_LEVEL,
       msInfo: deps.msInfo?.read(p.key, key) ?? [],
+      konzept: deps.msInfo?.readKonzept(p.key, key) ?? [],
       entscheide: deps.entscheide?.read(p.key) ?? [],
       beziehungen: deps.punkte.beziehungen(p.key),
       karten: quelle.karten.map((k) => ({ task: k.task, meilenstein: k.meilenstein })),

@@ -44,6 +44,7 @@ import {
   type MsInfoStore,
 } from '../../board/board-ms-info.js';
 import { jargonIn } from '../../board/joe-text.js';
+import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
 import { sendFileBody } from './file-routes.js';
 import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
 
@@ -108,8 +109,10 @@ export function registerBoardMsRoutes(
     }
     // Section "Entscheidungen": everything the index files under the milestone except bare relations.
     const entscheide = deps.index?.zu(projekt, `punkt:${key}`).filter((e) => e.art !== 'beziehung');
-    return { success: true, data: entscheide ? { ...s, entscheide } : s };
+    return { success: true, data: { ...s, ...(entscheide ? { entscheide } : {}), ...konzeptDaten(ms, projekt, key) } };
   });
+
+  registerBoardKonzeptRoutes(app, ctx, deps, known);
 
   app.post(`${base}/info`, async (req, reply) => {
     const from = deps.caller(req);

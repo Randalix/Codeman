@@ -15,6 +15,7 @@ import type { Entscheid } from './board-entscheide.js';
 import { bezugFeld, bezugOhneFeld } from './board-entscheide.js';
 import { antwortKette, type AntwortGlied } from './board-decisions.js';
 import type { MsFeldDef, MsInfoEntry } from './board-ms-info.js';
+import { type MsKonzeptEntry, konzeptTeile } from './board-ms-konzept.js';
 import {
   elternGrund,
   gilt,
@@ -38,6 +39,7 @@ export type VerlaufArt =
   | 'feld'
   | 'joe-satz'
   | 'bilder'
+  | 'konzept'
   | 'entscheid'
   | 'klick'
   | 'board-entscheidung'
@@ -110,6 +112,8 @@ export interface VerlaufQuellen {
   felder: readonly MsFeldDef[];
   /** The point's ms-info lines (art info), oldest first. */
   msInfo: readonly MsInfoEntry[];
+  /** The point's level concept lines (art konzept, L3), oldest first. */
+  konzept?: readonly MsKonzeptEntry[];
   entscheide: readonly Entscheid[];
   /** The project's relations (not rejected; proposals included). */
   beziehungen: readonly Beziehung[];
@@ -309,6 +313,22 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
         joeKlick: false,
         automatisch: false,
       });
+  }
+
+  // 1b. Level concept versions (L3): one line each, naming what it set.
+  const KZ_NAME = { spieltyp: 'Spieltyp', kapitel: 'Kapitel', interessant: 'Was das Level interessant macht' };
+  for (const l of q.konzept ?? []) {
+    add({
+      art: 'konzept',
+      id: `ms:${l.id}#konzept`,
+      ts: l.ts,
+      text: `Konzept geändert: ${konzeptTeile(l)
+        .map((t) => KZ_NAME[t])
+        .join(', ')}`,
+      wer: werVon(l.autor),
+      joeKlick: false,
+      automatisch: false,
+    });
   }
 
   // 2. Cards at the point (K4: at most 50, the most recently changed), each its last 50 entries.
@@ -567,7 +587,7 @@ export function passt(e: VerlaufEintrag, filter: readonly VerlaufFilter[]): bool
     if (f === 'worte') return e.joeKlick || !!e.erfasst;
     if (f === 'entscheidungen') return e.art === 'entscheid' || e.art === 'board-entscheidung';
     if (f === 'arbeit') return e.art === 'karte' || e.art === 'klick';
-    return ['feld', 'joe-satz', 'bilder', 'punkt', 'stimmt', 'ablage'].includes(e.art);
+    return ['feld', 'joe-satz', 'bilder', 'konzept', 'punkt', 'stimmt', 'ablage'].includes(e.art);
   });
 }
 
