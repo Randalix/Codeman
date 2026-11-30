@@ -188,7 +188,7 @@ describe('pictures from Joe: Nachbessern panel', () => {
 });
 
 describe('pictures from Joe: comment composer and display', () => {
-  it('a comment with kopien (server form) shows the preview tiles', () => {
+  it('a comment with refs (server form, store path included) shows the preview tiles', () => {
     const { app, doc } = boot(async () => ok({}));
     const card = app._boardCurrent().card;
     const flow = app._boardCurrent().flow;
@@ -209,6 +209,7 @@ describe('pictures from Joe: comment composer and display', () => {
           zugestellt: null,
           bilder: ['/x'],
           kopien: [KOPIE],
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x', kopie: KOPIE }],
         },
       ],
     });
