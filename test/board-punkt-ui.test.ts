@@ -531,4 +531,25 @@ describe('Punkt-Seite P3: history, hints, place', () => {
     expect(a[0].querySelector('.pb-ps-v-bestaetigen')).not.toBe(null);
     expect(doc.querySelector('.pb-ps-ort')!.textContent).toBe('Ort: 12, 31 (Karte neon)');
   });
+
+  it('review P3: a double click on "Mehr" loads once; a chain over the question id shows at the answer', async () => {
+    const v = verlauf({
+      ersetzt: [{ id: 'bz-f', von: 'entscheid:e1', nach: 'entscheid:f9', gilt: true }],
+    });
+    (v.eintraege[0] as Record<string, unknown>).frage = 'f9';
+    const { app, doc } = await boot3(v);
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.querySelectorAll('.pb-ps-ve')).toHaveLength(4));
+    const a = doc.querySelectorAll('.pb-ps-abgeloest');
+    expect(a).toHaveLength(1);
+    expect(a[0].closest('.pb-ps-ve')!.getAttribute('data-id')).toBe('karte:k1');
+    expect(a[0].textContent).toBe('abgelöst durch „entscheid entscheid:e1“');
+    const m = doc.querySelector('.pb-ps-mehr') as HTMLElement;
+    m.click();
+    m.click();
+    await vi.waitFor(() => expect(doc.querySelectorAll('.pb-ps-ve')).toHaveLength(5));
+    await sleep();
+    expect(doc.querySelectorAll('.pb-ps-ve')).toHaveLength(5);
+    expect(app._apiJson.mock.calls.filter((c: string[]) => c[0].includes('vor='))).toHaveLength(1);
+  });
 });

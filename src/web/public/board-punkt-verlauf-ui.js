@@ -197,7 +197,7 @@ Object.assign(CodemanApp.prototype, {
     const projekt = this._boardProjekt?.();
     if (!s || !projekt) return;
     const v = (s.verlauf ??= { filter: '', eintraege: [], weiter: null, gesamt: 0, veraltet: [], ersetzt: [] });
-    if (mehr && !v.weiter) return;
+    if (mehr && (!v.weiter || v.laedt)) return;
     v.laedt = true;
     const q = new URLSearchParams({ limit: String(PUNKT_VERLAUF_SEITE) });
     if (v.filter) q.set('art', v.filter);
@@ -303,9 +303,16 @@ Object.assign(CodemanApp.prototype, {
     li.append(boardEl('p', 'pb-ps-ve-text', `${text}${e.unveraendert ? ' (bestätigt, unverändert)' : ''}`));
     if (e.datum) li.append(boardEl('small', 'pb-mono', `gesagt am ${e.datum}`));
     // "abgelöst durch" only from `ersetzt` relations (never guessed from times); a proposal grey with ✓/✕.
-    const ende = e.art === 'entscheid' ? e.id : e.art === 'board-entscheidung' ? `entscheid:${e.id.slice(6)}` : null;
-    for (const k of ende ? v.ersetzt.filter((x) => x.nach === ende) : []) {
-      const neu = v.eintraege.find((x) => x.id === k.von || `entscheid:${x.id.slice(6)}` === k.von);
+    // An answer at a card is the end of a chain by its answer id or by its question id (P1).
+    const enden = (x) =>
+      x.art === 'entscheid'
+        ? [x.id]
+        : x.art === 'board-entscheidung'
+          ? [`entscheid:${x.id.slice(6)}`, ...(x.frage ? [`entscheid:${x.frage}`] : [])]
+          : [];
+    const eigene = enden(e);
+    for (const k of v.ersetzt.filter((x) => eigene.includes(x.nach))) {
+      const neu = v.eintraege.find((x) => enden(x).includes(k.von));
       const zeile = boardEl(
         'p',
         `pb-ps-abgeloest${k.gilt ? '' : ' vorschlag'}`,
