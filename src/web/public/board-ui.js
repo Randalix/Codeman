@@ -351,6 +351,28 @@ Object.assign(CodemanApp.prototype, {
     this._board.adresse = a;
   },
 
+  /**
+   * A notification click in an open tab (sw.js → notification-click with url /board/<projekt>,
+   * board-melder.ts): show "Für dich" in that project. False when the url is not a board address.
+   */
+  _boardAusMeldung(url) {
+    const a = boardPfadLesen(String(url || '').split(/[?#]/)[0]);
+    if (!a) return false;
+    this._boardEnabledOverride = true;
+    this.applyBoardVisibility();
+    const b = this._board;
+    if (b?.open) {
+      this._boardSetView?.('fuer');
+      const keys = (b.list?.projekte ?? []).map((p) => p.key);
+      if (a.projekt && keys.includes(a.projekt)) this._boardSetProjekt(a.projekt, true);
+    } else {
+      // Every opening starts at "Für dich"; the project follows the first list (as an address does).
+      this.openBoard();
+      this._board.adresse = { projekt: a.projekt, knoten: null };
+    }
+    return true;
+  },
+
   /** After the first list: show the address's project and node, once. */
   _boardAdresseAnwenden() {
     const b = this._board;
@@ -488,7 +510,8 @@ Object.assign(CodemanApp.prototype, {
     close.onclick = () => this.closeBoard();
     const btns = boardEl('div', 'pb-top-btns');
     const mediaToggle = this._boardMediaToggle?.();
-    btns.append(neu, find, ...(mediaToggle ? [mediaToggle] : []), reload, close);
+    const melder = this._boardMelderKnopf?.();
+    btns.append(neu, find, ...(mediaToggle ? [mediaToggle] : []), ...(melder ? [melder] : []), reload, close);
     const views = boardEl('div', 'pb-views');
     views.id = 'pbViews';
     views.setAttribute('role', 'group');

@@ -3665,3 +3665,15 @@ button.pb-bild-tile:focus-visible {
 .pb-baum:has(> .pb-ord-leiste) {
   grid-template-rows: auto auto minmax(0, 1fr);
 }
+
+/* "Benachrichtigungen an" (board-melder-ui.js): quiet, gone once notifications are on. */
+.pb-melder {
+  opacity: 0.75;
+}
+.pb-melder:hover,
+.pb-melder:focus-visible {
+  opacity: 1;
+}
+.pb-melder[hidden] {
+  display: none;
+}

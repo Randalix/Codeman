@@ -211,11 +211,13 @@ Object.assign(CodemanApp.prototype, {
       // Listen for messages from service worker (notification clicks)
       navigator.serviceWorker.addEventListener('message', (event) => {
         if (event.data?.type === 'notification-click') {
-          const { sessionId, action, approvalId } = event.data;
+          const { sessionId, action, approvalId, url } = event.data;
           if (action) {
             // Approve/Deny action buttons on a push: answer via the
             // Approvals Inbox instead of just focusing the session.
             this.handleNotificationAction?.(action, approvalId, sessionId);
+          } else if (url && this._boardAusMeldung?.(url)) {
+            // Board notification ("Board: wartet auf dich"): the board opens at "Für dich".
           } else if (sessionId && this.sessions.has(sessionId)) {
             this.selectSession(sessionId);
           }
@@ -325,6 +327,9 @@ Object.assign(CodemanApp.prototype, {
       'hook:stop': 'eventStopPush',
       'respawn:blocked': 'eventRespawnPush',
       'session:ralphCompletionDetected': 'eventRalphPush',
+      // Downstream: board notifications (push only; on unless unticked).
+      'board:wartet': 'eventBoardWartetPush',
+      'board:abendliste': 'eventBoardAbendlistePush',
     };
     for (const [event, checkboxId] of Object.entries(eventMap)) {
       const el = document.getElementById(checkboxId);
@@ -339,6 +344,8 @@ Object.assign(CodemanApp.prototype, {
     const btn = document.getElementById('pushSubscribeBtn');
     const status = document.getElementById('pushSubscriptionStatus');
     if (btn) btn.textContent = subscribed ? 'Unsubscribe' : 'Subscribe';
+    // The board's "Benachrichtigungen an" chip follows the subscription (board-melder-ui.js).
+    this._boardMelderAktualisieren?.();
     if (status) {
       status.textContent = subscribed ? 'active' : 'off';
       status.classList.remove('granted', 'denied');
@@ -799,6 +806,11 @@ Object.assign(CodemanApp.prototype, {
     document.getElementById('eventSubagentBrowser').checked = subagentPref.browser ?? false;
     document.getElementById('eventSubagentPush').checked = subagentPref.push ?? false;
     document.getElementById('eventSubagentAudio').checked = subagentPref.audio ?? false;
+    // Board notifications (push only, on by default)
+    const boardWartetPush = document.getElementById('eventBoardWartetPush');
+    if (boardWartetPush) boardWartetPush.checked = eventTypes.board_wartet?.push ?? true;
+    const boardAbendPush = document.getElementById('eventBoardAbendlistePush');
+    if (boardAbendPush) boardAbendPush.checked = eventTypes.board_abendliste?.push ?? true;
     // Update permission status display (compact format for new grid layout)
     const permStatus = document.getElementById('notifPermissionStatus');
     if (permStatus && typeof Notification !== 'undefined') {
@@ -3389,6 +3401,18 @@ Object.assign(CodemanApp.prototype, {
           browser: document.getElementById('eventSubagentBrowser').checked,
           push: document.getElementById('eventSubagentPush').checked,
           audio: document.getElementById('eventSubagentAudio').checked,
+        },
+        board_wartet: {
+          enabled: true,
+          browser: false,
+          push: document.getElementById('eventBoardWartetPush')?.checked ?? true,
+          audio: false,
+        },
+        board_abendliste: {
+          enabled: true,
+          browser: false,
+          push: document.getElementById('eventBoardAbendlistePush')?.checked ?? true,
+          audio: false,
         },
       },
       _version: 5,

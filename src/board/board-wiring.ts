@@ -10,6 +10,7 @@ import { TwSource, loadBoardConfig } from './tw-source.js';
 import { EntscheidStore } from './board-entscheide.js';
 import { PunktStore, startPunkte } from './board-punkte.js';
 import { BoardIndex } from './board-index.js';
+import { Melder } from './board-melder.js';
 import { Abendliste, sammleStimmt } from './board-abendliste.js';
 import { dataPath } from '../config/instance.js';
 import { MsInfoStore } from './board-ms-info.js';
@@ -92,6 +93,21 @@ export function abendTitel(board: Pick<ReturnType<typeof createBoard>, 'store' |
   // Without a head, the title is Joe's plan if there is one (an agent's --titel never replaces it).
   if (entries.some((e) => e.station === 'plan')) return c.title;
   return c.title && !c.title.startsWith('Task ') ? `${c.title} (Titel vom Agenten)` : '';
+}
+
+/** The browser notification "Board: wartet auf dich" over this board's own files (no Taskwarrior). */
+export function createMelder(
+  board: Pick<ReturnType<typeof createBoard>, 'store' | 'service'>,
+  io: { push: (event: string, data: Record<string, unknown>) => void | Promise<void> }
+): Melder {
+  return new Melder({
+    store: board.store,
+    config: () => loadBoardConfig(),
+    standard: () => board.service.projects().standard ?? null,
+    push: io.push,
+    root: dataPath('board'),
+    now: () => new Date(),
+  });
 }
 
 /** How often the server looks at the clock for the evening list (it decides itself what is due). */

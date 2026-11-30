@@ -70,6 +70,8 @@ export interface BoardConfig {
   standard?: string;
   /** Evening list time "HH:MM" (server-local); absent = 21:00, `null` = off (board-abendliste.ts). */
   abendliste?: string | null;
+  /** Browser notification "Board: wartet auf dich"; absent = on, `false` = off (board-melder.ts). */
+  benachrichtigung?: boolean;
 }
 
 export interface ExecResult {

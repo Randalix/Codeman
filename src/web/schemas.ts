@@ -1876,6 +1876,9 @@ export const SettingsUpdateSchema = z
             ralph_complete: NotificationEventSchema,
             subagent_spawn: NotificationEventSchema,
             subagent_complete: NotificationEventSchema,
+            // Downstream (board-melder.ts, board-abendliste.ts): push only.
+            board_wartet: NotificationEventSchema,
+            board_abendliste: NotificationEventSchema,
           })
           .optional(),
         _version: z.number().optional(),

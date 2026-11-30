@@ -154,7 +154,8 @@ import { composerIsEmpty, plainFrame } from '../session-submit-verifier.js';
 import { detectUsageLimitPause } from '../usage-limit-patterns.js';
 import { EditHistorySync, remoteTranscriptIds } from './edit-history-sync.js';
 import { EditHistoryStore } from '../edit-history-store.js';
-import { ABENDLISTE_TICK_MS, createAbendliste, createBoard } from '../board/board-wiring.js';
+import { ABENDLISTE_TICK_MS, createAbendliste, createBoard, createMelder } from '../board/board-wiring.js';
+import { MELDER_EVENT, MELDER_TICK_MS } from '../board/board-melder.js';
 import { ABENDLISTE_EVENT } from '../board/board-abendliste.js';
 import { postTo } from './routes/board-routes.js';
 import { probeLocalPaths, readClaudeEditSources, resolveClaudeTranscript } from '../edit-history-local-source.js';
@@ -1520,6 +1521,9 @@ export class WebServer extends EventEmitter {
       this.cleanup.setInterval(() => void abendliste.tick(), ABENDLISTE_TICK_MS, {
         description: 'board evening list',
       });
+      // "Board: wartet auf dich": reads the board's own files only (no Taskwarrior), every 5 minutes.
+      const melder = createMelder(board, { push: (event, data) => this.sendPushNotifications(event, data) });
+      this.cleanup.setInterval(() => void melder.tick(), MELDER_TICK_MS, { description: 'board notification' });
     }
     // Git fetch on an interval: this is only the wake-up, the scheduler itself decides what is due. Off in
     // tests for the same reason as the polls below: a test drives `tick()` directly instead of waiting on
@@ -3450,7 +3454,18 @@ export class WebServer extends EventEmitter {
     [SseEvent.SessionRalphCompletionDetected]: { title: 'Task Complete', urgency: 'warning' },
     // Downstream (Randalix fork): the board's evening list; no session behind it.
     [ABENDLISTE_EVENT]: { title: 'Board: Abendliste', urgency: 'info' },
+    // Downstream: "Board: wartet auf dich" (board-melder.ts); Web Push only, see below.
+    [MELDER_EVENT]: { title: 'Board: wartet auf dich', urgency: 'info' },
   };
+
+  /** Events that go to the browser only (Joe chose the browser): no webhook, no Discord. */
+  private static readonly PUSH_ONLY_EVENTS: ReadonlySet<string> = new Set([MELDER_EVENT]);
+
+  /** A click target the service worker may open: a same-origin absolute path, nothing else. */
+  static pushUrl(v: unknown): string | undefined {
+    if (typeof v !== 'string' || v.length > 300) return undefined;
+    return /^\/(?![/\\])[\w\-./%~]*$/.test(v) ? v : undefined;
+  }
 
   /**
    * Send push notifications for a given event to all subscribed devices.
@@ -3466,21 +3481,23 @@ export class WebServer extends EventEmitter {
     const sessionName = (data.sessionName as string) || '';
     const sessionId = (data.sessionId as string) || '';
     const body = WebServer.pushBodyText(event, data, sessionName);
+    const pushOnly = WebServer.PUSH_ONLY_EVENTS.has(event);
 
     // Webhook channel (ntfy / Slack / Discord / generic): independent of Web Push, so it runs BEFORE
     // the "no subscriptions" return below, which is exactly the headless-server case it exists for.
     // Fire-and-forget; WebhookNotifier dedupes, caps what is in flight and never throws.
-    void this.webhookNotifier
-      .notify({
-        event,
-        title: template.title,
-        body,
-        urgency: template.urgency as WebhookUrgency,
-        sessionId: sessionId || undefined,
-        sessionName: sessionName || undefined,
-        host: this.windowTitle,
-      })
-      .catch(() => undefined);
+    if (!pushOnly)
+      void this.webhookNotifier
+        .notify({
+          event,
+          title: template.title,
+          body,
+          urgency: template.urgency as WebhookUrgency,
+          sessionId: sessionId || undefined,
+          sessionName: sessionName || undefined,
+          host: this.windowTitle,
+        })
+        .catch(() => undefined);
 
     // Discord: same event, same independence from Web Push. It adds the tail of what the CLI printed,
     // so the person reading the thread can see what is being asked without opening the tab.
@@ -3488,20 +3505,21 @@ export class WebServer extends EventEmitter {
     // A question or permission dialog lives on the screen, so it keeps the screen tail (its options are
     // there); a finished turn posts the CLI's whole last message instead, from its transcript.
     const dialogEvent = event === SseEvent.HookPermissionPrompt || event === SseEvent.HookElicitationDialog;
-    void this.discordBridge
-      .notify({
-        event,
-        title: template.title,
-        body,
-        urgency: template.urgency as WebhookUrgency,
-        sessionId: sessionId || undefined,
-        sessionName: sessionName || undefined,
-        // A function, so the screen is only read (a synchronous tmux exec) once the bridge has decided to post.
-        tail: dcSession ? () => this.discordTail(dcSession, !dialogEvent) : undefined,
-        fullText: dcSession && !dialogEvent ? () => this.discordFullText(dcSession) : undefined,
-        host: this.windowTitle,
-      })
-      .catch(() => undefined);
+    if (!pushOnly)
+      void this.discordBridge
+        .notify({
+          event,
+          title: template.title,
+          body,
+          urgency: template.urgency as WebhookUrgency,
+          sessionId: sessionId || undefined,
+          sessionName: sessionName || undefined,
+          // A function, so the screen is only read (a synchronous tmux exec) once the bridge has decided to post.
+          tail: dcSession ? () => this.discordTail(dcSession, !dialogEvent) : undefined,
+          fullText: dcSession && !dialogEvent ? () => this.discordFullText(dcSession) : undefined,
+          host: this.windowTitle,
+        })
+        .catch(() => undefined);
 
     const subscriptions = this.pushStore.getAll();
     if (subscriptions.length === 0) return;
@@ -3537,6 +3555,8 @@ export class WebServer extends EventEmitter {
       body,
       tag: `codeman-${event}-${sessionId}`,
       sessionId,
+      // Where a click leads (board notifications); sw.js falls back to the session or '/'.
+      url: WebServer.pushUrl(data.url),
       // Approvals Inbox item id: lets sw.js answer an Approve/Deny action
       // click directly (POST /api/approvals/:id/answer) with no tab open.
       // Gated on the opt-in setting together with the action buttons.
@@ -3614,7 +3634,8 @@ export class WebServer extends EventEmitter {
 
   /** The notification body for an event (shared by Web Push and the webhook channel). */
   private static pushBodyText(event: string, data: Record<string, unknown>, sessionName: string): string {
-    if (event === ABENDLISTE_EVENT) return typeof data.text === 'string' ? data.text.slice(0, 600) : '';
+    if (event === ABENDLISTE_EVENT || event === MELDER_EVENT)
+      return typeof data.text === 'string' ? data.text.slice(0, 600) : '';
     let body = sessionName ? `[${sessionName}]` : '';
     if (event === SseEvent.SessionError && data.error) {
       body += body ? ' ' : '';

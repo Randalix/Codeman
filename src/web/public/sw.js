@@ -142,13 +142,18 @@ self.addEventListener('push', (event) => {
   }
 
   const { title, hostTitle, body, tag, sessionId, approvalId, urgency, actions } = payload;
+  // A click target from the server (board notifications): a same-origin path only, else ignored.
+  const ziel =
+    typeof payload.url === 'string' && payload.url.startsWith('/') && !/^\/[\/\\]/.test(payload.url)
+      ? payload.url
+      : undefined;
 
   const options = {
     body: body || '',
     tag: tag || 'codeman-default',
     icon: B('/icon-192.png'),
     badge: B('/icon-192.png'),
-    data: { sessionId, approvalId, url: sessionId ? B(`/?session=${sessionId}`) : B('/') },
+    data: { sessionId, approvalId, ziel, url: ziel ? B(ziel) : sessionId ? B(`/?session=${sessionId}`) : B('/') },
     renotify: true,
     requireInteraction: urgency === 'critical',
   };
@@ -172,7 +177,7 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  const { sessionId, approvalId, url } = event.notification.data || {};
+  const { sessionId, approvalId, url, ziel } = event.notification.data || {};
   const targetUrl = url || B('/');
   const action = event.action || null;
 
@@ -196,10 +201,10 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  event.waitUntil(openOrFocus(sessionId, action, approvalId, targetUrl));
+  event.waitUntil(openOrFocus(sessionId, action, approvalId, targetUrl, ziel));
 });
 
-function openOrFocus(sessionId, action, approvalId, targetUrl) {
+function openOrFocus(sessionId, action, approvalId, targetUrl, ziel) {
   return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
     // Try to find an existing Codeman tab
     for (const client of clients) {
@@ -209,6 +214,8 @@ function openOrFocus(sessionId, action, approvalId, targetUrl) {
           sessionId,
           approvalId,
           action,
+          // The open tab switches there itself (the app's notification-click branch).
+          ...(ziel ? { url: ziel } : {}),
         });
         return client.focus();
       }
