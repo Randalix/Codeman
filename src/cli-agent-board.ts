@@ -2522,7 +2522,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('meilenstein <task> [meilenstein]')
     .description(
-      "Put a card under a milestone of its project (key from board.json; '-' clears it), and/or name the card it follows from. Usually the coordinator sets it when accepting. Provisional until Taskwarrior milestones (tag meilenstein, depends) arrive"
+      "Put a card under a milestone of its project (key from board.json; '-' clears it), and/or name the card it follows from. Usually the coordinator sets it when accepting. Only the card's owner, the lead of its department, the coordinator or the board may; anyone else gets 409 (not 403) and a note \"abgelehnt: …\" on the card. Provisional until Taskwarrior milestones (tag meilenstein, depends) arrive"
     )
     .option('--folgt <task>', 'This card follows from that one (repeatable)', (v: string, prev: string[] = []) => [
       ...prev,

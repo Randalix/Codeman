@@ -106,6 +106,8 @@ export interface BoardRouteDeps {
   limiter?: BoardRateLimiter;
   /** `neu` budget (10 per hour per session); tests pass their own. */
   limiterNeu?: BoardRateLimiter;
+  /** Verdict budget (120 per 10 min per origin and way, Review Prüfpunkte K2); tests pass their own. */
+  limiterUrteil?: BoardRateLimiter;
   nudger?: Pick<InboxNudger, 'schedule'>;
   /** Copy target for a rework whose owner sleeps, is gone or has no session (board.json `koordinator`). */
   koordinator?: (projekt?: string | null) => BoardSessionView | null;
@@ -180,6 +182,8 @@ export function clickOrigin(req: FastifyRequest): 'browser-ui' | 'api' {
 export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & EventPort, deps: BoardRouteDeps): void {
   const limiter = deps.limiter ?? new BoardRateLimiter();
   const limiterNeu = deps.limiterNeu ?? new BoardRateLimiter(10, 60 * 60_000);
+  // Verdicts have their own pot: three play tests of 8 points would eat the 30 board clicks (Review K2).
+  const limiterUrteil = deps.limiterUrteil ?? new BoardRateLimiter(120, 10 * 60_000);
   /**
    * Copies uploaded but not yet named by an entry (id → who, which card, type, size). The CLI
    * names them right after the upload, or deletes them when its entry fails; the map only bounds
@@ -1651,9 +1655,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, `this request has no check point ${urteil.punkt}`);
     }
     const weg = klickWeg(req.raw.socket.remoteAddress, req.headers.host);
-    if (!limiter.take(klickSchluessel(clickOrigin(req), weg))) {
+    if (!limiterUrteil.take(`urteil:${klickSchluessel(clickOrigin(req), weg)}`)) {
       reply.code(429);
-      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many check point verdicts (120 per 10 min)');
     }
     // Re-check without an await before the append (a decision racing past the check above).
     if (deriveFlow(deps.service.entriesFor(card.task)).waitNodeId !== openId) {
@@ -1680,7 +1684,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       let cc: PostResult | null = null;
       if (urteil.wert === 'nachbessern') {
         const titel = card.twMissing ? '' : ` „${card.title}“`;
-        const line = `Task ${card.task.slice(0, 8)}${titel} ${urteil.punkt.toUpperCase()} „${kurz(punkt.text, 60)}“: nachbessern${urteil.text ? ` – ${urteil.text}` : ''} (Ereignis ${entry.id.slice(0, 8)}; ${standText(jetzt)}) | ${herkunft(entry)}; keine Freigabe für Merge/Deploy/Löschen.`;
+        const line = `Task ${card.task.slice(0, 8)}${titel} ${urteil.punkt.toUpperCase()} „${kurz(punkt.text, 60)}“: nachbessern${urteil.text ? ` – ${urteil.text}` : ''} (Ereignis ${entry.id.slice(0, 8)}; ${standText(jetzt)}) | ${herkunft(entry)}; ${KONSOLE_HINWEIS}.`;
         const owner = card.owner?.session;
         if (owner) posted = postTo(owner.id, `[Board-Prüfpunkt] ${line}`, deps);
         if (!owner || owner.status === 'sleep' || owner.status === 'gone') {

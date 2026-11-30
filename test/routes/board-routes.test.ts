@@ -518,7 +518,7 @@ describe('board routes', () => {
         posted: { to: AGENT },
       });
       expect(mail()).toMatch(
-        /^\[Board-Prüfpunkt\] Task 3f2a91c0 „Kegel-Ringe“ P1 „Sind die Ringe am Kegel weg\?“: nachbessern – links noch ein Ring \(Ereignis [0-9a-f]{8}; 1 nachbessern\) \| Herkunft: Joe \(Browser\) · lokal; keine Freigabe für Merge\/Deploy\/Löschen\.$/
+        /^\[Board-Prüfpunkt\] Task 3f2a91c0 „Kegel-Ringe“ P1 „Sind die Ringe am Kegel weg\?“: nachbessern – links noch ein Ring \(Ereignis [0-9a-f]{8}; 1 nachbessern\) \| Herkunft: Joe \(Browser\) · lokal; Merge main, Play, Löschen nur an der Konsole\.$/
       );
       expect((await klick({ art: 'abnahme', anfrage: a })).json().error).toMatch(/p1 nachbessern/);
       agentInbox.resetForTests();
@@ -618,6 +618,14 @@ describe('board routes', () => {
           klick: { quelle: 'browser-ui', weg: 'domain' },
         });
       expect((await urteil({ anfrage: a, punkt: 'p1', wert: 'ok' })).statusCode).toBe(409);
+      expect((await klick({ art: 'abnahme', anfrage: a })).statusCode).toBe(200);
+    });
+
+    it('K2: verdicts have their own pot (120 per 10 min), the 30 board clicks stay for approvals', async () => {
+      await fill();
+      const a = await ask(undefined, undefined, 200, false);
+      for (let i = 0; i < 40; i++)
+        expect((await urteil({ anfrage: a, punkt: 'p1', wert: i % 2 ? 'ok' : 'offen' })).statusCode).toBe(200);
       expect((await klick({ art: 'abnahme', anfrage: a })).statusCode).toBe(200);
     });
   });
