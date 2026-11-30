@@ -145,6 +145,21 @@ const key = (app: any, k: string, over: Record<string, unknown> = {}) =>
 const row = (doc: Document, k: string) => doc.querySelector(`.pb-baum-row[data-key="${k}"]`) as HTMLElement;
 
 describe('folders in the tree: what shows', () => {
+  it('Joe 30.11.: the folder bar spans the grid in its own row; list and profile keep their columns', async () => {
+    const { doc } = await boot();
+    const box = doc.querySelector('.pb-baum')!;
+    const kinder = [...box.children].map((c) => c.className.split(' ')[0]);
+    // (The search line, board-baum-suche-ui.js, is not loaded here; it comes first when it is.)
+    expect(kinder.filter((k) => k !== 'pb-baum-tb').slice(0, 3)).toEqual([
+      'pb-ord-leiste',
+      'pb-baum-list',
+      'pb-baum-pane',
+    ]);
+    const css = read('board.css').replace(/\s+/g, ' ');
+    expect(css).toContain('.pb-baum > .pb-ord-leiste { grid-column: 1 / -1; }');
+    expect(css).toContain('.pb-baum:has(> .pb-ord-leiste) { grid-template-rows: auto auto minmax(0, 1fr); }');
+  });
+
   it('folder row: proposal mark, counts, waits for you; "? prüfen"; ↗ row under the point; text only', async () => {
     const { doc } = await boot();
     const z = row(doc, 'ordner:ziele');

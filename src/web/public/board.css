@@ -3656,3 +3656,12 @@ button.pb-bild-tile:focus-visible {
     flex: 0 0 auto;
   }
 }
+
+/* The folder bar (board-baum-ordner-leiste-ui.js) is a child of .pb-baum like the search line: it spans the
+   whole width in its own row, so the list and the profile keep their columns below it (Joe's screenshot 30.11.). */
+.pb-baum > .pb-ord-leiste {
+  grid-column: 1 / -1;
+}
+.pb-baum:has(> .pb-ord-leiste) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
