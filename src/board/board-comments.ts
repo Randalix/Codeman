@@ -10,7 +10,7 @@
  * A comment is never Joe's word for a gate, whoever wrote it.
  */
 
-import type { BoardAuthor, BoardEntry } from './board-store.js';
+import type { BoardAuthor, BoardEntry, BoardRef } from './board-store.js';
 
 export type KommentarStatus = 'offen' | 'gesehen' | 'erledigt';
 
@@ -20,6 +20,8 @@ export interface BoardAntwort {
   text: string;
   autor: BoardAuthor | null;
   quelle?: 'browser-ui' | 'api';
+  /** The entry's refs (pictures with a stored copy), as stored. */
+  refs: BoardRef[];
 }
 
 export interface BoardKommentar {
@@ -34,6 +36,8 @@ export interface BoardKommentar {
   quelle?: 'browser-ui' | 'api';
   /** Paths of the pictures attached to it (Joe's, kept in the board's own store). */
   bilder?: string[];
+  /** The entry's refs as stored (pictures carry `kopie`); always an array. */
+  refs: BoardRef[];
   /** The stored copies behind them (GET /api/board/:task/kopie/:id serves each). */
   kopien?: { id: string; mime: string; size: number }[];
   status: KommentarStatus;
@@ -70,6 +74,7 @@ export function deriveComments(entries: readonly BoardEntry[]): BoardKommentar[]
         task: e.task,
         ts: e.ts,
         text: e.text,
+        refs: e.refs,
         ref: e.ref ?? null,
         autor: e.autor,
         ...(e.klick ? { quelle: e.klick.quelle } : {}),
@@ -99,6 +104,7 @@ export function deriveComments(entries: readonly BoardEntry[]): BoardKommentar[]
           text: e.text,
           autor: e.autor,
           ...(e.klick ? { quelle: e.klick.quelle } : {}),
+          refs: e.refs,
         });
       } else if (!k.erledigt) {
         k.erledigt = { ts: e.ts, von: wer(e) };

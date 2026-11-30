@@ -352,6 +352,7 @@ describe('Joe pictures', () => {
       expect(e.autor).toBeNull();
       expect(e.refs[0]).toMatchObject({ art: 'datei', kopie: { id } });
       const list = (await app.inject({ method: 'GET', url: `/api/board/${T1}` })).json().data.kommentare;
+      expect(list[0].refs).toEqual(e.refs);
       expect(list[0].kopien).toEqual([e.refs[0].art === 'datei' ? e.refs[0].kopie : null]);
       expect(e.klick).toMatchObject({ quelle: 'browser-ui' });
       expect((await app.inject({ method: 'GET', url: `/api/board/${T1}/kopie/${id}` })).statusCode).toBe(200);
