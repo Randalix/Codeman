@@ -69,6 +69,7 @@ const steckbrief = (over: Record<string, unknown> = {}) => ({
     },
     { ref: 'kommentar:xx', ts: '2026-11-30T07:00:00Z', text: null, quelle: 'Kommentar' },
     { ref: 'kommentar:weg', ts: null, text: null, quelle: null },
+    { ref: 'entscheid:offen1', ts: '2026-11-30T07:05:00Z', text: null, quelle: 'Entscheidung offen1', offen: true },
     {
       ref: 'entscheid:agent1',
       ts: '2026-11-30T07:10:00Z',
@@ -263,10 +264,13 @@ describe('theme profile', () => {
   it("Joe's words come only from his clicks; without wording the text says why", () => {
     const { wrap } = boot(steckbrief());
     const worte = [...wrap.querySelectorAll('.pb-thema-wort')];
-    expect(worte.length).toBe(3);
+    expect(worte.length).toBe(4);
     expect(worte[0].textContent).toContain('„zeig das mit einem Beispiel“');
     expect(worte[1].textContent).toContain('Nicht von Joe bestätigt.');
     expect(worte[2].textContent).toContain('Die Quelle gibt es nicht mehr.');
+    // an open question is neither "not confirmed" nor a missing source
+    expect(worte[3].textContent).toContain('Noch nicht beantwortet.');
+    expect(worte[3].textContent).not.toContain('Nicht von Joe bestätigt.');
     expect(wrap.querySelector('.pb-thema-joe')!.textContent).not.toContain('Gegenverkehr nur im Slalom');
     expect(wrap.querySelector('.pb-thema-joe')!.textContent).not.toContain('aus dem Import');
   });
@@ -319,6 +323,9 @@ describe('theme profile', () => {
     const joe = zeit.filter((li) => li.className === 'pb-zeit-joe').map((li) => li.textContent);
     expect(joe.some((t) => t?.includes('Nicht von Joe bestätigt.'))).toBe(true);
     expect(joe.some((t) => t?.includes('Die Quelle gibt es nicht mehr.'))).toBe(true);
+    const offen = joe.filter((t) => t?.includes('Noch nicht beantwortet.'));
+    expect(offen.length).toBe(1);
+    expect(offen[0]).not.toContain('Nicht von Joe bestätigt.');
     expect(joe.some((t) => t?.includes('„zeig das mit einem Beispiel“'))).toBe(true);
   });
 

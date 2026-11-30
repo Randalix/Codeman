@@ -68,8 +68,9 @@ function boardVerlaufFrage(app, e, name) {
   return el;
 }
 
-/** What stands where Joe's wording is missing: the source is there but not a click of his, or gone. */
+/** What stands where Joe's wording is missing: a question still open, a source that is not a click of his, or gone. */
 function boardOhneWortlaut(w) {
+  if (w.offen === true) return 'Noch nicht beantwortet.';
   return w.quelle ? 'Nicht von Joe bestätigt.' : 'Die Quelle gibt es nicht mehr.';
 }
 
