@@ -398,8 +398,11 @@ export interface AnkerKontext {
   teile: readonly BoardTeil[];
   /** The level concept in force (a concept comment is checked against it); null: none written. */
   konzept?: KonzeptGueltig | null;
-  /** Which kind of point this is (default `level`): on a block page a picture carries no metre. */
-  art?: KommentarPunktArt;
+  /**
+   * Whether a picture of this point may carry a place on a map (default true): only when its page has a `karte` block.
+   * Without one (a page built from blocks) an `m`, `m_bis` or `xz` on a picture is refused and the part's name is kept.
+   */
+  bildMitStelle?: boolean;
   /** `merkmal`: the fields a comment may name (the area's, or the union of the page's `merkmale` subsets). */
   merkmale?: readonly { key: string; label: string }[];
 }
@@ -442,7 +445,7 @@ function pruefeAnkerKarte(raw: Record<string, unknown>, ctx: AnkerKontext): Anke
 function pruefeAnkerBild(raw: Record<string, unknown>, ctx: AnkerKontext): AnkerErgebnis {
   if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild))
     return { fehler: 'anker.bild: die Bild-Id', status: 400 };
-  const baukasten = ctx.art === 'baukasten';
+  const baukasten = ctx.bildMitStelle === false;
   if (baukasten && [raw.m, raw.m_bis, raw.xz].some((v) => v !== undefined && v !== null))
     return { fehler: 'anker: ein Bild auf dieser Seite hat keine Stelle (kein m, kein xz)', status: 400 };
   if (!ctx.kopieBekannt(raw.bild)) return { fehler: 'anker.bild: kein Bild dieses Punkts', status: 400 };

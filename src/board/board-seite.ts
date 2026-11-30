@@ -34,6 +34,10 @@ export const SEITE_BAUSTEINE = [
   'chat',
   'rechte',
   'mehr',
+  // Level page (G1): the map with its layers, the level concept, the key data.
+  'karte',
+  'konzept',
+  'eckdaten',
 ] as const;
 export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
 
@@ -66,6 +70,10 @@ const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
   'verlauf',
   'chat',
   'rechte',
+  // G1-2: the three level blocks stand once (their parts hang together: hover, jump, layers).
+  'karte',
+  'konzept',
+  'eckdaten',
 ]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
@@ -86,6 +94,10 @@ export interface SeitenAbschnitt {
   anordnung?: SeiteAnordnung;
   /** `mehr`: what it holds, in this order (always set by `seiteOf`). */
   inhalt?: string[];
+  /** `bilder`: sorted by metre on the route, numbered for the map (the level page); absent = in the order they were given. */
+  sortiert?: 'm';
+  /** `kopf`: `false` = no jump bar, one column (the level page's layout); absent = jump bar and chips. */
+  leiste?: false;
 }
 
 export interface SeiteErgebnis {
@@ -126,6 +138,14 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
     if (warnungen.length < MAX_WARNUNGEN) warnungen.push(t);
   };
   if (raw === undefined || raw === null) return { seite: null, warnungen };
+  // G1: a template name ("standard", "level") stands for a fixed list; it goes through the same check as a list.
+  if (typeof raw === 'string') {
+    const name = raw.trim().toLowerCase();
+    // Own keys only: a board.json must not reach `constructor` or `__proto__`.
+    if (Object.hasOwn(SEITE_VORLAGEN, name)) return seiteOf(SEITE_VORLAGEN[name], felder);
+    warn(`seite: unbekannte Vorlage ${zeig(raw)}, Standardseite`);
+    return { seite: null, warnungen };
+  }
   if (!Array.isArray(raw)) {
     warn(`seite: keine Liste (${zeig(raw)}), Standardseite`);
     return { seite: null, warnungen };
@@ -172,6 +192,9 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
       if ((SEITE_ANORDNUNG as readonly unknown[]).includes(e.anordnung)) a.anordnung = e.anordnung as SeiteAnordnung;
       else warn(`seite[${i}]: anordnung ${zeig(e.anordnung)} unbekannt, Standard raster`);
     }
+    // G1: `sortiert` only at `bilder` and only 'm'; `leiste` only at `kopf` and only `false`. Anything else is dropped.
+    if (baustein === 'bilder' && e.sortiert === 'm') a.sortiert = 'm';
+    if (baustein === 'kopf' && e.leiste === false) a.leiste = false;
     roh.push({ a, ...(baustein === 'mehr' ? { inhaltRoh: e.inhalt } : {}) });
   }
   if (!roh.length) {
@@ -209,6 +232,61 @@ function mehrInhalt(raw: unknown, oben: ReadonlySet<string>, warn: (t: string) =
     else if (!out.includes(x)) out.push(x);
   }
   return out;
+}
+
+/**
+ * The templates a board.json `seite` may name instead of a list (G1), in ONE place. `standard` is the standard page,
+ * `level` the level page: no jump bar (one column), the map, the pictures sorted by metre, the concept, the key data,
+ * and the old sections folded into `mehr`. The level template has no `jetzt` and no `merkmale`: today's level page
+ * shows neither.
+ */
+export const SEITE_VORLAGEN: Readonly<Record<string, readonly Record<string, unknown>[]>> = {
+  standard: [
+    { baustein: 'kopf' },
+    { baustein: 'jetzt' },
+    { baustein: 'bilder' },
+    { baustein: 'merkmale' },
+    { baustein: 'kinder' },
+    { baustein: 'unterpunkte' },
+    { baustein: 'mehr' },
+  ],
+  level: [
+    { baustein: 'kopf', leiste: false },
+    { baustein: 'karte' },
+    { baustein: 'bilder', sortiert: 'm' },
+    { baustein: 'konzept' },
+    { baustein: 'eckdaten' },
+    { baustein: 'mehr', inhalt: ['karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'] },
+  ],
+};
+
+/** A level point: `lv-07` (a number, two digits); only this key has a level map and a level concept. */
+export const LEVEL_PUNKT_RE = /^lv-\d{2}$/;
+/** A collection point of levels: `lv-6-10`, `lv-11-14`. It shows an overview of its levels and carries no map. */
+export const SAMMELPUNKT_RE = /^lv-\d{1,2}-\d{1,2}$/;
+
+const VORLAGE_STANDARD: readonly SeitenAbschnitt[] = (() => {
+  const r = seiteOf('standard', []).seite;
+  return r ?? [];
+})();
+const VORLAGE_LEVEL: readonly SeitenAbschnitt[] = (() => {
+  const r = seiteOf('level', []).seite;
+  return r ?? [];
+})();
+
+/**
+ * THE rule which page a point gets (G1; the browser has its twin `boardSeiteFuer` in board-seite-ui.js, a test holds
+ * them together): a collection point always the standard page (G1-W1: its comments must not take `karte`/`konzept`, and
+ * its display has its own overview); else the area's valid `seite`; else, as a TRANSITION, a level point `lv-NN` the
+ * template `level`, so level pages look the same whether the board.json script runs before or after the code; else the
+ * standard page. The transition line is meant to go once every level area names its page: removal only after talking to
+ * the owner (a test holds exactly this line).
+ */
+export function seiteFuer(key: string, seite: readonly SeitenAbschnitt[] | null): readonly SeitenAbschnitt[] {
+  if (SAMMELPUNKT_RE.test(key)) return VORLAGE_STANDARD;
+  if (seite && seite.length) return seite;
+  if (LEVEL_PUNKT_RE.test(key)) return VORLAGE_LEVEL; // TRANSITION (G1): remove only after talking to the owner
+  return VORLAGE_STANDARD;
 }
 
 /**

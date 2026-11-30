@@ -1,0 +1,228 @@
+// FROZEN COPY of src/board/board-seite.ts at c5d1d63e3 (G0c live), only the import path changed: the parser a rollback would
+// run again. test/board-seite-g1.test.ts feeds it the new G1 forms (template name, new blocks and options).
+/**
+ * @fileoverview Page layout of an area's milestones, read from board.json (page builder G0a; downstream, Randalix
+ * fork; seitenbaukasten-plan.md §4.1).
+ *
+ * `bereiche[].seite` is a list of sections, each naming a building block of the page (`baustein`) with a few options:
+ *
+ *   { "baustein": "bilder", "anordnung": "tafel" }, { "baustein": "merkmale", "felder": ["fahrbahn"] },
+ *   { "baustein": "mehr", "inhalt": ["karten", "fragen"] }
+ *
+ * `seiteOf()` is the ONE place that turns that raw list into what the browser gets. Everything in board.json is
+ * foreign input: the block must be on the list, options go through a whitelist (anything else is dropped without a
+ * word), texts are short single lines. A wrong SECTION falls away on its own, with a warning; only when no section is
+ * left the page falls back to the standard page (`null`). Nothing here reads a file or a path: board.json only picks
+ * from what the code brings along.
+ *
+ * Every section has a unique `id` (`bilder`, `bilder-2`, …): the jump bar, the DOM ids, the observer and the address
+ * `#/p/<key>/<section>` all use it. What stands as its own section is not built a second time inside `mehr`.
+ */
+
+import type { MsFeldDef } from '../../src/board/board-ms-info.js';
+
+/** The blocks a page may be made of. `kopf` and `mehr` at most once. */
+export const SEITE_BAUSTEINE = [
+  'kopf',
+  'jetzt',
+  'bilder',
+  'merkmale',
+  'kinder',
+  'unterpunkte',
+  'karten',
+  'fragen',
+  'bezuege',
+  'verlauf',
+  'chat',
+  'rechte',
+  'mehr',
+] as const;
+export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
+
+/** What `mehr` may hold: the old sections of the point page. */
+export const SEITE_MEHR_INHALT = [
+  'jetzt',
+  'unterpunkte',
+  'karten',
+  'fragen',
+  'bezuege',
+  'verlauf',
+  'chat',
+  'rechte',
+] as const;
+/** `mehr` without `inhalt` holds these (less those that already stand as their own section). */
+export const SEITE_MEHR_STANDARD = ['karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'] as const;
+/**
+ * Blocks that may stand only once on a page: `kopf` and `mehr`, and the old sections of the point page, which are built
+ * by `_boardPunkt_<id>` with fixed element ids (a second one would double the ids, the chat field, the history load).
+ * Only `bilder`, `merkmale` and `kinder` may repeat.
+ */
+const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
+  'kopf',
+  'mehr',
+  'jetzt',
+  'unterpunkte',
+  'karten',
+  'fragen',
+  'bezuege',
+  'verlauf',
+  'chat',
+  'rechte',
+]);
+export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
+export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
+
+export const MAX_SEITE_ABSCHNITTE = 12;
+export const MAX_SEITE_TITEL = 40;
+export const MAX_SEITE_FELDER = 10;
+const MAX_WARNUNGEN = 20;
+
+export interface SeitenAbschnitt {
+  /** Unique on the page: the block's name, `-2`, `-3` for repeats. */
+  id: string;
+  baustein: SeiteBaustein;
+  titel?: string;
+  /** `merkmale`: only these fields, in this order. */
+  felder?: string[];
+  /** `bilder`: the arrangement; absent = `raster`. */
+  anordnung?: SeiteAnordnung;
+  /** `mehr`: what it holds, in this order (always set by `seiteOf`). */
+  inhalt?: string[];
+}
+
+export interface SeiteErgebnis {
+  seite: SeitenAbschnitt[] | null;
+  warnungen: string[];
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+const istSteuer = (ch: string): boolean => {
+  const c = ch.charCodeAt(0);
+  return c < 32 || (c >= 127 && c <= 159);
+};
+const ohneSteuer = (t: string): string => [...t].map((ch) => (istSteuer(ch) ? ' ' : ch)).join('');
+
+/** A piece of board.json text for a warning: one line, at most 80 characters. */
+const zeig = (v: unknown): string => {
+  const t = typeof v === 'string' ? v : (JSON.stringify(v) ?? String(v));
+  const kurz = ohneSteuer(t).slice(0, 80);
+  return t.length > 80 ? `${kurz}…` : kurz;
+};
+
+/** A short single line of text (control characters refuse it), at most `MAX_SEITE_TITEL`; null = unusable. */
+function titelOf(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  if (!t || [...t].some(istSteuer)) return null;
+  return t.slice(0, MAX_SEITE_TITEL);
+}
+
+/**
+ * The page of an area from its raw `seite`. `felder`: the area's profile fields (what `merkmale.felder` may name).
+ * Returns `seite: null` for no list, an empty one, or when no section survives (the latter with a warning).
+ */
+export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[]): SeiteErgebnis {
+  const warnungen: string[] = [];
+  const warn = (t: string) => {
+    if (warnungen.length < MAX_WARNUNGEN) warnungen.push(t);
+  };
+  if (raw === undefined || raw === null) return { seite: null, warnungen };
+  if (!Array.isArray(raw)) {
+    warn(`seite: keine Liste (${zeig(raw)}), Standardseite`);
+    return { seite: null, warnungen };
+  }
+  if (!raw.length) return { seite: null, warnungen };
+  let liste: unknown[] = raw;
+  if (liste.length > MAX_SEITE_ABSCHNITTE) {
+    warn(`seite: ${liste.length} Abschnitte, nur die ersten ${MAX_SEITE_ABSCHNITTE} zählen`);
+    liste = liste.slice(0, MAX_SEITE_ABSCHNITTE);
+  }
+  const bekannt = new Set(felder.map((f) => f.key));
+  const roh: { a: Omit<SeitenAbschnitt, 'id'>; inhaltRoh?: unknown }[] = [];
+  const gesehen = new Set<string>();
+  for (const [i, e] of liste.entries()) {
+    if (!isObj(e) || typeof e.baustein !== 'string' || !(SEITE_BAUSTEINE as readonly string[]).includes(e.baustein)) {
+      warn(`seite[${i}]: unbekannter Baustein ${zeig(isObj(e) ? e.baustein : e)}, Abschnitt fällt weg`);
+      continue;
+    }
+    const baustein = e.baustein as SeiteBaustein;
+    if (SEITE_EINMAL.has(baustein) && gesehen.has(baustein)) {
+      warn(`seite[${i}]: ${baustein} steht nur einmal, der zweite fällt weg`);
+      continue;
+    }
+    gesehen.add(baustein);
+    const a: Omit<SeitenAbschnitt, 'id'> = { baustein };
+    if (e.titel !== undefined) {
+      const t = titelOf(e.titel);
+      if (t) a.titel = t;
+      else warn(`seite[${i}]: titel unbrauchbar (${zeig(e.titel)}), ohne Titel`);
+    }
+    if (baustein === 'merkmale' && e.felder !== undefined) {
+      const eingang = Array.isArray(e.felder) ? e.felder : [];
+      if (!Array.isArray(e.felder)) warn(`seite[${i}]: felder ist keine Liste, alle Felder`);
+      const ok: string[] = [];
+      for (const f of eingang.slice(0, MAX_SEITE_FELDER)) {
+        if (typeof f === 'string' && bekannt.has(f)) {
+          if (!ok.includes(f)) ok.push(f);
+        } else warn(`seite[${i}]: Feld ${zeig(f)} gehört nicht zum Bereich, fällt weg`);
+      }
+      if (ok.length) a.felder = ok;
+      else if (Array.isArray(e.felder)) warn(`seite[${i}]: kein gültiges Feld in felder, alle Felder`);
+    }
+    if (baustein === 'bilder' && e.anordnung !== undefined) {
+      if ((SEITE_ANORDNUNG as readonly unknown[]).includes(e.anordnung)) a.anordnung = e.anordnung as SeiteAnordnung;
+      else warn(`seite[${i}]: anordnung ${zeig(e.anordnung)} unbekannt, Standard raster`);
+    }
+    roh.push({ a, ...(baustein === 'mehr' ? { inhaltRoh: e.inhalt } : {}) });
+  }
+  if (!roh.length) {
+    warn('seite: kein gültiger Abschnitt, Standardseite');
+    return { seite: null, warnungen };
+  }
+  // Unique section ids: the first of a block keeps its name, repeats get -2, -3 …
+  const zaehler = new Map<string, number>();
+  const seite: SeitenAbschnitt[] = roh.map(({ a }) => {
+    const n = (zaehler.get(a.baustein) ?? 0) + 1;
+    zaehler.set(a.baustein, n);
+    return { id: n === 1 ? a.baustein : `${a.baustein}-${n}`, ...a };
+  });
+  // What stands as its own section is not built a second time inside `mehr`.
+  const oben = new Set(seite.filter((a) => a.baustein !== 'mehr').map((a) => a.baustein as string));
+  for (const [i, r] of roh.entries()) {
+    if (r.a.baustein !== 'mehr') continue;
+    seite[i].inhalt = mehrInhalt(r.inhaltRoh, oben, (t) => warn(`seite[${i}]: ${t}`));
+  }
+  return { seite, warnungen };
+}
+
+/** The contents of a `mehr` block: the named ones (known, once, not already on top) or the standard set less those on top. */
+function mehrInhalt(raw: unknown, oben: ReadonlySet<string>, warn: (t: string) => void): string[] {
+  if (raw === undefined) return SEITE_MEHR_STANDARD.filter((x) => !oben.has(x));
+  if (!Array.isArray(raw)) {
+    warn('inhalt ist keine Liste, Standardinhalt');
+    return SEITE_MEHR_STANDARD.filter((x) => !oben.has(x));
+  }
+  const out: string[] = [];
+  for (const x of raw.slice(0, SEITE_MEHR_INHALT.length)) {
+    if (typeof x !== 'string' || !(SEITE_MEHR_INHALT as readonly string[]).includes(x))
+      warn(`inhalt ${zeig(x)} unbekannt, fällt weg`);
+    else if (oben.has(x)) warn(`inhalt ${x} steht schon oben auf der Seite, fällt aus mehr weg`);
+    else if (!out.includes(x)) out.push(x);
+  }
+  return out;
+}
+
+/**
+ * The standard page (an area without a valid `seite`). The browser keeps the same list in board-seite-ui.js
+ * (`BOARD_SEITE_STANDARD`); test/board-seite-ui.test.ts compares the two.
+ */
+export const STANDARD_SEITE: readonly SeitenAbschnitt[] = [
+  { id: 'kopf', baustein: 'kopf' },
+  { id: 'jetzt', baustein: 'jetzt' },
+  { id: 'bilder', baustein: 'bilder' },
+  { id: 'merkmale', baustein: 'merkmale' },
+  { id: 'kinder', baustein: 'kinder' },
+  { id: 'unterpunkte', baustein: 'unterpunkte' },
+  { id: 'mehr', baustein: 'mehr', inhalt: [...SEITE_MEHR_STANDARD] },
+];
