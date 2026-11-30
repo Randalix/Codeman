@@ -24,7 +24,7 @@ import { cardProjekt } from './board-projects.js';
 import type { BoardCard, BoardService } from './board-service.js';
 import type { BoardSessionView } from './board-service.js';
 import { MAX_KIDS, type BoardStore } from './board-store.js';
-import { deriveComments, oneLine, wer, type BoardKommentar } from './board-comments.js';
+import { deriveComments, herkunft, oneLine, wer, type BoardKommentar } from './board-comments.js';
 
 export const DEBOUNCE_MS = 2 * 60_000;
 export const TICK_MS = 30_000;
@@ -317,7 +317,8 @@ export function lineFor(
     return (
       `[Board] ${card.task.slice(0, 8)}${label ? ` ${label}` : ''}: ${oneLine(k.text)} ` +
       `(${wer(k)}, Anmerkung, keine Freigabe) | antworten: codeman agent board antwort ${k.id.slice(0, 8)} "…"` +
-      (k.bilder?.length ? ` | Bilder: ${k.bilder.join(', ')}` : '')
+      (k.bilder?.length ? ` | Bilder: ${k.bilder.join(', ')}` : '') +
+      ` | ${herkunft(k)}`
     );
   }
   const cards = new Set(items.map((i) => i.card.task)).size;

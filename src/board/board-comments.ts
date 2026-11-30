@@ -57,9 +57,31 @@ export function bilderPfade(refs: BoardEntry['refs'] | undefined): string[] {
   return (refs ?? []).flatMap((r) => (r.art === 'datei' && r.kopie ? [r.pfad] : []));
 }
 
-/** A name for who wrote an entry: the session's name, or "Joe" for a board click. */
-export function wer(e: { autor: BoardAuthor | null }): string {
-  return e.autor ? e.autor.name : 'Joe';
+/**
+ * A name for who wrote an entry: the session's name; "Joe" only for a click the board UI marked
+ * (`quelle` browser-ui, an assertion, no proof); any other call without a session is "über API".
+ * Spieltest 1 (BK, 30.11.): never "Joe" without browser-ui.
+ */
+export function wer(e: { autor: BoardAuthor | null; klick?: { quelle?: string } | null; quelle?: string }): string {
+  if (e.autor) return e.autor.name;
+  return (e.quelle ?? e.klick?.quelle) === 'browser-ui' ? 'Joe' : 'über API';
+}
+
+/**
+ * The tail of every mailbox line about a board event: where it came from. Joe only by the UI's
+ * own marking; the marking is an assertion, never proof (and never Joe's word for a gate).
+ */
+export function herkunft(e: {
+  autor?: BoardAuthor | null;
+  klick?: { quelle?: string; weg?: string } | null;
+  quelle?: string;
+}): string {
+  if (e.autor) return `Herkunft Session ${e.autor.name}`;
+  const quelle = e.quelle ?? e.klick?.quelle;
+  const weg = e.klick?.weg ? ` · ${e.klick.weg}` : '';
+  return quelle === 'browser-ui'
+    ? `Herkunft browser-ui${weg} (Angabe, kein Beweis)`
+    : `Herkunft über API, nicht Joe${weg}`;
 }
 
 /** Every comment on a card, oldest first, with answers, delivery and status. */

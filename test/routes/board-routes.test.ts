@@ -358,6 +358,18 @@ describe('board routes', () => {
     expect(e.text).toMatch(/keine Freigabe für Merge\/Deploy\/Löschen/);
     expect(e.klick).toMatchObject({ quelle: 'browser-ui', ua: 'TestBrowser/1' });
     expect(typeof e.klick?.ip).toBe('string');
+    // Spieltest 1: an approval reaches the owner too, with its event id and origin.
+    expect(r.json().data.posted).toMatchObject({ to: AGENT, ok: true });
+    const mail = agentInbox
+      .unseen(AGENT)
+      .map((m) => m.text)
+      .join('\n');
+    expect(mail).toMatch(
+      new RegExp(`^\\[Board-Klick\\] Abgenommen: Task 3f2a91c0.*\\(Ereignis ${e.id.slice(0, 8)}\\)$`, 'm')
+    );
+    expect(mail).toMatch(
+      /Herkunft browser-ui · \S+ \(Angabe, kein Beweis\); keine Freigabe für Merge\/Deploy\/Löschen/
+    );
     const again = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
@@ -425,6 +437,13 @@ describe('board routes', () => {
       payload: { art: 'nachbessern', text: 'nochmal', anfrage: a2 },
     });
     expect(r2.json().data.quelle).toBe('api');
+    // Spieltest 1: a click without the UI's marking never speaks as Joe in the owner's line.
+    const lines = agentInbox.unseen(AGENT).map((m) => m.text);
+    expect(lines.filter((t) => t.startsWith('[Board-Klick] Nachbessern'))).toHaveLength(2);
+    for (const t of lines.filter((x) => x.startsWith('[Board-Klick]'))) {
+      expect(t).toContain('Herkunft über API, nicht Joe');
+      expect(t).not.toContain('browser-ui');
+    }
   });
 
   it('click: rework needs a reason and posts it to the owner mailbox, marked as board click', async () => {
@@ -841,7 +860,10 @@ describe('board decisions (entscheidung)', () => {
       .map((m) => m.text)
       .join('\n');
     expect(mail).toBe(
-      '[Board-Entscheidung] 3f2a91c0 Welche Farbe soll der Himmel nachts haben?: b) Schwarz mit Sternen (Angabe, kein Beweis, nie Joes Wort für Gates)'
+      `[Board-Entscheidung] 3f2a91c0 Welche Farbe soll der Himmel nachts haben?: b) Schwarz mit Sternen (Ereignis ${h.store
+        .read(T1)
+        .find((e) => e.station === 'entschieden')!
+        .id.slice(0, 8)}; nie Joes Wort für Gates) | Herkunft browser-ui · lokal (Angabe, kein Beweis)`
     );
     d = await detail();
     expect(d.card.entscheidungenOffen).toBe(1);
@@ -850,7 +872,7 @@ describe('board decisions (entscheidung)', () => {
     expect((await answer(b, { text: 'x'.repeat(501) })).statusCode).toBe(400);
     expect((await answer(b, { option: 'z' })).statusCode).toBe(400);
     expect((await answer(b, { text: 'Nur bei Vollmond\nsonst nicht' })).statusCode).toBe(200);
-    expect(agentInbox.unseen(AGENT).at(-1)!.text).toContain(': Anderes: Nur bei Vollmond sonst nicht (Angabe');
+    expect(agentInbox.unseen(AGENT).at(-1)!.text).toContain(': Anderes: Nur bei Vollmond sonst nicht (Ereignis ');
     d = await detail();
     expect(d.card.entscheidungenOffen).toBe(0);
     expect(d.card.category).not.toBe('wait');

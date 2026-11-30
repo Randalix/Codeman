@@ -194,7 +194,8 @@ describe('deriveOrdnung', () => {
 
 describe('tree with folders', () => {
   const punkte = [punkt('lv-01'), punkt('lv-02'), punkt('lv-03'), punkt('auto-a', { bereich: 'autos' })];
-  const karten = [karte(1), karte(2, { category: 'joe' }), karte(3, { meilenstein: 'lv-01' })];
+  // Review b4: the category that waits for Joe is 'wait' (board-flow.ts), not 'joe'.
+  const karten = [karte(1), karte(2, { category: 'wait' }), karte(3, { meilenstein: 'lv-01' })];
 
   it('without an order the tree is byte for byte the tree of before', () => {
     const vorher = JSON.stringify(baum({ punkte, karten }));
@@ -216,6 +217,20 @@ describe('tree with folders', () => {
     const o = find(b, 'ordner:alt')!;
     expect(o.zaehler).toEqual({ offen: 2, erledigt: 0 });
     expect(o.wartet).toBe(1);
+    // A category the flow does not know ('joe') never counts.
+    const alt = baum({
+      punkte,
+      karten: [karte(1), karte(2, { category: 'joe' })],
+      zeilen: [ordner('alt', 'bereich:level'), platz(['punkt:lv-01', `karte:${U(2)}`], 'ordner:alt')],
+    });
+    expect(find(alt, 'ordner:alt')!.wartet).toBe(0);
+    // An open decision waits too (card.wartet), whatever the category.
+    const ent = baum({
+      punkte,
+      karten: [karte(1), karte(2, { category: 'run', wartet: true })],
+      zeilen: [ordner('alt', 'bereich:level'), platz(['punkt:lv-01', `karte:${U(2)}`], 'ordner:alt')],
+    });
+    expect(find(ent, 'ordner:alt')!.wartet).toBe(1);
     expect(find(b, `karte:${U(1)}`)!.liegtAuch).toEqual(['ordner:alt']);
     expect(find(b, 'bereich:level')!.zaehler.offen).toBe(3);
     expect(b.summe.punkte).toBe(4);

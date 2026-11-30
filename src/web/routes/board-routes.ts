@@ -82,6 +82,7 @@ import type { InboxNudger } from '../inbox-nudger.js';
 import { registerBoardPlanRoutes } from './board-plan-routes.js';
 import { registerBoardCommentRoutes } from './board-comment-routes.js';
 import { JoeBilder, bilderZeile, registerJoeBildRoute } from './board-joe-bild.js';
+import { herkunft } from '../../board/board-comments.js';
 import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
@@ -626,14 +627,19 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         ref: d.id,
         wahl: { text, ...(option ? { option: option.key } : {}) },
         ort: 'Board (Entscheidung)',
-        klick: { quelle: clickOrigin(req), ...(typeof ua === 'string' ? { ua } : {}), ip: req.ip },
+        klick: {
+          quelle: clickOrigin(req),
+          weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host),
+          ...(typeof ua === 'string' ? { ua } : {}),
+          ip: req.ip,
+        },
       });
       const flat = (t: string, n: number) => {
         const one = t.replace(/\s+/g, ' ').trim();
         return one.length > n ? `${one.slice(0, n - 1)}…` : one;
       };
       const antwort = option ? `${option.key}) ${flat(option.text, 200)}` : `Anderes: ${flat(own, 500)}`;
-      const line = `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Angabe, kein Beweis, nie Joes Wort für Gates)`;
+      const line = `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Ereignis ${entry.id.slice(0, 8)}; nie Joes Wort für Gates) | ${herkunft(entry)}`;
       // The owner hears it; the asker too when it is someone else or the owner's session is gone.
       const owner = card.owner?.session;
       const to = owner && owner.status !== 'gone' ? owner.id : null;
@@ -1181,10 +1187,17 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       }
       let posted: PostResult | null = null;
       let cc: PostResult | null = null;
-      if (body.art === 'nachbessern') {
-        // The title only when Taskwarrior gave it: an agent-set `titel` must not speak in a board click.
-        const head = `[Board-Klick] Nachbessern für Task ${card.task.slice(0, 8)}${card.twMissing ? '' : ` „${card.title}“`}: ${grund}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`;
-        const tail = `Herkunft ${entry.klick?.quelle} (Angabe, kein Beweis); keine Freigabe für Merge/Deploy/Löschen. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
+      {
+        // Both clicks reach the owner (Spieltest 1: an approval too), each with its event id so a
+        // re-sent line can be told from a new one. The title only when Taskwarrior gave it: an
+        // agent-set `titel` must not speak in a board click.
+        const titel = card.twMissing ? '' : ` „${card.title}“`;
+        const ereignis = `Ereignis ${entry.id.slice(0, 8)}`;
+        const head =
+          body.art === 'nachbessern'
+            ? `[Board-Klick] Nachbessern für Task ${card.task.slice(0, 8)}${titel} (${ereignis}): ${grund}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`
+            : `[Board-Klick] Abgenommen: Task ${card.task.slice(0, 8)}${titel} (${ereignis})${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`;
+        const tail = `${herkunft(entry)}; keine Freigabe für Merge/Deploy/Löschen. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
         const owner = card.owner?.session;
         if (owner) posted = postTo(owner.id, head + `(${tail})`, deps);
         // A sleeping, gone or session-less owner would leave Joe's reason unnoticed: copy the coordinator.

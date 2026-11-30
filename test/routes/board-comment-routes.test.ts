@@ -332,6 +332,15 @@ describe('board annotations', () => {
     const joe = (task: string, text: string) =>
       h.store.append({ task, station: 'kommentar', text, autor: null, klick: { quelle: 'browser-ui' } });
 
+    it('a comment without the UI marking is "über API", never Joe (Spieltest 1)', () => {
+      h.store.append({ task: T1, station: 'kommentar', text: 'Von außen', autor: null, klick: { quelle: 'api' } });
+      const k = deriveComments(h.store.read(T1)).at(-1)!;
+      const line = lineFor([{ card: { task: T1 } as never, entries: h.store.read(T1), k }]);
+      expect(line).toContain('(über API, Anmerkung, keine Freigabe)');
+      expect(line).toMatch(/\| Herkunft über API, nicht Joe$/);
+      expect(line).not.toContain('Joe,');
+    });
+
     it('awake owner: one bundled line after 2 min; nothing more while it is in the mailbox; then one summary', async () => {
       // Store timestamps are real time; let the mailer's clock run relative to them.
       now = Date.now();
@@ -371,7 +380,7 @@ describe('board annotations', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ to: OWNER, nudge: false });
       expect(sent[0].text).toMatch(
-        /^\[Board\] 3f2a91c0: Nur eine \(Joe, Anmerkung, keine Freigabe\) \| antworten: codeman agent board antwort [0-9a-f]{8} "…"$/
+        /^\[Board\] 3f2a91c0: Nur eine \(Joe, Anmerkung, keine Freigabe\) \| antworten: codeman agent board antwort [0-9a-f]{8} "…" \| Herkunft browser-ui \(Angabe, kein Beweis\)$/
       );
       // The post expires unread (dropped from the mailbox after the TTL).
       pending.set(OWNER, []);

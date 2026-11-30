@@ -36,6 +36,8 @@ export interface BaumKarte {
   erledigtTw: boolean;
   /** Its milestone key (the map's placement), the card's main place. */
   meilenstein: string | null;
+  /** Something waits for Joe (the card's `wartet`: an open approval request or an open decision). */
+  wartet?: boolean;
 }
 
 export interface BaumBezug {
@@ -424,7 +426,10 @@ export function deriveBaum(input: BaumInput): Baum {
   for (const w of wurzeln) zaehlen(w);
   for (const w of wurzeln) falten(w);
   for (const w of wurzeln) kopien(w);
-  if (input.ordnung) for (const w of wurzeln) wartetZaehlen(w);
+  if (input.ordnung) {
+    const wartend = new Set(input.karten.filter((c) => c.wartet).map((c) => `karte:${c.task}`));
+    for (const w of wurzeln) wartetZaehlen(w, wartend);
+  }
   // The folded cards keep their place in the counters; the group node carries its own count.
   const zaehlePunkte = (k: BaumKnoten): void => {
     if (k.art !== 'bereich' && k.art !== 'karte' && k.art !== 'gruppe' && k.art !== 'ordner' && k.art !== 'verweis')
@@ -445,15 +450,18 @@ export function deriveBaum(input: BaumInput): Baum {
 
 const PUNKT_KNOTEN: readonly BaumArt[] = ['meilenstein', 'punkt', 'unterpunkt', 'stelle'];
 
-/** Open main cards below a folder that wait for Joe. */
-function wartetZaehlen(k: BaumKnoten): number {
+/**
+ * Main cards below a folder that wait for Joe: the card's `wartet` (approval request or decision), else
+ * the category `wait` (an open approval request; board-flow.ts). Review b4: it once asked for 'joe'.
+ */
+function wartetZaehlen(k: BaumKnoten, wartend: ReadonlySet<string>): number {
   let n = 0;
   for (const c of k.kinder) {
     if (c.art === 'karte') {
-      if (c.haupt && c.status === 'joe') n++;
+      if (c.haupt && c.status !== 'fertig' && (wartend.has(c.id) || c.status === 'wait')) n++;
       continue;
     }
-    n += wartetZaehlen(c);
+    n += wartetZaehlen(c, wartend);
   }
   if (k.art === 'ordner') k.wartet = n;
   return n;

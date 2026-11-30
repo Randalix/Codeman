@@ -653,6 +653,7 @@ export class BoardService {
         erledigt: istErledigt(c),
         erledigtTw: istErledigtTw(c),
         meilenstein: map.zuordnung[c.task]?.meilenstein ?? c.meilensteinEintrag?.key ?? null,
+        ...(c.wartet ? { wartet: true } : {}),
       }));
     return { projekt, map, karten };
   }
