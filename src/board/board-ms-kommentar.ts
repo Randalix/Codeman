@@ -1,0 +1,518 @@
+/**
+ * @fileoverview Comments and change requests on a milestone (level page, L1b; downstream, Randalix fork).
+ *
+ * Three more kinds of line in the milestone's append-only file `<key>.jsonl` (board-ms-info.ts keeps
+ * the profile lines; its reader ignores every `art` it does not know, so an older build leaves these
+ * lines lying there without effect):
+ *
+ *   `kommentar`          Joe's comment or change request on the map or a picture, or a lead's hint (blue "i" pin).
+ *   `kommentar-status`   `gesehen` | `erledigt` | `zurueckgezogen` about one comment (`ref`). The newest valid one
+ *                        counts, `zurueckgezogen` is final.
+ *   `kommentar-gemeldet` who was told about a comment (session ids, never recomputed: the lead may change).
+ *
+ * Nothing is rewritten. Everything here is pure or reads/appends this one file; the rules of who may
+ * write what live in the routes (board-punkt-kommentar-routes.ts).
+ */
+
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { BoardInputError, UUID_RE, textProblem, type BoardAuthor, type BoardTeil } from './board-store.js';
+import type { MsInfoEntry } from './board-ms-info.js';
+
+export const KOMMENTAR_TYPEN = ['kommentar', 'aenderung', 'hinweis'] as const;
+export type KommentarTyp = (typeof KOMMENTAR_TYPEN)[number];
+export const ANKER_TEILE = ['karte', 'bild'] as const;
+/** Every status a line may carry. */
+export const KOMMENTAR_STATUS = ['gesehen', 'erledigt', 'zurueckgezogen'] as const;
+export type KommentarStatus = (typeof KOMMENTAR_STATUS)[number];
+/** The only two a lead, the GF or a coordinator may set (the CLI never sets `zurueckgezogen`: that is Joe's undo). */
+export const STATUS_DURCH_LEITUNG = ['gesehen', 'erledigt'] as const;
+
+export const MAX_KOMMENTAR_CHARS = 500;
+export const MAX_KOMMENTAR_ZEILEN = 1000;
+export const MAX_KOMMENTARE_GELESEN = 200;
+/** Joe may take a comment back until somebody reacted, but at most this long. */
+export const RUECKGAENGIG_MS = 24 * 3_600_000;
+
+export interface KommentarAnker {
+  teil: (typeof ANKER_TEILE)[number];
+  /** Metres on the route (whole metres), for `karte`; for `bild` the part's own. */
+  m?: number;
+  m_bis?: number;
+  /** A spot beside the route (world x, z), for `karte`. */
+  xz?: [number, number];
+  /** The copy id of the picture (`bild`). */
+  bild?: string;
+}
+
+export interface MsKommentarZeile {
+  v: 1;
+  art: 'kommentar';
+  id: string;
+  at: string;
+  projekt: string;
+  key: string;
+  text: string;
+  typ: KommentarTyp;
+  anker: KommentarAnker;
+  autor: BoardAuthor;
+  joe: boolean;
+  quelle: 'board-klick' | 'session';
+  /** A rendered view of a drawing (Teil Z). */
+  ansicht?: string;
+  zeichnung?: unknown;
+}
+
+export interface MsKommentarStatusZeile {
+  v: 1;
+  art: 'kommentar-status';
+  id: string;
+  at: string;
+  projekt: string;
+  key: string;
+  ref: string;
+  status: KommentarStatus;
+  text?: string;
+  autor: BoardAuthor;
+  joe: boolean;
+}
+
+export interface MsKommentarGemeldetZeile {
+  v: 1;
+  art: 'kommentar-gemeldet';
+  id: string;
+  ts: string;
+  projekt: string;
+  key: string;
+  ref: string;
+  an: string[];
+  /** Why the GF got it instead of the lead (or nothing). */
+  grund?: string;
+}
+
+/** A comment with its current state, as the page and the CLI read it. */
+export interface MsKommentar extends MsKommentarZeile {
+  status: 'offen' | KommentarStatus;
+  statusAt?: string;
+  /** The answer sentence of the newest status that had one. */
+  antwort?: string;
+  antwortVon?: string;
+  gemeldetAn?: string[];
+  /** Until when Joe may still take it back (null: not any more). */
+  rueckgaengigBis: string | null;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+function autorOf(raw: unknown): BoardAuthor | null {
+  if (!isObj(raw) || typeof raw.session !== 'string' || typeof raw.name !== 'string') return null;
+  return { session: raw.session.slice(0, 80), name: raw.name.slice(0, 120) };
+}
+
+function ankerOf(raw: unknown): KommentarAnker | null {
+  if (!isObj(raw) || !(ANKER_TEILE as readonly unknown[]).includes(raw.teil)) return null;
+  const a: KommentarAnker = { teil: raw.teil as KommentarAnker['teil'] };
+  if (raw.m !== undefined) {
+    if (!fin(raw.m)) return null;
+    a.m = raw.m;
+  }
+  if (raw.m_bis !== undefined) {
+    if (!fin(raw.m_bis)) return null;
+    a.m_bis = raw.m_bis;
+  }
+  if (raw.xz !== undefined) {
+    if (!Array.isArray(raw.xz) || raw.xz.length !== 2 || !fin(raw.xz[0]) || !fin(raw.xz[1])) return null;
+    a.xz = [raw.xz[0], raw.xz[1]];
+  }
+  if (raw.bild !== undefined) {
+    if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild)) return null;
+    a.bild = raw.bild;
+  }
+  return a;
+}
+
+/** One stored line of any of the three kinds, or null (anything else belongs to the other readers). */
+export function parseKommentarZeile(
+  line: string,
+  projekt: string,
+  key: string
+): MsKommentarZeile | MsKommentarStatusZeile | MsKommentarGemeldetZeile | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!isObj(raw) || raw.v !== 1 || raw.projekt !== projekt || raw.key !== key) return null;
+  if (typeof raw.id !== 'string' || !UUID_RE.test(raw.id)) return null;
+  if (raw.art === 'kommentar') {
+    const autor = autorOf(raw.autor);
+    const anker = ankerOf(raw.anker);
+    if (!autor || !anker || typeof raw.at !== 'string' || typeof raw.joe !== 'boolean') return null;
+    if (!(KOMMENTAR_TYPEN as readonly unknown[]).includes(raw.typ)) return null;
+    if (textProblem(raw.text, MAX_KOMMENTAR_CHARS, 'text')) return null;
+    const z: MsKommentarZeile = {
+      v: 1,
+      art: 'kommentar',
+      id: raw.id,
+      at: raw.at,
+      projekt,
+      key,
+      text: raw.text as string,
+      typ: raw.typ as KommentarTyp,
+      anker,
+      autor,
+      joe: raw.joe,
+      quelle: raw.quelle === 'session' ? 'session' : 'board-klick',
+    };
+    if (typeof raw.ansicht === 'string' && UUID_RE.test(raw.ansicht)) z.ansicht = raw.ansicht;
+    if (raw.zeichnung !== undefined) z.zeichnung = raw.zeichnung;
+    return z;
+  }
+  if (raw.art === 'kommentar-status') {
+    const autor = autorOf(raw.autor);
+    if (!autor || typeof raw.at !== 'string' || typeof raw.ref !== 'string' || !UUID_RE.test(raw.ref)) return null;
+    if (!(KOMMENTAR_STATUS as readonly unknown[]).includes(raw.status)) return null;
+    const z: MsKommentarStatusZeile = {
+      v: 1,
+      art: 'kommentar-status',
+      id: raw.id,
+      at: raw.at,
+      projekt,
+      key,
+      ref: raw.ref,
+      status: raw.status as KommentarStatus,
+      autor,
+      joe: raw.joe === true,
+    };
+    if (typeof raw.text === 'string' && raw.text.trim()) z.text = raw.text.slice(0, MAX_KOMMENTAR_CHARS);
+    return z;
+  }
+  if (raw.art === 'kommentar-gemeldet') {
+    if (typeof raw.ts !== 'string' || typeof raw.ref !== 'string' || !UUID_RE.test(raw.ref)) return null;
+    if (!Array.isArray(raw.an) || raw.an.length > 8 || !raw.an.every((x) => typeof x === 'string' && x.length <= 80))
+      return null;
+    const z: MsKommentarGemeldetZeile = {
+      v: 1,
+      art: 'kommentar-gemeldet',
+      id: raw.id,
+      ts: raw.ts,
+      projekt,
+      key,
+      ref: raw.ref,
+      an: raw.an as string[],
+    };
+    if (typeof raw.grund === 'string') z.grund = raw.grund.slice(0, 200);
+    return z;
+  }
+  return null;
+}
+
+/**
+ * The comments with their state from the lines of one file (oldest first). A status line counts when
+ * its comment exists in this file; the newest counts, `zurueckgezogen` is final. A status line that
+ * says `zurueckgezogen` counts only when Joe wrote it about his own comment.
+ */
+export function leiteKommentareAb(
+  zeilen: readonly (MsKommentarZeile | MsKommentarStatusZeile | MsKommentarGemeldetZeile)[],
+  jetzt: number
+): MsKommentar[] {
+  const kommentare = new Map<string, MsKommentarZeile>();
+  for (const z of zeilen) if (z.art === 'kommentar' && !kommentare.has(z.id)) kommentare.set(z.id, z);
+  const status = new Map<string, MsKommentarStatusZeile>();
+  const antwort = new Map<string, MsKommentarStatusZeile>();
+  const gemeldet = new Map<string, string[]>();
+  for (const z of zeilen) {
+    if (z.art === 'kommentar-gemeldet') {
+      if (kommentare.has(z.ref) && !gemeldet.has(z.ref)) gemeldet.set(z.ref, z.an);
+      continue;
+    }
+    if (z.art !== 'kommentar-status') continue;
+    const k = kommentare.get(z.ref);
+    if (!k) continue;
+    if (status.get(z.ref)?.status === 'zurueckgezogen') continue;
+    if (z.status === 'zurueckgezogen' && !(z.joe && k.joe)) continue;
+    status.set(z.ref, z);
+    if (z.text) antwort.set(z.ref, z);
+  }
+  const out: MsKommentar[] = [];
+  for (const k of kommentare.values()) {
+    const s = status.get(k.id);
+    const a = antwort.get(k.id);
+    const an = gemeldet.get(k.id);
+    const hat = zeilen.some((z) => z.art === 'kommentar-status' && z.ref === k.id && z.status !== 'zurueckgezogen');
+    const frist = Date.parse(k.at) + RUECKGAENGIG_MS;
+    out.push({
+      ...k,
+      status: s ? s.status : 'offen',
+      ...(s ? { statusAt: s.at } : {}),
+      ...(a ? { antwort: a.text, antwortVon: a.autor.name } : {}),
+      ...(an ? { gemeldetAn: an } : {}),
+      rueckgaengigBis:
+        k.joe && k.typ !== 'hinweis' && !s && !hat && Number.isFinite(frist) && jetzt <= frist
+          ? new Date(frist).toISOString()
+          : null,
+    });
+  }
+  return out;
+}
+
+interface Slot {
+  size: number;
+  mtimeMs: number;
+  zeilen: (MsKommentarZeile | MsKommentarStatusZeile | MsKommentarGemeldetZeile)[];
+}
+
+/** What the anchor check needs to know about the milestone (the route gathers it). */
+export interface AnkerKontext {
+  /** The route's length in metres from the level map; null: no readable map. */
+  laenge: number | null;
+  /** Whether some entry of the milestone names this copy id. */
+  kopieBekannt: (id: string) => boolean;
+  /** Parts of the milestone, newest entry first. */
+  teile: readonly BoardTeil[];
+}
+
+export type AnkerErgebnis = { anker: KommentarAnker } | { fehler: string; status: 400 | 409 };
+
+/**
+ * The anchor as the server accepts it (W3). The browser only proposes: `m` is checked against the map and
+ * rounded to whole metres, a picture's `m`/`m_bis` come from its part, unknown fields are dropped.
+ */
+export function pruefeAnker(raw: unknown, ctx: AnkerKontext): AnkerErgebnis {
+  if (!isObj(raw)) return { fehler: 'anker: ein Objekt {teil, …}', status: 400 };
+  if (!(ANKER_TEILE as readonly unknown[]).includes(raw.teil))
+    return { fehler: `anker.teil: ${ANKER_TEILE.join(' oder ')}`, status: 400 };
+  if (raw.teil === 'karte') {
+    const hatM = raw.m !== undefined && raw.m !== null;
+    const hatXz = raw.xz !== undefined && raw.xz !== null;
+    if (!hatM && !hatXz) return { fehler: 'anker: m oder xz fehlt', status: 400 };
+    const a: KommentarAnker = { teil: 'karte' };
+    if (hatM) {
+      if (!fin(raw.m)) return { fehler: 'anker.m: eine endliche Zahl', status: 400 };
+      if (ctx.laenge === null) return { fehler: 'keine Levelkarte', status: 409 };
+      if (raw.m < 0 || raw.m > ctx.laenge)
+        return { fehler: `anker.m: zwischen 0 und ${Math.round(ctx.laenge)} m`, status: 400 };
+      a.m = Math.round(raw.m);
+    }
+    if (hatXz) {
+      const xz = raw.xz;
+      if (
+        !Array.isArray(xz) ||
+        xz.length !== 2 ||
+        !fin(xz[0]) ||
+        !fin(xz[1]) ||
+        Math.abs(xz[0]) > 1e6 ||
+        Math.abs(xz[1]) > 1e6
+      )
+        return { fehler: 'anker.xz: zwei endliche Zahlen [x, z]', status: 400 };
+      if (ctx.laenge === null) return { fehler: 'keine Levelkarte', status: 409 };
+      a.xz = [Math.round(xz[0] * 100) / 100, Math.round(xz[1] * 100) / 100];
+    }
+    return { anker: a };
+  }
+  if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild))
+    return { fehler: 'anker.bild: die Bild-Id', status: 400 };
+  if (!ctx.kopieBekannt(raw.bild)) return { fehler: 'anker.bild: kein Bild dieses Punkts', status: 400 };
+  const a: KommentarAnker = { teil: 'bild', bild: raw.bild };
+  const teil = ctx.teile.find((t) => t.bild === raw.bild);
+  if (teil && teil.m !== undefined) {
+    a.m = teil.m;
+    if (teil.m_bis !== undefined) a.m_bis = teil.m_bis;
+  }
+  return { anker: a };
+}
+
+export class MsKommentarStore {
+  private readonly cache = new Map<string, Slot>();
+
+  constructor(
+    /** Where a milestone's file lies (MsInfoStore.dateiPfad, which also checks the keys). */
+    private readonly pfad: (projekt: string, key: string) => string,
+    private readonly now: () => Date = () => new Date()
+  ) {}
+
+  private slot(projekt: string, key: string): Slot {
+    const file = this.pfad(projekt, key);
+    const ck = `${projekt}/${key}`;
+    let st: { size: number; mtimeMs: number };
+    try {
+      st = statSync(file);
+    } catch {
+      this.cache.delete(ck);
+      return { size: 0, mtimeMs: 0, zeilen: [] };
+    }
+    const hit = this.cache.get(ck);
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit;
+    const slot: Slot = { size: st.size, mtimeMs: st.mtimeMs, zeilen: [] };
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      const z = parseKommentarZeile(line, projekt, key);
+      if (z) slot.zeilen.push(z);
+    }
+    this.cache.set(ck, slot);
+    return slot;
+  }
+
+  /** All comments with their state, oldest first. */
+  alle(projekt: string, key: string): MsKommentar[] {
+    return leiteKommentareAb(this.slot(projekt, key).zeilen, this.now().getTime());
+  }
+
+  /** The last `MAX_KOMMENTARE_GELESEN` for the page. */
+  fuerSeite(projekt: string, key: string): MsKommentar[] {
+    return this.alle(projekt, key).slice(-MAX_KOMMENTARE_GELESEN);
+  }
+
+  /** One comment by its full id. */
+  finde(projekt: string, key: string, id: string): MsKommentar | null {
+    return this.alle(projekt, key).find((k) => k.id === id) ?? null;
+  }
+
+  /** The comments whose id starts with `praefix` (the caller checks the length). */
+  findePraefix(projekt: string, key: string, praefix: string): MsKommentar[] {
+    const p = praefix.toLowerCase();
+    return this.alle(projekt, key).filter((k) => k.id.startsWith(p));
+  }
+
+  private anhaengen(projekt: string, key: string, zeile: object): void {
+    if (this.slot(projekt, key).zeilen.length >= MAX_KOMMENTAR_ZEILEN)
+      throw new BoardInputError(`milestone has ${MAX_KOMMENTAR_ZEILEN} comment lines already`, 'full');
+    const file = this.pfad(projekt, key);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    appendFileSync(file, `${JSON.stringify(zeile)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
+    this.cache.delete(`${projekt}/${key}`);
+  }
+
+  neu(input: {
+    projekt: string;
+    key: string;
+    text: string;
+    typ: KommentarTyp;
+    anker: KommentarAnker;
+    autor: BoardAuthor;
+    joe: boolean;
+    ansicht?: string;
+    zeichnung?: unknown;
+  }): MsKommentarZeile {
+    const why = textProblem(input.text, MAX_KOMMENTAR_CHARS, 'text');
+    if (why) throw new BoardInputError(why);
+    const z: MsKommentarZeile = {
+      v: 1,
+      art: 'kommentar',
+      id: randomUUID(),
+      at: this.now().toISOString(),
+      projekt: input.projekt,
+      key: input.key,
+      text: input.text.trim(),
+      typ: input.typ,
+      anker: input.anker,
+      autor: { session: input.autor.session, name: input.autor.name.slice(0, 120) },
+      joe: input.joe,
+      quelle: input.joe ? 'board-klick' : 'session',
+    };
+    if (input.ansicht) z.ansicht = input.ansicht;
+    if (input.zeichnung !== undefined) z.zeichnung = input.zeichnung;
+    this.anhaengen(input.projekt, input.key, z);
+    return z;
+  }
+
+  status(input: {
+    projekt: string;
+    key: string;
+    ref: string;
+    status: KommentarStatus;
+    text?: string;
+    autor: BoardAuthor;
+    joe: boolean;
+  }): MsKommentarStatusZeile {
+    if (input.text !== undefined) {
+      const why = textProblem(input.text, MAX_KOMMENTAR_CHARS, 'text');
+      if (why) throw new BoardInputError(why);
+    }
+    const z: MsKommentarStatusZeile = {
+      v: 1,
+      art: 'kommentar-status',
+      id: randomUUID(),
+      at: this.now().toISOString(),
+      projekt: input.projekt,
+      key: input.key,
+      ref: input.ref,
+      status: input.status,
+      ...(input.text !== undefined ? { text: input.text.trim() } : {}),
+      autor: { session: input.autor.session, name: input.autor.name.slice(0, 120) },
+      joe: input.joe,
+    };
+    this.anhaengen(input.projekt, input.key, z);
+    return z;
+  }
+
+  gemeldet(input: {
+    projekt: string;
+    key: string;
+    ref: string;
+    an: string[];
+    grund?: string;
+  }): MsKommentarGemeldetZeile {
+    const z: MsKommentarGemeldetZeile = {
+      v: 1,
+      art: 'kommentar-gemeldet',
+      id: randomUUID(),
+      ts: this.now().toISOString(),
+      projekt: input.projekt,
+      key: input.key,
+      ref: input.ref,
+      an: input.an.slice(0, 8),
+      ...(input.grund ? { grund: input.grund.slice(0, 200) } : {}),
+    };
+    this.anhaengen(input.projekt, input.key, z);
+    return z;
+  }
+
+  /** Who was told about a comment (the stored line), or null when nobody was. */
+  gemeldetAn(projekt: string, key: string, ref: string): { an: string[]; grund?: string } | null {
+    for (const z of this.slot(projekt, key).zeilen)
+      if (z.art === 'kommentar-gemeldet' && z.ref === ref) return { an: z.an, ...(z.grund ? { grund: z.grund } : {}) };
+    return null;
+  }
+
+  /**
+   * Whether Joe may take this comment back now, and why not. Pure on the stored state, so the route
+   * can check and write in one go with no await between the two.
+   */
+  rueckgaengigErlaubt(k: MsKommentar | null): { ok: true } | { ok: false; code: 403 | 404 | 409; grund: string } {
+    if (!k) return { ok: false, code: 404, grund: 'kein solcher Kommentar' };
+    if (!k.joe || k.typ === 'hinweis') return { ok: false, code: 403, grund: 'nur Joes eigene Kommentare' };
+    if (k.status === 'zurueckgezogen') return { ok: false, code: 409, grund: 'schon zurückgezogen' };
+    if (k.status !== 'offen') return { ok: false, code: 409, grund: 'schon bearbeitet, bitte neu schreiben' };
+    if (!k.rueckgaengigBis) return { ok: false, code: 409, grund: 'älter als 24 Stunden, bitte neu schreiben' };
+    return { ok: true };
+  }
+}
+
+/** The parts of a milestone's entries, newest entry first (an anchor takes `m` from the newest part of its picture). */
+export function teileNeuesteZuerst(entries: readonly MsInfoEntry[]): BoardTeil[] {
+  return [...entries].reverse().flatMap((e) => e.teile ?? []);
+}
+
+/**
+ * The number a picture carries on the page: among the current set's pictures that have a place (`m`), sorted by
+ * metre, 1-based; null for a picture without one.
+ */
+export function bildNummer(entries: readonly MsInfoEntry[], bild: string): number | null {
+  const satz = [...entries].reverse().find((e) => e.refs.length);
+  const teile = (satz?.teile ?? []).filter((t) => t.bild && t.m !== undefined);
+  const sortiert = [...teile].sort((a, b) => (a.m as number) - (b.m as number));
+  const i = sortiert.findIndex((t) => t.bild === bild);
+  return i < 0 ? null : i + 1;
+}
+
+/** Where a comment points, in words ("Karte m 412", "Bild 3 (m 640)"). */
+export function ankerText(a: KommentarAnker, nr: number | null): string {
+  if (a.teil === 'karte') return a.m !== undefined ? `Karte m ${a.m}` : 'Karte neben der Strecke';
+  const stelle = a.m !== undefined ? `m ${a.m}${a.m_bis !== undefined ? `-${a.m_bis}` : ''}` : null;
+  if (stelle) return nr ? `Bild ${nr} (${stelle})` : `Bild (${stelle})`;
+  return 'Bild (ohne Stelle)';
+}

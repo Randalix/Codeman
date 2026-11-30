@@ -35,6 +35,7 @@ import {
   agentBoardPunkt,
   agentBoardBeziehung,
   parseTeile,
+  agentBoardPunktKommentar,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -649,6 +650,7 @@ describe('agent board commands', () => {
       'punkt',
       'weg',
       'abschnitte',
+      'punkt-kommentar',
       'wiki-auszug',
       'beziehung',
       'start',
@@ -1994,5 +1996,100 @@ describe('agent board punkt / beziehung / --bezug (Stufe 1, Block 6b)', () => {
     const l = deps({ json: { success: true, data: [] } });
     await agentBoardListe(l.d, { bezug: 'ms:lv-06' });
     expect(l.calls[0].path).toBe('/api/board/aufgaben?bezug=ms%3Alv-06');
+  });
+});
+
+describe('agent board punkt-kommentar (L1b)', () => {
+  const KID = '0a1b2c3d-1111-4111-8111-000000000001';
+  /** Answers the project lookup, then the call itself. */
+  function routed(reply: unknown) {
+    const x = deps({ json: reply });
+    const inner = x.d.request;
+    x.d.request = async (c, o) => {
+      if (o.path === '/api/board')
+        return {
+          status: 200,
+          text: '',
+          json: { success: true, data: { standard: 'neon', projekte: [{ key: 'neon' }] } } as never,
+        };
+      return inner(c, o);
+    };
+    return x;
+  }
+  const calls = (x: ReturnType<typeof deps>) => x.calls.filter((c) => c.path.includes('/meilenstein/'));
+
+  it("the verbs are exactly ls, gesehen, erledigt, hinweis: zurueckgezogen is Joe's undo, not a verb", () => {
+    const agent = new Command().exitOverride().command('agent');
+    registerBoardCommands(agent, async () => {});
+    const pk = agent.commands.find((c) => c.name() === 'board')!.commands.find((c) => c.name() === 'punkt-kommentar')!;
+    expect(pk.commands.map((c) => c.name())).toEqual(['ls', 'gesehen', 'erledigt', 'hinweis']);
+  });
+
+  it('a kid shorter than 8 characters does nothing, with a clear message', async () => {
+    const x = routed({ success: true, data: {} });
+    expect(await agentBoardPunktKommentar(x.d, { aktion: 'erledigt', key: 'lv-07', kid: '0a1b' })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(x.calls).toHaveLength(0);
+    expect(x.err.join('\n')).toMatch(/mindestens 8/);
+  });
+
+  it('erledigt sends status and the answer sentence to the comment of that level', async () => {
+    const x = routed({ success: true, data: { id: KID, status: 'erledigt' } });
+    expect(
+      await agentBoardPunktKommentar(x.d, {
+        aktion: 'erledigt',
+        key: 'lv-07',
+        kid: KID.slice(0, 8),
+        text: 'Tunnel ist heller',
+      })
+    ).toBe(0);
+    expect(calls(x)[0]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/projekt/neon/meilenstein/lv-07/kommentar/0a1b2c3d/status',
+      body: { status: 'erledigt', text: 'Tunnel ist heller' },
+    });
+  });
+
+  it('a 403 from the server is a refusal', async () => {
+    const x = routed({ success: false, errorCode: 'FORBIDDEN', error: 'only the lead' });
+    x.d.request = ((inner) => async (c: never, o: RequestOptions) =>
+      o.path.includes('/status')
+        ? { status: 403, text: '', json: { success: false, errorCode: 'FORBIDDEN', error: 'only the lead' } as never }
+        : inner(c, o))(x.d.request);
+    expect(await agentBoardPunktKommentar(x.d, { aktion: 'gesehen', key: 'lv-07', kid: KID })).toBe(BOARD_EXIT.refused);
+  });
+
+  it('hinweis needs exactly one of --m and --bild', async () => {
+    const x = routed({ success: true, data: {} });
+    expect(await agentBoardPunktKommentar(x.d, { aktion: 'hinweis', key: 'lv-07', text: 'Hier Tunnel' })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(await agentBoardPunktKommentar(x.d, { aktion: 'hinweis', key: 'lv-07', text: 'x', m: '5', bild: KID })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(calls(x)).toHaveLength(0);
+    expect(
+      await agentBoardPunktKommentar(x.d, { aktion: 'hinweis', key: 'lv-07', text: 'Hier Tunnel', m: '255' })
+    ).toBe(0);
+    expect(calls(x)[0]).toMatchObject({
+      path: '/api/board/projekt/neon/meilenstein/lv-07/hinweis',
+      body: { text: 'Hier Tunnel', anker: { teil: 'karte', m: 255 } },
+    });
+  });
+
+  it('ls prints kid, type, place, status and text; --alle asks for all', async () => {
+    const k = {
+      id: KID,
+      typ: 'aenderung',
+      status: 'offen',
+      text: 'Tunnel heller',
+      anker: { teil: 'karte', m: 412 },
+      autor: { name: 'Joe' },
+    };
+    const x = routed({ success: true, data: { kommentare: [k] } });
+    expect(await agentBoardPunktKommentar(x.d, { aktion: 'ls', key: 'lv-07', alle: true })).toBe(0);
+    expect(calls(x)[0].path).toBe('/api/board/projekt/neon/meilenstein/lv-07/kommentare?alle=1');
+    expect(x.out[0]).toBe('0a1b2c3d aenderung Karte m 412 [offen] Joe: Tunnel heller');
   });
 });

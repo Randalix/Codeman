@@ -43,6 +43,7 @@ import {
   type MsFeldDef,
   type MsInfoStore,
 } from '../../board/board-ms-info.js';
+import type { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { jargonIn } from '../../board/joe-text.js';
 import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
 import { sendFileBody } from './file-routes.js';
@@ -67,6 +68,7 @@ export function registerBoardMsRoutes(
   ctx: SessionPort & EventPort,
   deps: BoardRouteDeps & {
     msInfo: MsInfoStore;
+    kommentare?: MsKommentarStore;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -109,7 +111,16 @@ export function registerBoardMsRoutes(
     }
     // Section "Entscheidungen": everything the index files under the milestone except bare relations.
     const entscheide = deps.index?.zu(projekt, `punkt:${key}`).filter((e) => e.art !== 'beziehung');
-    return { success: true, data: { ...s, ...(entscheide ? { entscheide } : {}), ...konzeptDaten(ms, projekt, key) } };
+    const kommentare = deps.kommentare?.fuerSeite(projekt, key);
+    return {
+      success: true,
+      data: {
+        ...s,
+        ...(entscheide ? { entscheide } : {}),
+        ...konzeptDaten(ms, projekt, key),
+        ...(kommentare ? { kommentare } : {}),
+      },
+    };
   });
 
   registerBoardKonzeptRoutes(app, ctx, deps, known);

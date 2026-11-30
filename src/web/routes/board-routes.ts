@@ -90,6 +90,8 @@ import { JoeBilder, bilderZeile, registerJoeBildRoute } from './board-joe-bild.j
 import { herkunft, KONSOLE_HINWEIS } from '../../board/board-comments.js';
 import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
+import { registerBoardPunktKommentarRoutes } from './board-punkt-kommentar-routes.js';
+import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { registerBoardLevelkarteRoutes } from './board-levelkarte-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
 import { registerBoardPunkteRoutes } from './board-punkte-routes.js';
@@ -130,6 +132,8 @@ export interface BoardRouteDeps {
   index?: BoardIndex;
   /** board.json `levelkarten` (an absolute folder), read per request; absent or relative switches the level maps off. */
   levelkarten?: () => string | undefined | null;
+  /** Tests: the wait and clock of the level comment bundle (board-punkt-kommentar-mailer.ts). */
+  punktMailer?: { debounceMs?: number; now?: () => number };
 }
 
 /** Whether a session is one of a project's coordinators (the rights; mail still goes to `koordinator`). */
@@ -1803,8 +1807,18 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     caller,
   });
   registerBoardLevelkarteRoutes(app, { levelkarten: deps.levelkarten });
-  if (deps.msInfo)
-    registerBoardMsRoutes(app, ctx, { ...deps, msInfo: deps.msInfo, take: (key) => limiter.take(key), caller });
+  if (deps.msInfo) {
+    const msInfo = deps.msInfo;
+    const kommentare = new MsKommentarStore((p, k) => msInfo.dateiPfad(p, k));
+    registerBoardMsRoutes(app, ctx, { ...deps, msInfo, kommentare, take: (key) => limiter.take(key), caller });
+    registerBoardPunktKommentarRoutes(app, ctx, {
+      ...deps,
+      msInfo,
+      kommentare,
+      take: (key) => limiter.take(key),
+      caller,
+    });
+  }
   if (deps.entscheide)
     registerBoardEntscheidRoutes(app, ctx, {
       ...deps,

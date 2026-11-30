@@ -289,6 +289,11 @@ export class MsInfoStore {
     return join(this.dir(projekt), `${key}.jsonl`);
   }
 
+  /** The milestone's file (keys checked); the comment reader (board-ms-kommentar.ts) appends its own lines to it. */
+  dateiPfad(projekt: string, key: string): string {
+    return this.fileOf(projekt, key);
+  }
+
   /** Where a copy lives: <projekt>/meilensteine/<key>.files/<uuid> (keys and uuid checked, no `..`). */
   kopiePath(projekt: string, key: string, id: string): string {
     validKey(projekt, key);

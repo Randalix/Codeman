@@ -23,6 +23,7 @@
  * 5 rate limit.
  */
 
+import { ankerText, type KommentarAnker } from './board/board-ms-kommentar.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -1653,6 +1654,89 @@ export async function agentBoardAbschnitte(
   return BOARD_EXIT.ok;
 }
 
+/**
+ * `board punkt-kommentar ls|gesehen|erledigt|hinweis <key> …`: Joe's comments and change requests on a level
+ * (levelseite-plan §4.4) and the lead's blue "i" hints. The board changes nothing itself: whoever acts on a
+ * change request does it and reports back with `erledigt`. `zurueckgezogen` is Joe's undo, never set here.
+ */
+export async function agentBoardPunktKommentar(
+  deps: AgentDeps,
+  o: {
+    aktion: 'ls' | 'gesehen' | 'erledigt' | 'hinweis';
+    key: string;
+    kid?: string;
+    text?: string;
+    m?: string;
+    bild?: string;
+    alle?: boolean;
+    projekt?: string;
+  }
+): Promise<number> {
+  const key = o.key.trim().toLowerCase();
+  if (!PUNKT_KEY_RE.test(key)) return failWith(deps, `${o.key}: der key des Levels, z.B. lv-07`, BOARD_EXIT.refused);
+  const kid = (o.kid ?? '').trim().toLowerCase();
+  if ((o.aktion === 'gesehen' || o.aktion === 'erledigt') && !/^[0-9a-f]{8}(-[0-9a-f-]{0,27})?$/.test(kid))
+    return failWith(
+      deps,
+      `${o.kid ?? ''}: die Kommentar-Id (mindestens 8 Zeichen); nichts wurde geändert`,
+      BOARD_EXIT.refused
+    );
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const base = `/api/board/projekt/${encodeURIComponent(pr.projekt)}/meilenstein/${encodeURIComponent(key)}`;
+  if (o.aktion === 'ls') {
+    const r = await deps.request(deps.ctx, { method: 'GET', path: `${base}/kommentare${o.alle ? '?alle=1' : ''}` });
+    if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+    const liste = ((r.json.data as { kommentare?: Record<string, unknown>[] }).kommentare ?? []) as {
+      id: string;
+      typ: string;
+      status: string;
+      text: string;
+      anker: KommentarAnker;
+      autor: { name: string };
+      antwort?: string;
+      zeichnung?: unknown;
+    }[];
+    if (deps.json) deps.io.out(JSON.stringify(liste));
+    else if (!liste.length) deps.io.out(`${GLYPH.ok} ${key}: keine ${o.alle ? '' : 'offenen '}Kommentare`);
+    else
+      for (const k of liste)
+        deps.io.out(
+          `${k.id.slice(0, 8)} ${k.typ} ${ankerText(k.anker, null)} [${k.status}] ${k.autor.name}: ${k.text.replace(/\s+/g, ' ')}` +
+            (k.zeichnung ? ' (mit Zeichnung)' : '') +
+            (k.antwort ? ` | Antwort: ${k.antwort}` : '')
+        );
+    return BOARD_EXIT.ok;
+  }
+  if (o.aktion === 'hinweis') {
+    const text = (o.text ?? '').trim();
+    if (!text) return failWith(deps, 'hinweis: der Satz fehlt', BOARD_EXIT.refused);
+    if ((o.m === undefined) === (o.bild === undefined))
+      return failWith(deps, 'hinweis: genau eines von --m <Meter> oder --bild <Bild-Id>', BOARD_EXIT.refused);
+    let anker: Record<string, unknown>;
+    if (o.m !== undefined) {
+      if (!/^\d{1,6}(\.\d+)?$/.test(o.m)) return failWith(deps, `--m ${o.m}: eine Zahl in Metern`, BOARD_EXIT.refused);
+      anker = { teil: 'karte', m: Number(o.m) };
+    } else anker = { teil: 'bild', bild: o.bild };
+    const r = await deps.request(deps.ctx, { method: 'POST', path: `${base}/hinweis`, body: { text, anker } });
+    if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+    if (deps.json) deps.io.out(JSON.stringify(r.json.data));
+    else deps.io.out(`${GLYPH.ok} Hinweis an ${key} gespeichert (${pr.projekt})`);
+    return BOARD_EXIT.ok;
+  }
+  const body: Record<string, unknown> = { status: o.aktion };
+  if (o.text?.trim()) body.text = o.text.trim();
+  const r = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `${base}/kommentar/${encodeURIComponent(kid)}/status`,
+    body,
+  });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  if (deps.json) deps.io.out(JSON.stringify(r.json.data));
+  else deps.io.out(`${GLYPH.ok} Kommentar ${kid.slice(0, 8)} an ${key}: ${o.aktion}`);
+  return BOARD_EXIT.ok;
+}
+
 /** Where the lead's wiki lives; the CLI reads it, the service never does. */
 export const WIKI_ROOT = '/home/j/wiki';
 const WIKI_AUSZUG_MAX = 4000;
@@ -3020,6 +3104,41 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .action((level: string, opts: { datei: string; thema?: string; projekt?: string; json?: boolean }) =>
       run(Boolean(opts.json), (deps) =>
         agentBoardAbschnitte(deps, { level, datei: opts.datei, thema: opts.thema, projekt: opts.projekt })
+      )
+    );
+
+  const pk = board
+    .command('punkt-kommentar')
+    .description("Joe's comments and change requests on a level, and the lead's hints (blue i pins)");
+  pk.command('ls <level-key>')
+    .description('Open comments of a level: kid, type, place, status, text')
+    .option('--alle', 'Also done and taken-back ones')
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--json', 'Machine-readable output')
+    .action((key: string, opts: { alle?: boolean; projekt?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardPunktKommentar(deps, { aktion: 'ls', key, ...opts }))
+    );
+  for (const aktion of ['gesehen', 'erledigt'] as const)
+    pk.command(`${aktion} <level-key> <kid> [satz...]`)
+      .description(
+        `Mark a comment ${aktion} (kid: at least 8 characters, unambiguous); the sentence is the answer Joe reads`
+      )
+      .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+      .option('--json', 'Machine-readable output')
+      .action((key: string, kid: string, satz: string[], opts: { projekt?: string; json?: boolean }) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardPunktKommentar(deps, { aktion, key, kid, text: (satz ?? []).join(' '), projekt: opts.projekt })
+        )
+      );
+  pk.command('hinweis <level-key> <satz...>')
+    .description('A hint on the level page (blue i pin), only for the lead of the level area')
+    .option('--m <meter>', 'Place on the route in metres')
+    .option('--bild <id>', 'Or the id of one picture of the level')
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--json', 'Machine-readable output')
+    .action((key: string, satz: string[], opts: { m?: string; bild?: string; projekt?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) =>
+        agentBoardPunktKommentar(deps, { aktion: 'hinweis', key, text: satz.join(' '), ...opts })
       )
     );
 
