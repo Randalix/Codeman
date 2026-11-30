@@ -328,6 +328,8 @@ Object.assign(CodemanApp.prototype, {
     cap.append(zahl, info);
     const achten = boardEl('p', 'pb-lightbox-achten');
     const hinweis = boardEl('p', 'pb-lightbox-hinweis');
+    // An optional action of the shown picture (the level page: "Kommentar"); the big view closes first.
+    const akt = boardEl('p', 'pb-lightbox-akt');
     const prev = boardEl('button', 'pb-chip pb-lightbox-nav', '‹');
     prev.type = 'button';
     prev.setAttribute('aria-label', 'Vorheriges Bild');
@@ -368,6 +370,17 @@ Object.assign(CodemanApp.prototype, {
       achten.hidden = !m.achten;
       hinweis.textContent = m.hinweis ? `Hinweis des Agenten: ${m.hinweis}` : '';
       hinweis.hidden = !m.hinweis;
+      akt.replaceChildren();
+      akt.hidden = !m.aktion;
+      if (m.aktion) {
+        const ab = boardEl('button', 'pb-btn', m.aktion.text);
+        ab.type = 'button';
+        ab.onclick = () => {
+          this._boardCloseModal?.();
+          m.aktion.onClick();
+        };
+        akt.append(ab);
+      }
       stage.classList.toggle('mit-zeile', !!(m.achten || m.hinweis));
       prev.disabled = i === 0;
       next.disabled = i === list.length - 1;
@@ -391,7 +404,7 @@ Object.assign(CodemanApp.prototype, {
     });
     const row = boardEl('div', 'pb-lightbox-row');
     row.append(prev, stage, next);
-    body.append(row, cap, achten, hinweis);
+    body.append(row, cap, achten, hinweis, akt);
     show();
     back.tabIndex = -1;
     back.focus();

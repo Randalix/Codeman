@@ -9,6 +9,7 @@
  * a recorded decision (entscheide.jsonl) is always `erfasst`, never Joe's click.
  */
 
+import { ankerText, type MsKommentar } from './board-ms-kommentar.js';
 import { createHash } from 'node:crypto';
 import type { BoardEntry, BoardAuthor } from './board-store.js';
 import type { Entscheid } from './board-entscheide.js';
@@ -48,7 +49,9 @@ export type VerlaufArt =
   | 'karte'
   | 'punkt'
   | 'stimmt'
-  | 'ablage';
+  | 'ablage'
+  /** A comment, change request or hint on a level page (board-ms-kommentar.ts); status and answer in its text. */
+  | 'kommentar';
 
 export interface VerlaufEintrag {
   art: VerlaufArt;
@@ -128,6 +131,8 @@ export interface VerlaufQuellen {
   stimmt: readonly StimmtZeile[];
   /** The project's order lines (ordnung.jsonl), oldest first. */
   ordnung: readonly OrdnungZeile[];
+  /** The point's comments with their state (L1b); a taken-back one stays, marked. */
+  kommentare?: readonly MsKommentar[];
 }
 
 export interface Verlauf {
@@ -514,6 +519,24 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
     });
   }
 
+  // 8. Comments, change requests and hints of the level page: one line each, the state and answer in its text.
+  for (const k of q.kommentare ?? []) {
+    const art = k.typ === 'aenderung' ? 'Änderungswunsch' : k.typ === 'hinweis' ? 'Hinweis' : 'Kommentar';
+    const stand =
+      k.status === 'offen'
+        ? ''
+        : ` [${k.status === 'zurueckgezogen' ? 'zurückgezogen' : k.status}${k.antwort ? `: ${k.antwort}` : ''}]`;
+    add({
+      art: 'kommentar',
+      id: `kommentar:${k.id}`,
+      ts: k.at,
+      text: `${art} ${ankerText(k.anker, null)}: ${k.text}${stand}`,
+      wer: k.joe ? { name: 'Joe' } : werVon(k.autor),
+      joeKlick: k.joe,
+      automatisch: false,
+    });
+  }
+
   const eintraege = [...out.values()].sort(verlaufOrdnung);
 
   // "veraltet?" (§4, §12): fields with a value, a touching confirmed decision newer than the value.
@@ -587,7 +610,7 @@ export function passt(e: VerlaufEintrag, filter: readonly VerlaufFilter[]): bool
     if (f === 'worte') return e.joeKlick || !!e.erfasst;
     if (f === 'entscheidungen') return e.art === 'entscheid' || e.art === 'board-entscheidung';
     if (f === 'arbeit') return e.art === 'karte' || e.art === 'klick';
-    return ['feld', 'joe-satz', 'bilder', 'konzept', 'punkt', 'stimmt', 'ablage'].includes(e.art);
+    return ['feld', 'joe-satz', 'bilder', 'konzept', 'punkt', 'stimmt', 'ablage', 'kommentar'].includes(e.art);
   });
 }
 

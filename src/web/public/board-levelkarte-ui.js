@@ -243,6 +243,9 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
     const t = boardEl('p', 'pb-lk-hinweis', 'vorläufige Strecke');
     if (k.kartenversion?.stand_hinweis) t.title = k.kartenversion.stand_hinweis;
     wrap.append(t);
+    // The date or note of the map version, as a second line of the same band.
+    if (k.kartenversion?.stand_hinweis)
+      wrap.append(boardEl('p', 'pb-lk-hinweis pb-lk-stand', k.kartenversion.stand_hinweis));
   }
   const alle = [...boardLkStandardEbenen(k), ...ebenen];
   const leiste = boardEl('div', 'pb-lk-leiste');
@@ -308,13 +311,19 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
   zoomEl.append(img, svg);
   stage.append(zoomEl);
   stage.addEventListener('click', (ev) => {
-    if (ev.target?.closest?.('.pb-lk-marke') || zoom.warZiehen()) return;
+    if (ev.target?.closest?.('.pb-lk-marke, .pb-lk-pin') || zoom.warZiehen()) return;
     const r = svg.getBoundingClientRect();
     if (!(r.width > 0) || !(r.height > 0)) return;
     const px = ((ev.clientX - r.left) / r.width) * k.bild.breite_px;
     const py = ((ev.clientY - r.top) / r.height) * k.bild.hoehe_px;
     const [x, z] = boardLkPxZuWelt(k, px, py);
-    onKlick?.({ x, z, m: boardLkXzZuM(k, x, z) });
+    onKlick?.({
+      x,
+      z,
+      m: boardLkXzZuM(k, x, z),
+      fx: (ev.clientX - r.left) / r.width,
+      fy: (ev.clientY - r.top) / r.height,
+    });
   });
   wrap.append(leiste, stage);
   wrap.boardLk = {

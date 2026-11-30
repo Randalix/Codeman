@@ -402,6 +402,18 @@ describe('level comments (routes)', () => {
     });
   });
 
+  describe('history', () => {
+    it('shows comments as their own line kind, a taken-back one stays, marked', async () => {
+      await joe({ text: 'Tunnel heller' });
+      const k = kk.alle('neon', 'lv-07')[0];
+      await post(`/kommentar/${k.id}/zurueck`, {});
+      const r = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/knoten/punkt%3Alv-07/verlauf' });
+      const e = r.json().data.eintraege.find((x: { art: string }) => x.art === 'kommentar');
+      expect(e).toMatchObject({ id: `kommentar:${k.id}`, joeKlick: true });
+      expect(e.text).toContain('Kommentar Karte m 412: Tunnel heller [zurückgezogen]');
+    });
+  });
+
   describe('older reader', () => {
     it('the profile reader leaves the comment lines alone and keeps writing', async () => {
       await joe({});

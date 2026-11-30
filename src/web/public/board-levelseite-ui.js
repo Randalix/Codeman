@@ -58,6 +58,7 @@ function boardLvBilder(d, laenge, src) {
     benannt.add(t.bild);
     const hatM = Number.isFinite(t.m);
     alle.push({
+      id: t.bild,
       name: t.name,
       text: t.text || '',
       bildart: t.bildart === 'spiel' || t.bildart === 'schema' ? t.bildart : '',
@@ -71,6 +72,7 @@ function boardLvBilder(d, laenge, src) {
   for (const r of refs) {
     if (benannt.has(r.kopie.id)) continue;
     alle.push({
+      id: r.kopie.id,
       name: typeof r.pfad === 'string' ? r.pfad.split('/').pop() || 'Bild' : 'Bild',
       text: '',
       bildart: '',
@@ -136,6 +138,35 @@ Object.assign(CodemanApp.prototype, {
     return e;
   },
 
+  /**
+   * Level before / after (head of a level page): the neighbouring levels by number, in the tree's order of
+   * levels, instead of the siblings. Plain buttons (focusable, no global keys); greyed at either end.
+   */
+  _boardLevelNav(nach, n) {
+    const s = this._board?.baum;
+    if (!s?.idx) return;
+    const levels = [...s.idx.byKey.values()]
+      .map((h) => h.node)
+      .filter((x) => this._boardLevelLv(x))
+      .sort((a, b) => this._boardLevelLv(a).localeCompare(this._boardLevelLv(b)));
+    const i = levels.findIndex((x) => x.key === n.key);
+    const knopf = (txt, ziel, cls) => {
+      const k = boardEl('button', `pb-btn pb-lv-nav ${cls}`, txt);
+      k.type = 'button';
+      k.disabled = !ziel;
+      if (ziel) {
+        k.title = ziel.name;
+        k.onclick = () => this._boardPunktOeffnen(ziel.id.slice(6), { weg: 'replace' });
+      }
+      return k;
+    };
+    nach.replaceChildren(
+      knopf('‹ Level zurück', levels[i - 1], 'zurueck'),
+      boardEl('span', 'pb-mono', levels.length ? `${i + 1}/${levels.length}` : ''),
+      knopf('Level vor ›', levels[i + 1], 'vor')
+    );
+  },
+
   /** The Steckbrief data of this level, once loaded (the page and the tree load it with the selection). */
   _boardLevelDaten(n) {
     const s = this._board?.steckbrief;
@@ -186,6 +217,8 @@ Object.assign(CodemanApp.prototype, {
       onHover: (i) => this._boardLevelKonzeptHover(main, karte, i),
       onKlick: (i) => this._boardLevelKonzeptZuZeile(main, karte, i),
     });
+    // The picture numbers on this page, for comments that name a picture (board-levelkommentar-ui.js).
+    this._boardLvNr = new Map((bilder?.mit || []).map((x) => [x.id, x.nr]));
 
     // 1 Karte
     const sk = teil('lv-karte', 'Karte');
@@ -194,25 +227,33 @@ Object.assign(CodemanApp.prototype, {
     if (e.z === 'laedt') sk.append(boardEl('p', 'pb-note', 'Lädt …'));
     else if (e.z === 'ok') {
       const marken = (bilder?.mit || []).map((x) => ({ nr: x.nr, m: x.m, m_bis: x.m_bis, name: x.name }));
+      const ebenen = [];
+      if (marken.length)
+        ebenen.push(
+          boardLkMarkenEbene(marken, {
+            onHover: (nr) => this._boardLevelHover(main, karte, nr),
+            onKlick: (nr) => this._boardLevelZuBild(main, karte, nr),
+          })
+        );
+      if (konzeptEbene) ebenen.push(konzeptEbene);
+      // Comments (L1b): the layer with the pins, and a click on the map opens the field at that spot.
+      if (d && this._boardKmEbene) ebenen.push(this._boardKmEbene(() => karte));
       karte = boardLevelkarteEl({
         karte: e.k,
         bildUrl: e.bildUrl,
-        ebenen: [
-          ...(marken.length
-            ? [
-                boardLkMarkenEbene(marken, {
-                  onHover: (nr) => this._boardLevelHover(main, karte, nr),
-                  onKlick: (nr) => this._boardLevelZuBild(main, karte, nr),
-                }),
-              ]
-            : []),
-          ...(konzeptEbene ? [konzeptEbene] : []),
-        ],
+        ebenen,
+        onKlick: d && this._boardKmKarteKlick ? (p) => this._boardKmKarteKlick(karte, p) : undefined,
       });
+      this._boardKmEbeneMerken?.(karte);
       sk.append(karte);
+      const km = d ? (this._boardKmListeEl?.() ?? null) : null;
+      if (km) sk.append(km);
     } else if (e.z === 'unlesbar') sk.append(boardEl('p', 'pb-note pb-lv-keine', 'Karte gerade nicht lesbar'));
     else if (e.z === 'fehler') sk.append(boardEl('p', 'pb-note pb-lv-keine', 'Karte konnte nicht geladen werden'));
-    else sk.append(boardEl('p', 'pb-note pb-lv-keine', `Karte fehlt (${lv})`));
+    else {
+      sk.append(boardEl('p', 'pb-note pb-lv-keine', `Karte fehlt (${lv})`));
+      sk.append(boardEl('p', 'pb-note pb-lv-nachreichen', 'Die Welt-Leitung liefert sie nach.'));
+    }
     void verknuepfe;
 
     // 2 Bilder entlang der Strecke (only when there are pictures)
@@ -225,6 +266,9 @@ Object.assign(CodemanApp.prototype, {
         name: x.name,
         title: x.m !== null ? boardLvMeter(x) : '',
         ...(x.text ? { hinweis: x.text } : {}),
+        ...(x.id && this._boardKmBildDialog
+          ? { aktion: { text: 'Kommentar', onClick: () => this._boardKmBildDialog(main, x) } }
+          : {}),
       }));
       const kartenlos = !karte;
       // Without a map the list stays sorted by metre, without numbers.
@@ -344,8 +388,9 @@ Object.assign(CodemanApp.prototype, {
         kopf.append(boardEl('span', `pb-pill pb-lv-art ${x.bildart}`, x.bildart === 'spiel' ? 'Spiel' : 'Schema'));
       cap.append(kopf);
       if (x.text) cap.append(boardEl('p', 'pb-lv-satz', x.text));
-      // Room for the buttons of later steps (undo, comment): they append to this row.
+      // The row of the picture's buttons: comment (L1b), later the drawing.
       const akt = boardEl('div', 'pb-lv-bild-akt');
+      if (x.id) this._boardKmBildKnoepfe?.(akt, fig, x);
       if (nr && karte) {
         const zk = boardEl('button', 'pb-link pb-lv-zur-karte', 'auf der Karte');
         zk.type = 'button';

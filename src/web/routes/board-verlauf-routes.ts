@@ -13,6 +13,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { ApiErrorCode } from '../../types.js';
 import type { BoardProject } from '../../board/board-projects.js';
 import { MS_FELDER_LEVEL } from '../../board/board-ms-info.js';
+import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { bereichVonPunkt, normRef, type Punkt, type PunktStore } from '../../board/board-punkte.js';
 import { deriveVerlauf, verlaufAbfrage, verlaufSeite } from '../../board/board-verlauf.js';
 import type { BoardRouteDeps } from './board-routes.js';
@@ -28,6 +29,8 @@ export function registerBoardVerlaufRoute(
   }
 ): void {
   const { base, projectOf, punkteOf, fail } = deps;
+  const msInfo = deps.msInfo;
+  const kommentare = msInfo ? new MsKommentarStore((p, k) => msInfo.dateiPfad(p, k)) : null;
 
   app.get(`${base}/knoten/:id/verlauf`, async (req, reply) => {
     const { projekt, id } = req.params as { projekt: string; id: string };
@@ -83,6 +86,7 @@ export function registerBoardVerlaufRoute(
       punktZeilen: deps.punkte.zeilenVon(p.key, key),
       stimmt: deps.punkte.stimmtAlle(p.key),
       ordnung: deps.ordnung?.zeilen(p.key) ?? [],
+      kommentare: kommentare?.alle(p.key, key) ?? [],
     });
     const seite = verlaufSeite(v.eintraege, a);
     return {

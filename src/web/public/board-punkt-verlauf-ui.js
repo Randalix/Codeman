@@ -41,6 +41,7 @@ const PUNKT_VERLAUF_ART = {
   punkt: 'Punkt',
   stimmt: 'Stimmt so',
   ablage: 'Ablage',
+  kommentar: 'Kommentar',
 };
 const PUNKT_VERLAUF_SEITE = 100;
 
@@ -95,6 +96,7 @@ Object.assign(CodemanApp.prototype, {
     const bereich = vorfahren.find((p) => p.art === 'bereich');
     // A level: pills for state, length, play type, lead and cards instead of numbers and the button row.
     if (this._boardLevelLv?.(n)) {
+      this._boardLevelNav?.(nach, n);
       kopf.append(this._boardLevelPillen(n, bereich));
       const wz = this._boardWartetZeileEl?.(n);
       if (wz) kopf.append(wz);
