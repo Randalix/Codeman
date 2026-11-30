@@ -178,6 +178,23 @@ Object.assign(CodemanApp.prototype, {
         )
       );
     }
+    // "+ Aufgabe hier" in the tree: the node Joe stands on is the relation of the new card (bezug[]), each
+    // one a box he may clear. A milestone chosen above already makes its own relation.
+    let bezugBox = null;
+    if (vor?.bezug?.length) {
+      bezugBox = boardEl('fieldset', 'pb-links pb-bezug');
+      bezugBox.append(boardEl('legend', null, 'Bezug (die Aufgabe hängt an)'));
+      for (const x of vor.bezug) {
+        const l = boardEl('label', 'pb-check');
+        const cb = boardEl('input');
+        cb.type = 'checkbox';
+        cb.value = x.ref;
+        cb.checked = true;
+        l.append(cb, boardEl('span', null, x.name));
+        bezugBox.append(l);
+      }
+      form.append(bezugBox);
+    }
     const plan = editing ? card.plan : null;
     if (editing) {
       // Joe's own plan title, not a title an agent entry may have set on the card.
@@ -268,6 +285,15 @@ Object.assign(CodemanApp.prototype, {
             von: `karte:${task}`,
             art: 'bezieht_sich_auf',
             nach: `punkt:${msSel.value}`,
+          });
+          if (!z.ok) failed.push(`Bezug: ${z.error}`);
+        }
+        for (const cb of bezugBox ? bezugBox.querySelectorAll('input:checked') : []) {
+          if (msSel?.value && cb.value === `punkt:${msSel.value}`) continue;
+          const z = await boardPost(`/api/board/projekt/${encodeURIComponent(projekt.value)}/beziehung`, {
+            von: `karte:${task}`,
+            art: 'bezieht_sich_auf',
+            nach: cb.value,
           });
           if (!z.ok) failed.push(`Bezug: ${z.error}`);
         }

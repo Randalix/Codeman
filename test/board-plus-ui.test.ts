@@ -167,6 +167,22 @@ describe('wiki excerpt', () => {
     expect(sec.textContent).toContain('Nur gelesen');
     expect(sec.querySelector('a, img, input, button')).toBeNull();
   });
+  it('names who filed the excerpt, as text; no author, no line', () => {
+    const base = { pfad: 'a.md', abschnitt: 'x', text: 't', mtime: '2026-11-29T10:00:00Z' };
+    const { wrap } = boot(
+      sb({
+        wiki: [
+          { ...base, autor: 'gameplay-leitung' },
+          { ...base, abschnitt: 'y', autor: '<b>x</b>' },
+          { ...base, abschnitt: 'z' },
+        ],
+      })
+    );
+    const a = [...wrap.querySelectorAll('.pb-wiki')].map((s) => s.querySelector('.pb-wiki-autor')?.textContent ?? null);
+    expect(a).toEqual(['abgelegt von gameplay-leitung', 'abgelegt von <b>x</b>', null]);
+    expect(wrap.querySelector('.pb-wiki-autor b')).toBeNull();
+  });
+
   it('current excerpt without the flag has no "veraltet"; none: no section', () => {
     const { wrap } = boot(sb({ wiki: [{ pfad: 'a.md', abschnitt: 'x', text: 't', mtime: 1795000000 }] }));
     expect(wrap.querySelector('.pb-wiki-veraltet')).toBeNull();

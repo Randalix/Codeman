@@ -734,8 +734,10 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** "+ Punkt": a small dialog; the point lands in the area Joe stands in (or one he picks). */
-  async _boardZielNeuPunkt() {
-    const { m, area } = this._boardZielHier();
+  async _boardZielNeuPunkt(vor = {}) {
+    const { m, area: hier } = this._boardZielHier();
+    // From the tree ("+ Punkt darunter"): the area and the parent are given.
+    const area = vor.bereich ? ((m?.bereiche ?? []).find((x) => x.key === vor.bereich) ?? null) : hier;
     const projekt = m?.projekt ?? this._boardProjekt?.();
     if (!projekt) return;
     const body = this._boardModal('+ Punkt');
@@ -768,7 +770,10 @@ Object.assign(CodemanApp.prototype, {
       bereich.append(o);
     }
     bereich.value = area?.key ?? '';
-    const eltern = field('Gehört zu (optional)', boardEl('select', 'pb-input'));
+    const eltern = field(
+      vor.eltern ? `Gehört zu (${vor.elternName ?? vor.eltern})` : 'Gehört zu (optional)',
+      boardEl('select', 'pb-input')
+    );
     const fillEltern = (punkte) => {
       eltern.replaceChildren(boardEl('option', null, '– nichts –'));
       eltern.options[0].value = '';
@@ -777,6 +782,13 @@ Object.assign(CodemanApp.prototype, {
         o.value = p.key;
         eltern.append(o);
       }
+      // The given parent is always there, whatever the area filter and the cap leave.
+      if (vor.eltern && ![...eltern.options].some((o) => o.value === vor.eltern)) {
+        const o = boardEl('option', null, vor.elternName ?? vor.eltern);
+        o.value = vor.eltern;
+        eltern.append(o);
+      }
+      if (vor.eltern) eltern.value = vor.eltern;
     };
     let punkte = [];
     fillEltern(punkte);
@@ -802,12 +814,13 @@ Object.assign(CodemanApp.prototype, {
       }
       this._boardCloseModal();
       this._boardToast(`Punkt „${r.data.punkt.name}“ angelegt.`);
+      vor.fertig?.(r.data.punkt);
     };
     body.append(form);
     setTimeout(() => name.focus(), 0);
     const d = await this._apiJson(`/api/board/projekt/${encodeURIComponent(projekt)}/punkte`).catch(() => null);
     punkte = d?.punkte ?? [];
     fillEltern(punkte);
-    if (area) eltern.value = '';
+    if (area && !vor.eltern) eltern.value = '';
   },
 });

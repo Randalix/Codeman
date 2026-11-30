@@ -493,6 +493,7 @@ Object.assign(CodemanApp.prototype, {
     if (b.view === 'baum') this._boardBaumLoad?.();
     this._boardBegriffeLaden?.();
     this._boardWegeLaden?.();
+    this._boardBezugArtenLaden?.();
     for (const k of Object.keys(b.fragen || {})) this._boardFragenLaden?.(k);
     if (b.steckbrief) this._boardSteckbriefLoad?.();
     await this._loadBoardDetail(epoch);
