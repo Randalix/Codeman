@@ -1,0 +1,499 @@
+/**
+ * @fileoverview Page builder, G0a (downstream, Randalix fork; seitenbaukasten-plan.md §4.2): the page of a milestone
+ * that belongs to an area is put together from building blocks in the order board.json names (`bereiche[].seite`,
+ * checked by the server's `seiteOf`, carried in the area list as `seite`), or from the standard page when the area
+ * names none. Comments (G0b): a picture carries "Kommentar" and "✎ Änderung wünschen" (the drawing view), a filled
+ * feature row "Kommentar" and "Änderung wünschen", an empty feature a button of its own, all through the existing
+ * dialog of board-levelkommentar-ui.js. Comments whose picture, field or block is not on the page stay visible in
+ * "Mehr" under "Weitere Kommentare".
+ *
+ * `BOARD_BAUSTEINE[name] = { titel, bau(ctx, cfg) }`: `bau` returns the section element (`ctx.sec(cfg, titel)` makes it
+ * with the unique id of the section, `pbPs-<id>`, and its heading) or null: then there is no section, no heading and
+ * no entry in the jump bar. A block knows nothing of the page type. `ctx = { app, n, hit, d, laedt, fehler, bereich,
+ * offen, sec, seite }`; `d` is the milestone profile already loaded for the page (`b.steckbrief.data`), else null.
+ * The old sections (jetzt, unterpunkte, karten, fragen, bezuege, verlauf, chat, rechte) are only hooked in: they call
+ * the unchanged `_boardPunkt_<id>(sec, n)` of board-punkt-ui.js. A section's number for the jump bar comes from that
+ * call (kept in `sec.dataset.zahl`).
+ *
+ * The point page's weiche (`_boardPunktRender`) sends a milestone with an area here, after the checks for the level
+ * pages (`lv-NN`, collection points), which stay as they are until G1. Everything else keeps today's page.
+ * Everything from the server goes in through textContent (boardEl) and createElement, never as markup.
+ *
+ * @mixin Extends CodemanApp.prototype via Object.assign
+ * @dependency board-ui.js (boardEl, boardAge), board-media-ui.js (boardUrl, _boardOpenLightbox),
+ *   board-punkt-ui.js (the sections, PUNKT_SEITE_RECHTE), board-punkt-verlauf-ui.js (_boardPunktVeraltetFelder),
+ *   board-steckbrief-ui.js (_boardSteckbriefLoad, _boardSteckbriefVerlauf)
+ * @loadorder after board-punkt-ui.js and board-punkt-verlauf-ui.js
+ */
+
+/** What `mehr` holds on the standard page; `steckbrief` is the old profile renderer, so nothing it shows is lost. */
+const BOARD_SEITE_MEHR_STANDARD = ['steckbrief', 'karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'];
+/** The standard page (an area without a valid `seite`). Mirrors STANDARD_SEITE of src/board/board-seite.ts. */
+const BOARD_SEITE_STANDARD = [
+  { id: 'kopf', baustein: 'kopf' },
+  { id: 'jetzt', baustein: 'jetzt' },
+  { id: 'bilder', baustein: 'bilder' },
+  { id: 'merkmale', baustein: 'merkmale' },
+  { id: 'kinder', baustein: 'kinder' },
+  { id: 'unterpunkte', baustein: 'unterpunkte' },
+  { id: 'mehr', baustein: 'mehr', inhalt: BOARD_SEITE_MEHR_STANDARD },
+];
+
+/** An old section as a block: the existing `_boardPunkt_<name>(sec, n)` fills the section, its return value is the number. */
+function boardSeiteAlt(name, titel, opt) {
+  return {
+    titel,
+    bau(ctx, cfg) {
+      const sec = ctx.sec(cfg, titel);
+      const o = opt?.(ctx);
+      const zahl = ctx.app[`_boardPunkt_${name}`]?.(sec, ctx.n, o) ?? null;
+      // A block that asked for it drops the whole section when there is nothing to show.
+      if (o?.leerWeg && !zahl) return null;
+      if (zahl != null && zahl !== 0) {
+        sec.querySelector(':scope > h2')?.append(boardEl('span', 'pb-ps-n', ` ${zahl}`));
+        sec.dataset.zahl = String(zahl);
+      }
+      return sec;
+    },
+  };
+}
+
+/** The pictures of the milestone's newest picture entry that carry a picture, in their order. */
+function boardSeiteBilder(d) {
+  const kopien = new Map(
+    (d?.bilder?.refs || []).filter((r) => r.art === 'datei' && r.kopie?.id).map((r) => [r.kopie.id, r.kopie.mime || ''])
+  );
+  return (d?.bilder?.teile || [])
+    .filter((t) => t.bild)
+    .map((t) => ({
+      id: t.bild,
+      name: t.name,
+      text: t.text || '',
+      bildart: t.bildart === 'spiel' || t.bildart === 'schema' ? t.bildart : '',
+      kind: kopien.get(t.bild)?.startsWith('video/') ? 'video' : 'bild',
+    }));
+}
+
+/** How many decoded or loading pictures the page keeps for the next drawing. */
+const BOARD_SEITE_BILD_MAX = 40;
+/** The first pictures of a block load at once; the rest wait until they are near (lazy). */
+const BOARD_SEITE_BILD_EAGER = 2;
+
+/**
+ * A picture of the `bilder` block: a surface of a fixed shape (16:9, a background and "lädt …", never an empty field)
+ * with the <img> in it. The <img> is KEPT across redraws of the page (`app._boardSeiteBilder`, by block and URL): a redraw
+ * builds the page again, and a new <img> every time would drop a picture that is half loaded and start it over
+ * (measured on the live board: five redraws in the first 12 s). `error` is handled once per picture (a flag), shows
+ * "Bild nicht ladbar: name" and never reloads; leaving the page forgets the pictures, so opening it again retries.
+ */
+function boardSeiteBildFlaeche(app, blockId, x, src, i, auf) {
+  const cache = (app._boardSeiteBilder ??= new Map());
+  // Per block: a picture shown in two blocks needs two elements.
+  const schluessel = `${blockId}|${src}`;
+  const flaeche = boardEl('div', 'pb-seite-flaeche');
+  let img = cache.get(schluessel);
+  if (!img) {
+    img = boardEl('img', 'pb-seite-medium');
+    img.alt = x.name;
+    img.decoding = 'async';
+    img.setAttribute('loading', i < BOARD_SEITE_BILD_EAGER ? 'eager' : 'lazy');
+    img.addEventListener('load', () => {
+      img.__flaeche?.classList.remove('fehler');
+      img.__flaeche?.classList.add('geladen');
+    });
+    img.addEventListener('error', () => {
+      if (img.__fehler) return;
+      img.__fehler = true;
+      boardSeiteBildFehler(img.__flaeche, x.name);
+    });
+    img.src = src;
+    cache.set(schluessel, img);
+    // Oldest first out when the page holds many pictures.
+    while (cache.size > BOARD_SEITE_BILD_MAX) cache.delete(cache.keys().next().value);
+  }
+  img.__flaeche = flaeche;
+  img.tabIndex = 0;
+  img.setAttribute('role', 'button');
+  img.title = 'Groß ansehen';
+  img.onclick = auf;
+  img.onkeydown = (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    ev.preventDefault();
+    auf();
+  };
+  flaeche.append(boardEl('span', 'pb-seite-lade', 'lädt …'), img);
+  if (img.__fehler) boardSeiteBildFehler(flaeche, x.name);
+  else if (img.complete && img.naturalWidth > 0) flaeche.classList.add('geladen');
+  return flaeche;
+}
+
+function boardSeiteBildFehler(flaeche, name) {
+  if (!flaeche) return;
+  flaeche.classList.remove('geladen');
+  flaeche.classList.add('fehler');
+  flaeche.querySelector('.pb-seite-lade')?.remove();
+  if (!flaeche.querySelector('.pb-seite-fehler'))
+    flaeche.append(boardEl('span', 'pb-seite-fehler', `Bild nicht ladbar: ${name}`));
+}
+
+const BOARD_BAUSTEINE = {
+  // The head is always drawn at the top of the page by _boardPunktRender; in the list it is only a place holder.
+  kopf: { titel: '', bau: () => null },
+  jetzt: boardSeiteAlt('jetzt', 'Jetzt wichtig'),
+  unterpunkte: boardSeiteAlt('unterpunkte', 'Unterpunkte', (ctx) => ({
+    // With a `kinder` section on the page the milestones stand there, so here only the others (G0a-3).
+    nur: ctx.seite.some((a) => a.baustein === 'kinder') ? 'ohne-meilensteine' : undefined,
+    leerWeg: true,
+  })),
+  karten: boardSeiteAlt('karten', 'Karten'),
+  fragen: boardSeiteAlt('fragen', 'Fragen und Entscheidungen'),
+  bezuege: boardSeiteAlt('bezuege', 'Bezüge und Wege'),
+  verlauf: boardSeiteAlt('verlauf', 'Verlauf'),
+  chat: boardSeiteAlt('chat', 'Chat'),
+  rechte: boardSeiteAlt('rechte', 'Wer darf was'),
+  steckbrief: boardSeiteAlt('steckbrief', 'Steckbrief (alles)'),
+
+  kinder: {
+    titel: 'Meilensteine darunter',
+    bau(ctx, cfg) {
+      const sec = ctx.sec(cfg, this.titel);
+      const zahl = ctx.app._boardPunkt_unterpunkte(sec, ctx.n, { nur: 'meilensteine', stand: true, leerWeg: true });
+      if (!zahl) return null;
+      sec.querySelector(':scope > h2')?.append(boardEl('span', 'pb-ps-n', ` ${zahl}`));
+      sec.dataset.zahl = String(zahl);
+      return sec;
+    },
+  },
+
+  bilder: {
+    titel: 'Bilder',
+    bau(ctx, cfg) {
+      if (!ctx.d) {
+        if (ctx.fehler) return null;
+        const sec = ctx.sec(cfg, this.titel);
+        sec.append(boardEl('p', 'pb-note', 'Lädt …'));
+        return sec;
+      }
+      const bilder = boardSeiteBilder(ctx.d);
+      if (!bilder.length) return null;
+      const d = ctx.d;
+      const src = (id) =>
+        boardUrl(
+          `/api/board/projekt/${encodeURIComponent(d.projekt)}/meilenstein/${encodeURIComponent(d.key)}/kopie/${encodeURIComponent(id)}`
+        );
+      const sec = ctx.sec(cfg, this.titel);
+      // What the dialog and the drawing view take: the copy, its name (the place in words), the source.
+      const item = bilder.map((x) => ({ id: x.id, name: x.name, ortName: x.name, src: src(x.id) }));
+      const liste = bilder.map((x, i) => ({
+        kind: x.kind,
+        src: item[i].src,
+        name: x.name,
+        title: '',
+        ...(x.text ? { hinweis: x.text } : {}),
+        // The big view carries the same two actions as the card.
+        ...(ctx.app._boardKmBildDialog
+          ? {
+              aktionen: [
+                { text: 'Kommentar', onClick: () => ctx.app._boardKmBildDialog(sec, item[i]) },
+                ...(ctx.app._boardZeichnen
+                  ? [{ text: '✎ Änderung wünschen', onClick: () => ctx.app._boardZeichnen(item[i]) }]
+                  : []),
+              ],
+            }
+          : {}),
+      }));
+      sec.dataset.zahl = String(bilder.length);
+      sec.querySelector(':scope > h2')?.append(boardEl('span', 'pb-ps-n', ` ${bilder.length}`));
+      const grid = boardEl('div', `pb-seite-bilder ${cfg.anordnung === 'tafel' ? 'tafel' : 'raster'}`);
+      bilder.forEach((x, i) => {
+        const fig = boardEl('figure', 'pb-seite-bild');
+        fig.dataset.bild = x.id;
+        let med;
+        if (x.kind === 'video') {
+          med = boardEl('video', 'pb-seite-medium');
+          med.controls = true;
+          med.preload = 'metadata';
+          med.playsInline = true;
+          med.src = liste[i].src;
+        } else
+          med = boardSeiteBildFlaeche(ctx.app, cfg.id, x, liste[i].src, i, () =>
+            ctx.app._boardOpenLightbox?.(liste, i)
+          );
+        const cap = boardEl('figcaption', 'pb-seite-unter');
+        const kopf = boardEl('div', 'pb-seite-bildkopf');
+        kopf.append(boardEl('b', null, x.name));
+        if (x.bildart)
+          kopf.append(boardEl('span', `pb-pill pb-lv-art ${x.bildart}`, x.bildart === 'spiel' ? 'Spiel' : 'Schema'));
+        cap.append(kopf);
+        if (x.text) cap.append(boardEl('p', 'pb-seite-satz', x.text));
+        // Comment and change request (G0b): the level page's dialog and drawing view, the picture's name as its place.
+        const akt = boardEl('div', 'pb-seite-akt');
+        ctx.app._boardKmBildKnoepfe?.(akt, fig, item[i]);
+        ctx.app._boardZeBildKnoepfe?.(akt, fig, item[i]);
+        if (akt.children.length) {
+          cap.append(akt);
+          const wunsch = ctx.app._boardKmWunschZeile?.((k) => k.anker?.teil === 'bild' && k.anker.bild === x.id);
+          if (wunsch) cap.append(wunsch);
+        }
+        ctx.gezeigt.bilder.add(x.id);
+        fig.append(med, cap);
+        grid.append(fig);
+      });
+      sec.append(grid);
+      return sec;
+    },
+  },
+
+  merkmale: {
+    titel: 'Merkmale',
+    /**
+     * The ONE line for fields nobody described yet: "Noch nicht beschrieben: Fahrbahn, Material". Each name is a button
+     * that opens the comment dialog for that field (G0b); a field with comments carries its counter beside the name.
+     */
+    leerZeile(ctx, leer) {
+      const p = boardEl('p', 'pb-note pb-seite-leer pb-seite-zeile');
+      p.append('Noch nicht beschrieben: ');
+      leer.forEach((f, i) => {
+        if (i) p.append(', ');
+        if (!ctx.app._boardKmDialog) {
+          p.append(f.label);
+          return;
+        }
+        const b = boardEl('button', 'pb-link pb-seite-leer-feld', f.label);
+        b.type = 'button';
+        b.title = `Kommentar zu „${f.label}“`;
+        b.onclick = () => {
+          p.scrollIntoView?.({ block: 'center' });
+          ctx.app._boardKmDialog({
+            host: p,
+            anker: { teil: 'merkmal', ref: f.key },
+            ort: `Neuer Kommentar zu Merkmal „${f.label}“`,
+          });
+        };
+        p.append(b);
+        const n = (ctx.app._boardKmListe?.() || []).filter(
+          (k) => k.status !== 'zurueckgezogen' && k.anker?.teil === 'merkmal' && k.anker.ref === f.key
+        );
+        if (n.length) {
+          const z = boardEl(
+            'button',
+            'pb-link pb-km-zahl',
+            ` ${n.some((x) => x.typ === 'aenderung') ? '✎' : '💬'}${n.length}`
+          );
+          z.type = 'button';
+          z.title = `${n.length} ${n.length === 1 ? 'Kommentar' : 'Kommentare'} zu diesem Merkmal`;
+          z.onclick = () => ctx.app._boardKmKarte(p, n, {});
+          p.append(z);
+        }
+      });
+      return p;
+    },
+    bau(ctx, cfg) {
+      const sec = ctx.sec(cfg, this.titel);
+      const d = ctx.d;
+      if (!d) {
+        sec.append(boardEl('p', 'pb-note', ctx.fehler ? 'Die Merkmale konnten nicht geladen werden.' : 'Lädt …'));
+        return sec;
+      }
+      // The area's fields in its order, or the subset the block names, in the block's order.
+      const alle = d.felder || [];
+      const felder = cfg.felder ? cfg.felder.map((k) => alle.find((f) => f.key === k)).filter(Boolean) : alle;
+      const gefuellt = felder.filter((f) => f.aktuell);
+      const leer = felder.filter((f) => !f.aktuell);
+      if (gefuellt.length) {
+        const dl = boardEl('dl', 'pb-sb-felder pb-seite-felder');
+        for (const f of gefuellt) {
+          const dt = boardEl('dt', null, f.label);
+          const dd = boardEl('dd');
+          dd.dataset.feld = f.key;
+          dd.append(
+            ctx.app._boardFeldWert ? ctx.app._boardFeldWert(f, d) : boardEl('span', 'pb-sb-wert', f.aktuell.wert)
+          );
+          dd.append(boardEl('small', 'pb-sb-her', `${f.aktuell.autor}, vor ${boardAge(f.aktuell.ts)}`));
+          const aelter = f.verlauf.slice(1);
+          if (aelter.length && ctx.app._boardSteckbriefVerlauf)
+            dd.append(ctx.app._boardSteckbriefVerlauf(aelter, f.key));
+          // Comment and change request on this row (G0b), and Joe's newest open wish under it.
+          dd.classList.add('pb-seite-zeile');
+          if (ctx.app._boardKmMerkmalKnoepfe) {
+            const akt = boardEl('div', 'pb-seite-akt');
+            ctx.app._boardKmMerkmalKnoepfe(akt, dd, f.key, f.label);
+            dd.append(akt);
+            const wunsch = ctx.app._boardKmWunschZeile?.((k) => k.anker?.teil === 'merkmal' && k.anker.ref === f.key);
+            if (wunsch) dd.append(wunsch);
+          }
+          dl.append(dt, dd);
+        }
+        // The "veraltet?" marks stay (board-punkt-verlauf-ui.js looks for the `dd[data-feld]` inside).
+        ctx.app._boardPunktVeraltetFelder?.(dl);
+        sec.append(dl);
+      }
+      // Fields nobody has described yet: ONE line, never one row each.
+      if (leer.length) sec.append(this.leerZeile(ctx, leer));
+      for (const f of felder) ctx.gezeigt.felder.add(f.key);
+      if (!felder.length) return null;
+      return sec;
+    },
+  },
+
+  mehr: {
+    titel: 'Mehr',
+    bau(ctx, cfg) {
+      const inhalt = (cfg.inhalt || []).filter((x) => BOARD_BAUSTEINE[x]);
+      if (!inhalt.length && !ctx.weitere.length) return null;
+      const det = boardEl('details', 'pb-ps-sec pb-seite-mehr');
+      det.id = `pbPs-${cfg.id}`;
+      det.dataset.ps = cfg.id;
+      det.append(boardEl('summary', null, cfg.titel || this.titel));
+      for (const name of inhalt) {
+        // Each part is the old section under its own heading; it never stands in the jump bar.
+        const sub = BOARD_BAUSTEINE[name].bau(ctx, { id: name, baustein: name });
+        if (!sub) continue;
+        sub.classList.replace('pb-ps-sec', 'pb-ps-sub');
+        det.append(sub);
+      }
+      if (ctx.weitere.length) det.append(ctx.app._boardSeiteWeitere(ctx.weitere));
+      return det;
+    },
+  },
+};
+
+Object.assign(CodemanApp.prototype, {
+  /** The key of the area a milestone belongs to (a tree ancestor of art `bereich`), or null. */
+  _boardSeiteBereichKey(n, hit) {
+    if (!n || n.art !== 'meilenstein' || n.haupt === false || !n.id?.startsWith('punkt:')) return null;
+    const s = this._board?.baum;
+    let b = hit?.parent;
+    while (b && b.art !== 'bereich') b = s?.idx?.byKey.get(b.key)?.parent ?? null;
+    return b?.id?.startsWith('bereich:') ? b.id.slice(8) : null;
+  },
+
+  /** The sections of an area's page: its valid `seite`, else the standard page. */
+  _boardSeiteListe(bereichKey) {
+    const b = (this._board?.karte?.bereiche || []).find((x) => x.key === bereichKey);
+    return Array.isArray(b?.seite) && b.seite.length ? b.seite : BOARD_SEITE_STANDARD;
+  },
+
+  /**
+   * The profile data of this milestone for the page. Without it (a direct call of `#/p/<key>`, a closed profile) it is
+   * loaded ONCE and the page draws again when it is there; a failed load is not tried again by a redraw.
+   */
+  _boardSeiteDaten(n) {
+    const b = this._board;
+    const key = n.id.slice(6);
+    if (!b.steckbrief || b.steckbrief.key !== key) {
+      this._boardSteckbriefStop?.(b.steckbrief);
+      b.steckbrief = { key, data: null, error: null };
+      this._boardSteckbriefLoad?.();
+    }
+    const s = b.steckbrief;
+    // A page that was closed ended its request (and its watchdog) and left the profile without data: opened again,
+    // it asks again. A running load (`laedt`) or a failed one (`error`, with its button) is never started again by a redraw.
+    if (!s.data && !s.laedt && !s.error) this._boardSteckbriefLoad?.();
+    return { d: s.data ?? null, fehler: !!s.error };
+  },
+
+  /**
+   * The comments no block of this page shows (B2): a picture that is not on the page, a field it does not list, a kind
+   * (`karte`, `konzept`) a block page does not have. Taken-back ones are gone, done ones stay (grey).
+   */
+  _boardSeiteWaisen(ctx) {
+    if (!ctx.d) return [];
+    return (this._boardKmListe?.() || []).filter((k) => {
+      if (k.status === 'zurueckgezogen') return false;
+      const a = k.anker || {};
+      if (a.teil === 'bild') return !ctx.gezeigt.bilder.has(a.bild);
+      if (a.teil === 'merkmal') return !ctx.gezeigt.felder.has(a.ref);
+      return true;
+    });
+  },
+
+  /** "Weitere Kommentare" with the place of each comment in words. */
+  _boardSeiteWeitere(liste) {
+    const sub = boardEl('section', 'pb-ps-sub pb-seite-weitere');
+    sub.dataset.ps = 'weitere-kommentare';
+    sub.append(boardEl('h2', null, `Weitere Kommentare (${liste.length})`));
+    for (const k of liste) sub.append(this._boardKmEintrag(k, null));
+    return sub;
+  },
+
+  /**
+   * The page's body for milestone `n` with an area: `{ leib, main, nav }` (nav: the jump bar, chips on a phone), or
+   * null when `n` is not such a milestone (today's page then). `abschnitt`: the section the address names.
+   */
+  _boardSeiteBau(n, hit, abschnitt) {
+    const bereichKey = this._boardSeiteBereichKey(n, hit);
+    if (!bereichKey) return null;
+    const seite = this._boardSeiteListe(bereichKey);
+    // The pictures are kept over redraws of ONE page; another page (or opening it again) starts afresh.
+    if (this._boardSeiteBilderFuer !== n.id) {
+      this._boardSeiteBilder?.clear();
+      this._boardSeiteBilderFuer = n.id;
+    }
+    const { d, fehler } = this._boardSeiteDaten(n);
+    const bereich = (this._board?.karte?.bereiche || []).find((x) => x.key === bereichKey) ?? null;
+    const ctx = {
+      app: this,
+      n,
+      hit,
+      d,
+      fehler,
+      bereich,
+      seite,
+      // What the blocks showed (pictures, fields), and the comments none of them shows.
+      gezeigt: { bilder: new Set(), felder: new Set() },
+      weitere: [],
+      sec: (cfg, titel) => {
+        const sec = boardEl('section', 'pb-ps-sec');
+        sec.id = `pbPs-${cfg.id}`;
+        sec.dataset.ps = cfg.id;
+        sec.append(boardEl('h2', null, cfg.titel || titel));
+        return sec;
+      },
+    };
+    const main = boardEl('div', 'pb-ps-main pb-seite');
+    main.dataset.bereich = bereichKey;
+    // The profile did not come (no answer twice, or an error): the line with "Neu laden", never "Lädt …" for good.
+    if (fehler && this._boardSteckbriefFehlerEl) main.append(this._boardSteckbriefFehlerEl());
+    const nav = boardEl('nav', 'pb-ps-nav');
+    nav.setAttribute('aria-label', 'Abschnitte');
+    // Every block builds its section; `mehr` last, because it also holds the comments no block shows (B2).
+    const baue = (cfg) => {
+      const art = BOARD_BAUSTEINE[cfg.baustein];
+      if (!art) return null;
+      try {
+        return art.bau(ctx, cfg);
+      } catch {
+        // One broken block never takes the page down.
+        return null;
+      }
+    };
+    const fertig = seite.map((cfg) => ({ cfg, sec: cfg.baustein === 'mehr' ? null : baue(cfg) }));
+    ctx.weitere = this._boardSeiteWaisen(ctx);
+    for (const e of fertig) if (e.cfg.baustein === 'mehr') e.sec = baue(e.cfg);
+    // No `mehr` on the page: the comments no block shows still must not vanish.
+    if (ctx.weitere.length && !fertig.some((e) => e.sec && e.cfg.baustein === 'mehr')) {
+      const det = boardEl('details', 'pb-ps-sec pb-seite-mehr');
+      det.id = 'pbPs-weitere';
+      det.dataset.ps = 'weitere';
+      det.append(boardEl('summary', null, 'Weitere Kommentare'), this._boardSeiteWeitere(ctx.weitere));
+      fertig.push({ cfg: { id: 'weitere', baustein: 'mehr' }, sec: det, ohneChip: true });
+    }
+    for (const { cfg, sec, ohneChip } of fertig) {
+      if (!sec) continue;
+      main.append(sec);
+      if (ohneChip) continue;
+      const titel = cfg.titel || BOARD_BAUSTEINE[cfg.baustein].titel;
+      const a = boardEl('button', 'pb-ps-sprung', titel);
+      a.type = 'button';
+      a.dataset.ps = cfg.id;
+      if (sec.dataset.zahl) a.append(boardEl('span', 'pb-ps-n', sec.dataset.zahl));
+      if (abschnitt === cfg.id) a.classList.add('aktiv');
+      a.onclick = () => this._boardPunktSpringe(cfg.id);
+      nav.append(a);
+    }
+    const leib = boardEl('div', 'pb-ps-leib');
+    leib.append(nav, main);
+    return { leib, main, nav };
+  },
+});

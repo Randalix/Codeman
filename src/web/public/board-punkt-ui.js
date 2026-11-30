@@ -255,16 +255,6 @@ Object.assign(CodemanApp.prototype, {
     const seite = boardEl('div', 'pb-ps');
     seite.dataset.key = s.seite.key;
     seite.append(this._boardPunktKopf(n, hit));
-    // A level milestone (lv-NN) has its own page in ONE column (board-levelseite-ui.js); no jump bar.
-    const lv = this._boardLevelLv?.(n);
-    if (lv) {
-      const main = this._boardLevelseiteBau(n, hit, lv, offen);
-      seite.append(main);
-      box.append(seite);
-      for (const det of seite.querySelectorAll('details')) if (offen.has(det.dataset.ps)) det.open = true;
-      main.scrollTop = scroll;
-      return true;
-    }
     // A collection point with levels under it (board-levelkonzept-ui.js): a plain overview of them, no jump bar.
     const sammel = this._boardLevelSammelBau?.(n, hit, offen);
     if (sammel) {
@@ -274,14 +264,16 @@ Object.assign(CodemanApp.prototype, {
       sammel.scrollTop = scroll;
       return true;
     }
-    // A milestone with an area: the page is built from blocks (board-seite-ui.js), the area's `seite` or the standard.
+    // A milestone with an area, and a level point `lv-NN`: the page is built from blocks (board-seite-ui.js, G1): the area's
+    // `seite`, the level page for a level point, else the standard page.
     const bs = this._boardSeiteBau?.(n, hit, s.seite.abschnitt);
     if (bs) {
       seite.append(bs.leib);
       box.append(seite);
       for (const det of seite.querySelectorAll('details')) if (offen.has(det.dataset.ps)) det.open = true;
       bs.main.scrollTop = scroll;
-      this._boardPunktBeobachte(bs.main, bs.nav);
+      // One column (the level page): no jump bar, nothing to observe.
+      if (bs.nav) this._boardPunktBeobachte(bs.main, bs.nav);
       return true;
     }
     const nav = boardEl('nav', 'pb-ps-nav');

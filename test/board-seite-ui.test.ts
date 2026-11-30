@@ -28,6 +28,15 @@ const FILES = [
   'board-punkt-verlauf-ui.js',
   'board-seite-ui.js',
 ];
+/** The level page lives in the builder since G1: with the level files, in the order of index.html. */
+const FILES_LEVEL = [
+  ...FILES,
+  'board-levelkarte-ui.js',
+  'board-levelkommentar-ui.js',
+  'board-levelseite-ui.js',
+  'board-levelkonzept-ui.js',
+  'board-seite-level-ui.js',
+];
 
 const node = (key: string, art: string, name: string, over: Record<string, unknown> = {}) => ({
   key,
@@ -120,6 +129,7 @@ const profil = (key: string, over: Record<string, unknown> = {}) => ({
 });
 
 interface Opt {
+  level?: boolean;
   seite?: unknown;
   profile?: Record<string, unknown>;
   steckbrief?: boolean;
@@ -133,7 +143,7 @@ async function boot(opt: Opt = {}) {
   win.matchMedia = () => ({ matches: false });
   win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: {} }) }));
   win.eval(
-    `class CodemanApp {}\n${FILES.map(read).join('\n')}\nwindow.__App = CodemanApp;\nwindow.__std = BOARD_SEITE_STANDARD;`
+    `class CodemanApp {}\n${(opt.level ? FILES_LEVEL : FILES).map(read).join('\n')}\nwindow.__App = CodemanApp;\nwindow.__std = BOARD_SEITE_STANDARD;`
   );
   const app = Object.create(win.__App.prototype);
   win.app = app;
@@ -533,17 +543,48 @@ describe('page builder: the weiche', () => {
     return { lvl, sammel };
   };
 
-  it('lv-NN and a collection point keep their own methods, the block page is not built', async () => {
+  // G1: this test held the old switch (lv-NN by `_boardLevelseiteBau`); the collection point's half is as it was.
+  it('a collection point keeps its own method, the block page is not built', async () => {
     const { app, win, doc } = await boot();
-    const { lvl, sammel } = spies(app, win);
+    const { sammel } = spies(app, win);
     const bau = vi.spyOn(app, '_boardSeiteBau');
-    await oeffne(app, 'lv-07');
-    expect(lvl).toHaveBeenCalled();
-    expect(doc.querySelector('.pb-lv')).toBeTruthy();
     await oeffne(app, 'lv-6-10');
     expect(sammel).toHaveBeenCalled();
     expect(doc.querySelector('.pb-lv-sammel')).toBeTruthy();
     expect(bau).not.toHaveBeenCalled();
+  });
+
+  it('lv-NN is the level page built by the builder: class pb-lv, no jump bar, the blocks karte, bilder, konzept, eckdaten, mehr in this order; the old method builds nothing', async () => {
+    const { app, doc } = await boot({ level: true });
+    app._api = vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) }));
+    // (the map answers 404; the profile still goes through the helper)
+    steckbriefUeberApi(app);
+    const bau = vi.spyOn(app, '_boardSeiteBau');
+    const fassade = vi.spyOn(app, '_boardLevelseiteBau');
+    await oeffne(app, 'lv-07');
+    // built by the builder, not by the facade of the old method
+    expect(bau).toHaveBeenCalled();
+    expect(fassade).not.toHaveBeenCalled();
+    const main = doc.querySelector('.pb-ps-main') as HTMLElement;
+    expect(main.classList.contains('pb-lv')).toBe(true);
+    expect(main.dataset.lv).toBe('L07');
+    expect(doc.querySelector('.pb-ps-nav')).toBe(null);
+    expect(doc.querySelector('.pb-ps-leib')).toBe(null);
+    // the blocks in the order of the template
+    expect([...main.children].map((e) => (e as HTMLElement).dataset.ps)).toEqual([
+      'lv-karte',
+      'lv-bilder',
+      'lv-konzept',
+      'lv-eckdaten',
+      'lv-mehr',
+    ]);
+    // and the facade itself builds nothing of its own: it asks the builder and gives its element back
+    const n = app._boardPunktZeile('lv-07').node;
+    bau.mockClear();
+    const el = app._boardLevelseiteBau(n, app._boardPunktZeile('lv-07'));
+    expect(bau).toHaveBeenCalledTimes(1);
+    expect(el).toBeTruthy();
+    expect(el.classList.contains('pb-lv')).toBe(true);
   });
 
   it('a milestone with an area: the block page, and the level methods are not asked for it', async () => {
