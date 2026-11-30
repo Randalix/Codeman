@@ -701,6 +701,36 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
+  /**
+   * "Zum Agenten": a jump to the owner's session, nothing written. Off with the reason as text
+   * when there is no owner, no matching session, or the name is carried by several (W5).
+   */
+  _boardAgentJump(owner) {
+    const sid = owner?.session?.id;
+    const grund = !owner
+      ? 'Kein Zuständiger eingetragen'
+      : owner.mehrdeutig
+        ? `Name „${owner.name}“ tragen ${owner.mehrdeutig} Sessions, unklar welche`
+        : !sid
+          ? `Keine Codeman-Session „${owner.name}“`
+          : '';
+    const wrap = boardEl('span', 'pb-jump');
+    const go = boardEl('button', 'pb-btn', 'Zum Agenten ↗');
+    go.type = 'button';
+    go.disabled = !!grund;
+    if (grund) {
+      go.title = grund;
+      wrap.append(go, boardEl('span', 'pb-jump-why', grund));
+    } else {
+      go.title = `Session ${owner.session.name} öffnen`;
+      go.onclick = () => {
+        this.closeBoard();
+        this.selectSession(sid);
+      };
+      wrap.append(go);
+    }
+    return wrap;
+  },
   _boardAgentEl(owner) {
     const s = boardEl('span', 'pb-agent');
     const st = owner?.session?.status;
@@ -902,17 +932,7 @@ Object.assign(CodemanApp.prototype, {
       // Evidence without a request: no buttons, the agent must ask first.
       acts.append(boardEl('span', 'pb-pill', 'wartet auf Abnahme-Anfrage des Agenten'));
     }
-    const sid = c.owner?.session?.id;
-    const go = boardEl('button', 'pb-btn', 'Zum Agenten ↗');
-    go.type = 'button';
-    go.disabled = !sid;
-    if (!sid) go.title = 'Keine passende Codeman-Session';
-    go.onclick = () => {
-      if (!sid) return;
-      this.closeBoard();
-      this.selectSession(sid);
-    };
-    acts.append(go);
+    acts.append(this._boardAgentJump(c.owner));
     h.append(acts);
     const sub = boardEl('div', 'pb-sub');
     const draftOnly = c.plan && !c.plan.tw && c.task === c.entwurf;
@@ -976,7 +996,7 @@ Object.assign(CodemanApp.prototype, {
       if (who) nb.append(boardEl('span', null, n.via ? `${who} · ${n.via}` : who));
       for (const r of n.refs || []) if (r.art === 'commit') nb.append(boardEl('span', 'pb-mono', r.sha.slice(0, 7)));
       if (n.anhaenge?.length) nb.append(boardEl('span', null, `📎 ${n.anhaenge.length}`));
-      const anm = (d.kommentare || []).filter((x) => x.ref === n.id && x.status !== 'erledigt').length;
+      const anm = (d.kommentare || []).filter((x) => x.ref === n.id && x.status !== 'erledigt' && !x.notiz).length;
       if (anm) nb.append(boardEl('span', 'pb-anm-n', `💬 ${anm}`));
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
       if (n.ersetzt) nb.append(boardEl('span', 'pb-pill', 'ersetzt'));
@@ -1190,7 +1210,7 @@ Object.assign(CodemanApp.prototype, {
         send.disabled = true;
         this._boardClick('nachbessern', n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)', v);
       };
-      box.append(lab, ta, send);
+      box.append(lab, ta, send, this._boardAgentJump(c.owner));
       box.append(
         boardEl(
           'p',

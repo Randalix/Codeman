@@ -33,7 +33,8 @@ Object.assign(CodemanApp.prototype, {
     const d = this._boardCurrent();
     if (!d) return;
     const list = d.kommentare || [];
-    const offen = list.filter((k) => k.status !== 'erledigt').length;
+    // Imported Taskwarrior notes are history: shown, but never counted as open.
+    const offen = list.filter((k) => k.status !== 'erledigt' && !k.notiz).length;
     const h = boardEl('div', 'pb-panel-h', `Anmerkungen${list.length ? ` · ${offen} offen` : ''}`);
     box.append(h);
 
@@ -49,15 +50,18 @@ Object.assign(CodemanApp.prototype, {
       top.append(
         boardEl('span', 'pb-k-who', k.autor ? k.autor.name : 'Joe'),
         boardEl('span', 'pb-mono', boardTime(k.ts, true)),
-        boardEl('span', `pb-pill k-${k.status}`, BOARD_K_STATUS[k.status] || k.status)
+        k.notiz
+          ? boardEl('span', 'pb-pill k-erledigt', 'Notiz aus Taskwarrior')
+          : boardEl('span', `pb-pill k-${k.status}`, BOARD_K_STATUS[k.status] || k.status)
       );
       if (k.ref) top.append(boardEl('span', 'pb-k-ref', nodeName(k.ref)));
       item.append(top, boardEl('p', 'pb-text', k.text));
       const meta = [];
       const unassigned = d.card.plan && !d.card.plan.angenommen && !d.card.plan.an;
       if (k.zugestellt) meta.push(`an ${k.zugestellt.an.name}${k.zugestellt.erneut ? ' (erneut)' : ''}`);
-      else if (unassigned && k.status !== 'erledigt') meta.push('keine Post: noch niemandem zugewiesen');
-      if (k.autor) meta.push('Agenten-Anmerkung');
+      else if (unassigned && k.status !== 'erledigt' && !k.notiz) meta.push('keine Post: noch niemandem zugewiesen');
+      if (k.notiz) meta.push('beim Import übernommen, keine offene Anmerkung');
+      else if (k.autor) meta.push('Agenten-Anmerkung');
       else if (k.quelle) meta.push(k.quelle === 'browser-ui' ? 'Board im Browser' : 'API-Aufruf');
       if (k.erledigt) meta.push(`erledigt von ${k.erledigt.von}`);
       if (meta.length) item.append(boardEl('p', 'pb-k-meta', meta.join(' · ')));
@@ -70,7 +74,7 @@ Object.assign(CodemanApp.prototype, {
         );
         item.append(r);
       }
-      if (k.status !== 'erledigt') {
+      if (k.status !== 'erledigt' && !k.notiz) {
         const acts = boardEl('div', 'pb-actions');
         const ans = boardEl('button', 'pb-btn', 'Antworten');
         ans.type = 'button';

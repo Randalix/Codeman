@@ -37,7 +37,12 @@ export interface BoardKommentar {
   antworten: BoardAntwort[];
   /** The newest delivery: to whom, when, which message. */
   zugestellt: { an: { session: string; name: string }; ts: string; post: string | null; erneut: boolean } | null;
+  /** A note the Taskwarrior import carried over (an old annotation): shown, never open, never mailed. */
+  notiz?: true;
 }
+
+/** The import's author session (IMPORT_AUTOR in board-import.ts; a test keeps both equal). */
+export const IMPORT_SESSION = 'tw-import';
 
 /** A name for who wrote an entry: the session's name, or "Joe" for a board click. */
 export function wer(e: { autor: BoardAuthor | null }): string {
@@ -63,6 +68,7 @@ export function deriveComments(entries: readonly BoardEntry[]): BoardKommentar[]
         erledigt: null,
         antworten: [],
         zugestellt: null,
+        ...(e.autor?.session === IMPORT_SESSION ? { notiz: true as const } : {}),
       };
       byId.set(e.id, k);
       out.push(k);
@@ -102,7 +108,7 @@ export function deriveComments(entries: readonly BoardEntry[]): BoardKommentar[]
 }
 
 export function openComments(list: readonly BoardKommentar[]): BoardKommentar[] {
-  return list.filter((k) => k.status !== 'erledigt');
+  return list.filter((k) => k.status !== 'erledigt' && !k.notiz);
 }
 
 /** One line of at most `max` characters: whitespace folded, the rest cut with "…". */

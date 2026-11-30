@@ -291,7 +291,7 @@ export function registerBoardCommentRoutes(
     const out: AnmerkungView[] = [];
     for (const { card, entries } of deps.service.cardsNow()) {
       for (const c of deriveComments(entries)) {
-        if (c.status === 'erledigt') continue;
+        if (c.status === 'erledigt' || c.notiz) continue;
         const route = recipientOf(card, c, deps.koordinator?.(cardProjekt(card)) ?? null);
         const an = 'none' in route ? null : route;
         if (!alle && an?.id !== me) continue;

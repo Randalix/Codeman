@@ -2244,3 +2244,18 @@
     margin-bottom: 10px;
   }
 }
+
+/* "Zum Agenten": button plus, when off, the reason as text (W5: several sessions carry the name). */
+.pb-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pb-jump .pb-btn {
+  min-height: 44px;
+}
+.pb-jump-why {
+  font-size: 12px;
+  color: var(--pb-ink-2);
+}

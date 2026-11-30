@@ -150,6 +150,8 @@ export class CommentMailer {
       const comments = deriveComments(entries);
       const seenIds = new Set(entries.filter((e) => e.station === 'gesehen').flatMap((e) => e.kids ?? []));
       for (const c of comments) {
+        // Imported Taskwarrior notes are history, not questions: nobody gets mail for them.
+        if (c.notiz) continue;
         const item: Item = { card, entries, k: c };
         // A send whose record failed is newer than anything on disk: it wins.
         const z =

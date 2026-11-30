@@ -20,7 +20,8 @@ import { BoardService } from '../../src/board/board-service.js';
 import { TwSource } from '../../src/board/tw-source.js';
 import { sessionView } from '../../src/board/board-wiring.js';
 import { CommentMailer, DEBOUNCE_MS, lineFor } from '../../src/board/board-comment-mailer.js';
-import { deriveComments } from '../../src/board/board-comments.js';
+import { IMPORT_SESSION, deriveComments } from '../../src/board/board-comments.js';
+import { IMPORT_AUTOR } from '../../src/board/board-import.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
 import { httpStatusForErrorCode, type ApiErrorCode } from '../../src/types.js';
@@ -189,6 +190,50 @@ describe('board annotations', () => {
     expect(
       (await h.app.inject({ method: 'POST', url: '/api/board/kommentar/zzzz/erledigt', headers: asUi })).statusCode
     ).toBe(400);
+  });
+
+  it('imported Taskwarrior notes are shown but never open: not listed, not counted, not mailed', async () => {
+    expect(IMPORT_SESSION).toBe(IMPORT_AUTOR.session);
+    h.store.append({ task: T1, station: 'kommentar', text: 'plan: alte Notiz', autor: IMPORT_AUTOR });
+    h.store.append({ task: T1, station: 'kommentar', text: 'next: noch eine', autor: IMPORT_AUTOR });
+    const real = (await comment(T1, 'Echte Frage von Joe')).json().data.kid as string;
+    const alle = await h.app.inject({ method: 'GET', url: '/api/board/anmerkungen?alle=1', headers: asAgent(OWNER) });
+    expect(alle.json().data.anmerkungen.map((a: { kid: string }) => a.kid)).toEqual([real]);
+    const d = (await h.app.inject({ method: 'GET', url: `/api/board/${T1}` })).json().data;
+    expect(d.card.offeneAnmerkungen).toBe(1);
+    expect(d.kommentare).toHaveLength(3);
+    expect(d.kommentare.filter((k: { notiz?: boolean }) => k.notiz)).toHaveLength(2);
+    expect(d.kommentare.find((k: { id: string }) => k.id === real).notiz).toBeUndefined();
+    // The mailer counts only the real one.
+    const sent: string[] = [];
+    const now = Date.now() + DEBOUNCE_MS + 1000;
+    const mailer = new CommentMailer({
+      store: h.store,
+      service: h.service,
+      koordinator: () => ({ id: KOORD, name: 'koord', status: 'idle', suspended: false }),
+      ttlMs: 12 * 3600_000,
+      now: () => now,
+      peek: () => [],
+      send: (_to, text) => {
+        sent.push(text);
+        return `00000000-0000-4000-8000-${String(sent.length).padStart(12, '0')}`;
+      },
+    });
+    mailer.tick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toMatch(/Anmerkungen an/);
+    expect(sent[0]).toContain('Echte Frage');
+  });
+
+  it('owner name carried by two sessions: marked mehrdeutig (no jump in the UI), one session: not', async () => {
+    let d = (await h.app.inject({ method: 'GET', url: `/api/board/${T1}` })).json().data;
+    expect(d.card.owner).toMatchObject({ name: 'welt-w2', session: { id: OWNER } });
+    expect(d.card.owner.mehrdeutig).toBeUndefined();
+    const twin = createMockSession('eeeeeeee-5555-4555-8555-555555555555') as unknown as { name: string };
+    twin.name = 'Welt-W2';
+    h.ctx.sessions.set('eeeeeeee-5555-4555-8555-555555555555', twin as never);
+    d = (await h.app.inject({ method: 'GET', url: `/api/board/${T1}` })).json().data;
+    expect(d.card.owner.mehrdeutig).toBe(2);
   });
 
   it('who may close: Joe, the author or the recipient; a third party may answer but that is not "seen"', async () => {

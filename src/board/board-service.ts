@@ -46,6 +46,11 @@ export type OwnerStatus = 'busy' | 'idle' | 'sleep' | 'gone';
 export interface BoardOwner {
   name: string;
   session: { id: string; name: string; status: OwnerStatus; host?: string } | null;
+  /**
+   * How many sessions carry the owner's name, when more than one (W5): the UI then offers no jump
+   * ("Zum Agenten"), since it cannot know which one is meant. Routing keeps matchOwner's choice.
+   */
+  mehrdeutig?: number;
 }
 
 export interface BoardCard {
@@ -389,9 +394,12 @@ export class BoardService {
       const s = tw?.owner
         ? matchOwner(tw.owner, this.sessions())
         : (this.sessions().find((x) => x.id === bySession?.session) ?? null);
+      const key = tw?.owner ? tw.owner.trim().toLowerCase() : '';
+      const traeger = key ? this.sessions().filter((x) => x.name.toLowerCase() === key).length : 0;
       owner = {
         name: ownerName,
         session: s ? { id: s.id, name: s.name, status: ownerStatusOf(s), ...(s.host ? { host: s.host } : {}) } : null,
+        ...(traeger > 1 ? { mehrdeutig: traeger } : {}),
       };
     }
     const lastActivity = maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null);
