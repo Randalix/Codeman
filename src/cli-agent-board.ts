@@ -1088,7 +1088,7 @@ interface AehnlicheKarteView {
 /** `board neu` found similar open cards: list them and say what to do instead (exit 4). */
 function dublette(deps: AgentDeps, aehnlich: AehnlicheKarteView[]): number {
   const msg =
-    'Es gibt schon ähnliche offene Karten. Bearbeite eine davon (board bearbeiten <task> --titel/--text) oder lösche die alte (board loeschen <task> --grund). Nur wenn es wirklich etwas anderes ist: board neu … --trotzdem "<grund>"';
+    'Es gibt schon ähnliche offene Karten. Bearbeite eine davon (codeman agent board bearbeiten <task> --titel/--text) oder lösche die alte (codeman agent board loeschen <task> --grund). Nur wenn es wirklich etwas anderes ist: codeman agent board neu … --trotzdem "<grund>"';
   if (deps.json) {
     deps.io.out(JSON.stringify({ fehler: msg, art: 'verweigert', aehnlich }));
     return BOARD_EXIT.refused;
@@ -1363,7 +1363,7 @@ export async function agentBoardWeg(
   const base = `/api/board/projekt/${encodeURIComponent(pr.projekt)}/weg`;
   if (loeschen) {
     if (o.schritte.length || o.ziel)
-      return failWith(deps, '`board weg <key> -` nimmt keine Schritte', BOARD_EXIT.refused);
+      return failWith(deps, '`codeman agent board weg <key> -` nimmt keine Schritte', BOARD_EXIT.refused);
     const r = await deps.request(deps.ctx, { method: 'POST', path: base, body: { key, loesch: true } });
     if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
     if (deps.json) deps.io.out(JSON.stringify(r.json.data));
@@ -2062,7 +2062,7 @@ function copyRefusal(
 }
 
 const unknownTaskText = (task: string) =>
-  `Task nicht gefunden: ${task} – weder im Board noch in Taskwarrior (Tag problem). Erst über deinen Wrapper anlegen oder board annehmen.`;
+  `Task nicht gefunden: ${task} – weder im Board noch in Taskwarrior (Tag problem). Erst über deinen Wrapper anlegen oder codeman agent board annehmen.`;
 
 export async function agentBoardWrite(deps: AgentDeps, o: BoardWriteOptions): Promise<number> {
   const text = o.text.trim();
@@ -2709,7 +2709,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('entscheid')
     .description(
-      'Record one of Joe\'s decisions word for word, with where he said it (mailbox:<id>, wiki:<datei:zeile>, commit:<sha>, tw:<uuid>). Never an approval or a send-back: those are clicks on the board. About one field of a point: --bezug punkt:<key>#<feld> (a field of the area\'s profile, e.g. punkt:lv-07#verkehr); the point page then marks exactly that field "veraltet?" while its value is older. Replaces an earlier decision: record it, then propose the chain with `board beziehung entscheid:<neu> ersetzt entscheid:<alt>` (Joe or the coordinator confirms). --bulk <datei> --trocken checks an extractor candidate file and writes nothing'
+      'Record one of Joe\'s decisions word for word, with where he said it (mailbox:<id>, wiki:<datei:zeile>, commit:<sha>, tw:<uuid>). Never an approval or a send-back: those are clicks on the board. About one field of a point: --bezug punkt:<key>#<feld> (a field of the area\'s profile, e.g. punkt:lv-07#verkehr); the point page then marks exactly that field "veraltet?" while its value is older. Replaces an earlier decision: record it, then propose the chain with `codeman agent board beziehung entscheid:<neu> ersetzt entscheid:<alt>` (Joe or the coordinator confirms). --bulk <datei> --trocken checks an extractor candidate file and writes nothing'
     )
     .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
     .option('--zitat <text>', "Joe's sentence, word for word (at most 2000 characters)")
@@ -2796,7 +2796,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('weg <key> <name...>')
     .description(
-      "A path through the project tree: steps in order (--schritt, a side trip with --abstecher), optionally the goal it leads to (--ziel). `board weg <key> -` takes it back. Joe, the coordinator and the lead of every step's area write paths"
+      "A path through the project tree: steps in order (--schritt, a side trip with --abstecher), optionally the goal it leads to (--ziel). `codeman agent board weg <key> -` takes it back. Joe, the coordinator and the lead of every step's area write paths"
     )
     .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
     .option(
@@ -2991,7 +2991,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('zurueckziehen <ziel>')
     .description(
-      "Withdraw an approval request or an open decision question: <ziel> is its id (best the full id from 'board show'; a short prefix may match several, then nothing happens) or a card (its open request, else its only open question). Only the card's owner or the project's coordinator. It stays in the log, marked; Joe no longer sees it waiting. The owner and the asker get one mailbox line"
+      "Withdraw an approval request or an open decision question: <ziel> is its id (best the full id from 'codeman agent board show'; a short prefix may match several, then nothing happens) or a card (its open request, else its only open question). Only the card's owner or the project's coordinator. It stays in the log, marked; Joe no longer sees it waiting. The owner and the asker get one mailbox line"
     )
     .requiredOption('--grund <text>', 'Why (one sentence, ≤ 500)')
     .option('--json', 'Machine-readable output')

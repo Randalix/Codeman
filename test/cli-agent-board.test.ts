@@ -382,6 +382,66 @@ describe('board show: a decision Joe answered or changed', () => {
   });
 });
 
+describe('board show: approval request versions with full id', () => {
+  const card = {
+    task: T1,
+    title: 'Kegel-Ringe',
+    abt: 'welt',
+    category: 'wait',
+    dots: ['', 'on', 'on', 'on', 'on', 'wait'],
+    owner: { name: 'welt-w2', session: null },
+    lastActivity: '2026-11-29T09:00:00Z',
+    joeOk: false,
+  };
+  const req = (id: string, extra: Record<string, unknown>) => ({
+    id,
+    station: 'abnahme',
+    anfrage: {},
+    title: `Titel ${id}`,
+    state: 'ok',
+    ts: '2026-11-29T09:05:00.000Z',
+    ...extra,
+  });
+  const nodes = [
+    req('a'.repeat(32), { ersetzt: true }),
+    req('b'.repeat(32), { zurueckgezogen: { grund: 'falsch', von: 'welt-w2', ts: '2026-11-29T10:00:00Z' } }),
+    req('c'.repeat(32), { state: 'ok' }),
+    { id: 'r1', station: 'abnahme', anfrageId: 'c'.repeat(32), autor: 'joe', state: 'ok', title: 'ok' },
+    req('d'.repeat(32), { state: 'wait' }),
+  ];
+  const run = async (n: unknown[], kurz = false) => {
+    const x = deps({ json: { success: true, data: { card, flow: { nodes: n, notes: [] } } } });
+    expect(await agentBoardShow(x.d, '3f2a', kurz ? { kurz: true } : {})).toBe(0);
+    return x.out.join('\n');
+  };
+
+  it('long form: one line per version, oldest first, with state', async () => {
+    const t = await run(nodes);
+    expect(t).toContain('anfragen (je Fassung, volle Id für codeman agent board zurueckziehen):');
+    expect(t).toContain(`  F1 ${'a'.repeat(32)} ersetzt · 2026-11-29 09:05 · Titel ${'a'.repeat(32)}`);
+    expect(t).toContain(`  F2 ${'b'.repeat(32)} zurückgezogen von welt-w2: falsch · 2026-11-29 09:05`);
+    expect(t).toContain(`  F3 ${'c'.repeat(32)} abgenommen ·`);
+    expect(t).toContain(`  F4 ${'d'.repeat(32)} offen ·`);
+    expect(t.indexOf('F1 ')).toBeLessThan(t.indexOf('F4 '));
+  });
+
+  it('short form: only the open version', async () => {
+    const t = await run(nodes, true);
+    expect(t).toContain(`F4 ${'d'.repeat(32)} offen`);
+    expect(t).not.toContain('F1 ');
+    expect(t).not.toContain('F3 ');
+  });
+
+  it('nachbessern answer, and no section without a request', async () => {
+    const t = await run([
+      req('e'.repeat(32), {}),
+      { id: 'r', station: 'abnahme', anfrageId: 'e'.repeat(32), autor: 'joe', state: 'bad', title: 'x' },
+    ]);
+    expect(t).toContain(`F1 ${'e'.repeat(32)} nachbessern`);
+    expect(await run([])).not.toContain('anfragen');
+  });
+});
+
 describe("board show: check points with Joe's last verdict and its origin (§3)", () => {
   it('lists the points of the newest request; offen without a verdict', async () => {
     const card = {
@@ -1477,7 +1537,9 @@ describe('agent board cards (Stufe 1, ntask shape)', () => {
       json: { success: false, error: 'similar', errorCode: 'CONFLICT', data: { aehnlich } },
     });
     expect(await agentBoardNeu(x.d, { titel: 'Ampeln Hafen', abt: 'welt' })).toBe(BOARD_EXIT.refused);
-    expect(x.err.join('\n')).toContain('board bearbeiten');
+    expect(x.err.join('\n')).toContain('codeman agent board bearbeiten');
+    expect(x.err.join('\n')).toContain('codeman agent board loeschen');
+    expect(x.err.join('\n')).toContain('codeman agent board neu … --trotzdem');
     expect(x.err.join('\n')).toContain(`${T1.slice(0, 8)}  aktiv   welt         67%  Ampel Hafen`);
     const j = seq({
       status: 409,
