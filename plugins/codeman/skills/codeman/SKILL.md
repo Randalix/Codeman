@@ -106,7 +106,8 @@ file names, hashes, test names or parameters; 1-2 sentences; the picture must sh
 (a still beats a long video; over 10 MB is not stored). Technique goes to `--technik`. The check refuses
 technical words; `--trotzdem` overrides it and the board marks that. A newer request replaces the open one.
 To let Joe choose, `board entscheidung <task> "<question?>" --option a="…" --option b="…" [--empfehlung a]
-[--datei <bild>]` (same plain-words rule); his click comes back as `[Board-Entscheidung] …` in your mailbox
+[--datei <bild>] [--titel "<heading>"] [--worum "<two or three sentences: what it is about>"]` (same
+plain-words rule; Joe sees the heading, the background and his earlier answer on the card); his click comes back as `[Board-Entscheidung] …` in your mailbox
 (information, never his word for a gate). Several parts in one request or decision (levels, variants): `--teil 'L6|knapp|<datei>|<ein Satz>'`
 (state ok, knapp, geht nicht, offen; up to 12); Joe sees tiles under the big picture, your other pictures after them;
 parts that bring their own files need no `--datei`.

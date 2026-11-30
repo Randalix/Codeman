@@ -427,7 +427,12 @@ Object.assign(CodemanApp.prototype, {
   _boardFuerEntscheidung(body, c, e) {
     const b = this._board;
     const q = boardEl('div', 'pb-fuer-frage');
-    q.append(boardEl('span', 'pb-fuer-art', 'Entscheidung'), boardEl('p', null, e.frage));
+    q.append(boardEl('span', 'pb-fuer-art', 'Entscheidung'));
+    if (typeof boardEntKontext === 'function') {
+      const k = boardEntKontext(c, this._boardCurrent?.()?.entscheidungen, e, { ohneKarte: true });
+      if (k.childNodes.length) q.append(k);
+    }
+    q.append(boardEl('p', null, e.frage));
     body.append(q);
     const opts = boardEl('div', 'pb-fuer-opts');
     e.optionen.forEach((o, i) => {

@@ -797,6 +797,26 @@ describe('board decisions (entscheidung)', () => {
     h.app.inject({ method: 'POST', url: `/api/board/entscheidung/${id}/antwort`, headers, payload });
   const detail = async () => (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
 
+  it('titel and worum are stored and shown; bad ones and jargon are refused', async () => {
+    const r = await ask({ titel: 'Nachthimmel', worum: 'Der Himmel ist nachts zu hell. Joe hat es bemerkt.' });
+    expect(r.statusCode).toBe(200);
+    const d = await detail();
+    expect(d.entscheidungen[0]).toMatchObject({
+      titel: 'Nachthimmel',
+      worum: 'Der Himmel ist nachts zu hell. Joe hat es bemerkt.',
+    });
+    for (const bad of [
+      { titel: 'x'.repeat(81) },
+      { titel: 'eins\nzwei' },
+      { worum: 'x'.repeat(601) },
+      { worum: '' },
+      { worum: 'Im sky_shader.wgsl ist es falsch.' },
+    ]) {
+      expect((await ask(bad)).statusCode, JSON.stringify(bad)).toBeGreaterThanOrEqual(400);
+    }
+    expect((await detail()).entscheidungen).toHaveLength(1);
+  });
+
   it('several open per card; the card waits for Joe; an option click answers once and mails the owner', async () => {
     const a = (await ask()).json().data.id as string;
     const b = (await ask({ frage: 'Soll der Mond sichtbar sein?', empfehlung: undefined })).json().data.id as string;

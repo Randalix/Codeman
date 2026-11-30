@@ -31,7 +31,14 @@ import { join, resolve as resolvePath } from 'node:path';
 import type { Command } from 'commander';
 import { describeFailure, type AgentDeps, type RequestOptions } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
-import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS, MAX_JOE_SATZ_CHARS } from './board/joe-text.js';
+import {
+  anfrageProblem,
+  jargonIn,
+  MAX_ENT_TITEL_CHARS,
+  MAX_ENT_WORUM_CHARS,
+  MAX_FRAGE_CHARS,
+  MAX_JOE_SATZ_CHARS,
+} from './board/joe-text.js';
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
 import { normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
 
@@ -573,6 +580,10 @@ export interface BoardEntscheidungOptions {
   /** `key=text`, at least two. */
   optionen: string[];
   empfehlung?: string;
+  /** Heading for Joe (≤ 80); without it the card's title heads the decision. */
+  titel?: string;
+  /** Background, two or three sentences (≤ 600). */
+  worum?: string;
   dateien?: string[];
   trotzdem?: boolean;
   teile?: string[];
@@ -616,9 +627,17 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
   const empfehlung = o.empfehlung?.trim().toLowerCase();
   if (empfehlung && !optionen.some((x) => x.key === empfehlung))
     return failWith(deps, `--empfehlung ${empfehlung}: keine solche Option`, BOARD_EXIT.refused);
+  const titel = o.titel?.replace(/\s+/g, ' ').trim() || undefined;
+  if (titel && titel.length > MAX_ENT_TITEL_CHARS)
+    return failWith(deps, `--titel: höchstens ${MAX_ENT_TITEL_CHARS} Zeichen`, BOARD_EXIT.refused);
+  const worum = o.worum?.replace(/\s+/g, ' ').trim() || undefined;
+  if (worum && worum.length > MAX_ENT_WORUM_CHARS)
+    return failWith(deps, `--worum: höchstens ${MAX_ENT_WORUM_CHARS} Zeichen (zwei, drei Sätze)`, BOARD_EXIT.refused);
   const teile = parseTeile(o.teile, o);
   if ('error' in teile) return failWith(deps, teile.error, BOARD_EXIT.refused);
-  const words = jargonIn([frage, ...optionen.map((x) => x.text), ...teile.map((t) => t.text ?? '')].join(' '));
+  const words = jargonIn(
+    [frage, titel ?? '', worum ?? '', ...optionen.map((x) => x.text), ...teile.map((t) => t.text ?? '')].join(' ')
+  );
   if (words.length && !o.trotzdem) {
     return failWith(
       deps,
@@ -655,6 +674,8 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
     path: `/api/board/${encodeURIComponent(o.task)}/entscheidung`,
     body: {
       frage,
+      ...(titel ? { titel } : {}),
+      ...(worum ? { worum } : {}),
       optionen,
       ...(empfehlung ? { empfehlung } : {}),
       ...(o.trotzdem ? { trotzdem: true } : {}),
@@ -1811,6 +1832,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option('--empfehlung <key>', 'The option you recommend')
+    .option('--titel <text>', "Heading for Joe in everyday words (max 80); default: the card's title")
+    .option('--worum <text>', 'Background: what this is about, two or three sentences (max 600)')
     .option(
       '--datei <pfad>',
       'Picture or video for the question (repeatable; copied into the board)',
@@ -1830,6 +1853,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         opts: {
           option: string[];
           empfehlung?: string;
+          titel?: string;
+          worum?: string;
           datei?: string[];
           teil?: string[];
           trotzdem?: boolean;
@@ -1842,6 +1867,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             frage: words.join(' '),
             optionen: opts.option,
             empfehlung: opts.empfehlung,
+            titel: opts.titel,
+            worum: opts.worum,
             dateien: opts.datei,
             teile: opts.teil,
             trotzdem: opts.trotzdem,

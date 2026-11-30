@@ -10,7 +10,7 @@ import { join } from 'node:path';
 const read = (f: string) => readFileSync(join(__dirname, '..', 'src', 'web', 'public', f), 'utf8');
 const T = '3f2a91c0-1111-4222-8333-444455556666';
 
-function boot(entscheidungen: Record<string, unknown>[]) {
+function boot(entscheidungen: Record<string, unknown>[], card: Record<string, unknown> = { task: T }) {
   const dom = new JSDOM(`<!doctype html><body><div id="pbEnts" hidden></div></body>`, {
     url: 'http://localhost/',
     runScripts: 'outside-only',
@@ -21,7 +21,7 @@ function boot(entscheidungen: Record<string, unknown>[]) {
     `class CodemanApp {}\n${read('board-ui.js')}\n${read('board-media-ui.js')}\n${read('board-decision-ui.js')}\nwindow.__App = CodemanApp;`
   );
   const app = Object.create(win.__App.prototype);
-  app._boardCurrent = () => ({ card: { task: T }, flow: { nodes: [] }, entscheidungen });
+  app._boardCurrent = () => ({ card, flow: { nodes: [] }, entscheidungen });
   const calls: { url: string; body: unknown }[] = [];
   win.fetch = vi.fn(async (url: string, o: { body: string }) => {
     calls.push({ url, body: JSON.parse(o.body) });
@@ -84,6 +84,47 @@ describe('decisions in the board UI', () => {
     expect(box.querySelectorAll('button')).toHaveLength(0);
     expect(box.querySelector('.pb-ent-a')!.textContent).toMatch(/^Deine Antwort: Dunkelblau · /);
     expect(boot([]).box.hidden).toBe(true);
+  });
+});
+
+describe('decision context (titel, worum, the answer before)', () => {
+  const vorher = {
+    ...open,
+    id: 'e0e0e0e0-1111-4222-8333-444455556666',
+    ts: '2026-11-28T10:00:00Z',
+    frage: 'Soll der Himmel nachts dunkler werden?',
+    antwort: { option: 'a', text: 'Dunkelblau', ts: '2026-11-28T11:00:00Z' },
+  };
+  it("heads with the agent's titel, names the card, shows the background and the earlier answer", () => {
+    const { box } = boot([vorher, { ...open, titel: 'Nachthimmel', worum: 'Der Himmel ist zu hell.' }], {
+      task: T,
+      title: 'Himmel nachts',
+    });
+    const k = box.querySelector('.pb-ent.wait .pb-ent-kontext')!;
+    expect(k.querySelector('.pb-ent-titel')!.textContent).toBe('Nachthimmel');
+    expect(k.querySelector('.pb-ent-karte')!.textContent).toBe('Karte: Himmel nachts');
+    expect(k.querySelector('.pb-ent-worum')!.textContent).toBe('Der Himmel ist zu hell.');
+    expect(k.querySelector('.pb-ent-vorher')!.textContent).toBe(
+      'Vorher gefragt: Soll der Himmel nachts dunkler werden?Deine Antwort: Dunkelblau'
+    );
+  });
+  it("without titel the card's title (Joe's own first) heads it; no card line, no earlier answer", () => {
+    const { box } = boot([open], { task: T, title: 'Himmel nachts', titelJoe: { text: 'Nachthimmel zu hell' } });
+    const k = box.querySelector('.pb-ent-kontext')!;
+    expect(k.querySelector('.pb-ent-titel')!.textContent).toBe('Nachthimmel zu hell');
+    expect(k.querySelector('.pb-ent-karte')).toBeNull();
+    expect(k.querySelector('.pb-ent-worum')).toBeNull();
+    expect(k.querySelector('.pb-ent-vorher')).toBeNull();
+  });
+  it('an answer in own words shows as written; text is never HTML', () => {
+    const { box } = boot([
+      { ...vorher, antwort: { text: '<b>lieber grau</b>', ts: '2026-11-28T11:00:00Z' } },
+      { ...open, worum: '<img src=x onerror=alert(1)>' },
+    ]);
+    const k = box.querySelector('.pb-ent.wait .pb-ent-kontext')!;
+    expect(k.querySelector('img')).toBeNull();
+    expect(k.querySelector('.pb-ent-worum')!.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(k.querySelector('.pb-ent-vorher')!.textContent).toContain('Deine Antwort: <b>lieber grau</b>');
   });
 });
 

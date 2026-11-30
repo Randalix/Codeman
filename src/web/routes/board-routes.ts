@@ -465,6 +465,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       refs?: unknown;
       trotzdem?: unknown;
       teile?: unknown;
+      titel?: unknown;
+      worum?: unknown;
     };
     const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
     const shape =
@@ -476,7 +478,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
     const optionen = Array.isArray(body.optionen) ? body.optionen : [];
     const texts = optionen.map((o) => String((o as { text?: unknown } | null)?.text ?? ''));
-    const words = jargonIn([frage as string, ...texts].join(' '));
+    const kontext = [body.titel, body.worum].filter((x): x is string => typeof x === 'string');
+    const words = jargonIn([frage as string, ...kontext, ...texts].join(' '));
     if (words.length && body.trotzdem !== true) {
       reply.code(400);
       return createErrorResponse(
@@ -525,6 +528,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         text: frage as string,
         refs,
         entscheidung: {
+          ...(body.titel !== undefined ? { titel: body.titel } : {}),
+          ...(body.worum !== undefined ? { worum: body.worum } : {}),
           optionen: body.optionen,
           ...(body.empfehlung !== undefined ? { empfehlung: body.empfehlung } : {}),
           ...(tc.teile ? { teile: tc.teile } : {}),

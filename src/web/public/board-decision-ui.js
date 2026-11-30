@@ -12,6 +12,31 @@
  * @loadorder after board-media-ui.js
  */
 
+/**
+ * Context above a decision, so Joe knows what it is about: the heading (the agent's --titel, else
+ * the card's title), the card's title under it when the heading is the agent's own, the background
+ * (--worum), and the question asked before on the same card with Joe's answer. Text only.
+ */
+function boardEntKontext(card, list, e, opts = {}) {
+  const box = boardEl('div', 'pb-ent-kontext');
+  // "Für dich" already shows the card's title big above the decision: there only the agent's own heading.
+  const kartentitel = opts.ohneKarte ? '' : card?.titelJoe?.text || card?.title || '';
+  if (e.titel || kartentitel) box.append(boardEl('h4', 'pb-ent-titel', e.titel || kartentitel));
+  if (e.titel && kartentitel) box.append(boardEl('p', 'pb-ent-karte', `Karte: ${kartentitel}`));
+  if (e.worum) box.append(boardEl('p', 'pb-ent-worum', e.worum));
+  const vorher = (list || []).filter((x) => x.id !== e.id && x.antwort && x.ts < e.ts).pop();
+  if (vorher) {
+    const o = vorher.optionen.find((x) => x.key === vorher.antwort.option);
+    const v = boardEl('div', 'pb-ent-vorher');
+    v.append(
+      boardEl('p', null, `Vorher gefragt: ${vorher.frage}`),
+      boardEl('p', null, `Deine Antwort: ${o ? o.text : vorher.antwort.text}`)
+    );
+    box.append(v);
+  }
+  return box;
+}
+
 Object.assign(CodemanApp.prototype, {
   _boardRenderDecisions() {
     const box = document.getElementById('pbEnts');
@@ -36,7 +61,7 @@ Object.assign(CodemanApp.prototype, {
     top.append(boardEl('span', null, 'Entscheidung'));
     if (e.ts) top.append(boardEl('span', 'pb-mono', boardTime(e.ts, false)));
     if (e.autor?.name) top.append(boardEl('span', null, e.autor.name));
-    el.append(top, boardEl('p', 'pb-frage', e.frage));
+    el.append(top, boardEntKontext(d.card, d.entscheidungen, e), boardEl('p', 'pb-frage', e.frage));
     const pics = e.teile?.length ? [] : (e.refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
     if (e.teile?.length)
       el.append(boardTeileEl(d.card.task, e.teile, e.refs, (list, k) => this._boardOpenLightbox?.(list, k)));

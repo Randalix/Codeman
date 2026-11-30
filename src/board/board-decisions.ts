@@ -12,6 +12,9 @@ export interface BoardEntscheidung {
   task: string;
   ts: string;
   frage: string;
+  /** The agent's heading and background for Joe (optional; the card title heads it otherwise). */
+  titel?: string;
+  worum?: string;
   optionen: { key: string; text: string }[];
   empfehlung?: string;
   uebersteuert?: string[];
@@ -37,6 +40,8 @@ export function deriveDecisions(entries: readonly BoardEntry[]): BoardEntscheidu
         autor: e.autor,
         antwort: null,
       };
+      if (e.entscheidung.titel) d.titel = e.entscheidung.titel;
+      if (e.entscheidung.worum) d.worum = e.entscheidung.worum;
       if (e.entscheidung.empfehlung) d.empfehlung = e.entscheidung.empfehlung;
       if (e.entscheidung.uebersteuert) d.uebersteuert = e.entscheidung.uebersteuert;
       if (e.entscheidung.teile) d.teile = e.entscheidung.teile;

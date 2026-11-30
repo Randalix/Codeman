@@ -52,7 +52,7 @@ import {
   type KarteZustaendig,
 } from './board-karte.js';
 import { dataPath } from '../config/instance.js';
-import { MAX_JOE_SATZ_CHARS } from './joe-text.js';
+import { MAX_JOE_SATZ_CHARS, MAX_ENT_TITEL_CHARS, MAX_ENT_WORUM_CHARS } from './joe-text.js';
 
 /** Stations an agent writes (CLI). */
 export const AGENT_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'notiz'] as const;
@@ -300,6 +300,10 @@ function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
 }
 
 export interface BoardEntscheidungFelder {
+  /** Heading in everyday words (≤ 80); without it the card's title heads the decision. */
+  titel?: string;
+  /** Background: what it is about, two or three sentences (≤ 600, one paragraph). */
+  worum?: string;
   optionen: { key: string; text: string }[];
   empfehlung?: string;
   uebersteuert?: string[];
@@ -323,6 +327,20 @@ function normalizeEntscheidung(raw: unknown): BoardEntscheidungFelder | { error:
     optionen.push({ key: x.key, text: x.text as string });
   }
   const out: BoardEntscheidungFelder = { optionen };
+  if (r.titel !== undefined) {
+    const why =
+      textProblem(r.titel, MAX_ENT_TITEL_CHARS, 'titel') ??
+      (/[\n\t]/.test(r.titel as string) ? 'titel must be one line' : null);
+    if (why) return { error: why };
+    out.titel = (r.titel as string).trim();
+  }
+  if (r.worum !== undefined) {
+    const why =
+      textProblem(r.worum, MAX_ENT_WORUM_CHARS, 'worum') ??
+      (/[\n\t]/.test(r.worum as string) ? 'worum must be one paragraph' : null);
+    if (why) return { error: why };
+    out.worum = (r.worum as string).trim();
+  }
   if (r.empfehlung !== undefined) {
     if (typeof r.empfehlung !== 'string' || !optionen.some((o) => o.key === r.empfehlung))
       return { error: 'empfehlung must name an option' };

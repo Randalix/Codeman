@@ -70,7 +70,21 @@ const detail = (task: string) =>
         kommentare: [],
         entscheidungen: [
           {
+            id: 'e1',
+            ts: '2026-11-28T09:00:00Z',
+            frage: 'Hell oder dunkel?',
+            optionen: [
+              { key: 'a', text: 'Hell' },
+              { key: 'b', text: 'Dunkel' },
+            ],
+            refs: [],
+            antwort: { option: 'b', text: 'Dunkel', ts: '2026-11-28T10:00:00Z' },
+          },
+          {
             id: 'e2',
+            ts: '2026-11-29T09:30:00Z',
+            titel: 'Farbe des Nachthimmels',
+            worum: 'Der Himmel soll nachts dunkel sein.',
             frage: 'Welche Farbe?',
             optionen: [
               { key: 'a', text: 'Blau' },
@@ -224,6 +238,13 @@ describe('"Für dich" start view', () => {
       '2SchwarzEmpfehlung des Agenten',
       '…Anderes …',
     ]);
+    const k = doc.querySelector('.pb-fuer-frage .pb-ent-kontext')!;
+    expect(k.querySelector('.pb-ent-titel')!.textContent).toBe('Farbe des Nachthimmels');
+    expect(k.querySelector('.pb-ent-karte')).toBeNull(); // the card's title is the big heading already
+    expect(k.querySelector('.pb-ent-worum')!.textContent).toBe('Der Himmel soll nachts dunkel sein.');
+    expect(k.querySelector('.pb-ent-vorher')!.textContent).toBe(
+      'Vorher gefragt: Hell oder dunkel?Deine Antwort: Dunkel'
+    );
     await key('m');
     expect(doc.getElementById('pbFuer-anm')).not.toBeNull();
     await key('2');

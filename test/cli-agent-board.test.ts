@@ -717,6 +717,34 @@ describe('agent board entscheidung', () => {
     );
   });
 
+  it('--titel and --worum go along, whitespace folded; too long or jargon is refused before any request', async () => {
+    const x = deps({ json: ok });
+    expect(
+      await agentBoardEntscheidung(x.d, {
+        ...base,
+        titel: '  Nachthimmel  ',
+        worum: 'Der Himmel ist nachts zu hell.\n Joe hat das bei der Abnahme bemerkt.',
+      })
+    ).toBe(0);
+    expect(x.calls[0].body).toMatchObject({
+      titel: 'Nachthimmel',
+      worum: 'Der Himmel ist nachts zu hell. Joe hat das bei der Abnahme bemerkt.',
+    });
+    const plain = deps({ json: ok });
+    expect(await agentBoardEntscheidung(plain.d, base)).toBe(0);
+    expect(plain.calls[0].body).not.toHaveProperty('titel');
+    expect(plain.calls[0].body).not.toHaveProperty('worum');
+    for (const bad of [
+      { titel: 'x'.repeat(81) },
+      { worum: 'x'.repeat(601) },
+      { worum: 'Im sky_shader.wgsl ist es falsch.' },
+    ]) {
+      const y = deps({ json: ok });
+      expect(await agentBoardEntscheidung(y.d, { ...base, ...bad })).toBe(BOARD_EXIT.refused);
+      expect(y.calls).toHaveLength(0);
+    }
+  });
+
   it('refuses before any request: one option, bad form, unknown recommendation, jargon', async () => {
     for (const bad of [
       { optionen: ['a=Dunkelblau'] },
