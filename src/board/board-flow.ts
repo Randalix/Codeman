@@ -64,6 +64,35 @@ export interface FlowNode {
   wartetAufAnfrage?: boolean;
   /** A decision: the request it answered. */
   anfrageId?: string;
+  /** An approval request's check points with Joe's newest verdict each (vertrag-pruefpunkte §2). */
+  pruefpunkte?: FlowPruefpunkt[];
+}
+
+/** One check point of a request and Joe's newest verdict on it (none yet = not judged). */
+export interface FlowPruefpunkt {
+  id: string;
+  text: string;
+  urteil?: {
+    id: string;
+    ts: string;
+    wert: 'ok' | 'nachbessern' | 'offen';
+    text?: string;
+    quelle?: 'browser-ui' | 'api';
+    weg?: 'domain' | 'lokal';
+  };
+}
+
+/** Where the check points of a request stand: how many, ok, to rework, the ids not ok yet. */
+export function pruefStand(punkte: readonly FlowPruefpunkt[] | undefined): {
+  n: number;
+  ok: number;
+  nachbessern: number;
+  nichtOk: string[];
+} {
+  const list = punkte ?? [];
+  const ok = list.filter((p) => p.urteil?.wert === 'ok').length;
+  const nachbessern = list.filter((p) => p.urteil?.wert === 'nachbessern').length;
+  return { n: list.length, ok, nachbessern, nichtOk: list.filter((p) => p.urteil?.wert !== 'ok').map((p) => p.id) };
 }
 
 /** Where a draft stands: assigned (to whom, since when), accepted (by whom, which task). */
@@ -145,6 +174,20 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
   for (const e of entries) {
     // Annotations live beside the flow (board-comments.ts): no node, no state, no activity.
     if (NO_FLOW_STATION_SET.has(e.station)) continue;
+    // Joe's verdict on a check point: no node, no round, no activity (Review W2); the newest wins.
+    if (e.station === 'urteil') {
+      const req = e.ref ? nodes.find((n) => n.id === e.ref && n.pruefpunkte) : undefined;
+      const p = req?.pruefpunkte?.find((x) => x.id === e.urteil?.punkt);
+      if (p && e.urteil)
+        p.urteil = {
+          id: e.id,
+          ts: e.ts,
+          wert: e.urteil.wert,
+          ...(e.urteil.text ? { text: e.urteil.text } : {}),
+          ...(e.klick ? { quelle: e.klick.quelle, ...(e.klick.weg ? { weg: e.klick.weg } : {}) } : {}),
+        };
+      continue;
+    }
     lastActivity = e.ts;
     if (e.station === 'notiz') {
       notes.push(e);
@@ -216,6 +259,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         state: 'wait',
       };
       if (e.anfrage) node.anfrage = e.anfrage;
+      if (e.anfrage?.pruefpunkte?.length) node.pruefpunkte = e.anfrage.pruefpunkte.map((x) => ({ ...x }));
       nodes.push(node);
       openReq = node;
       roundApproved = false;

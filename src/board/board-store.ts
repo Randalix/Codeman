@@ -57,7 +57,7 @@ import { MAX_JOE_SATZ_CHARS, MAX_ENT_TITEL_CHARS, MAX_ENT_WORUM_CHARS } from './
 /** Stations an agent writes (CLI). */
 export const AGENT_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'notiz'] as const;
 /** Stations only the board's clicks write (browser): decisions, drafts and assignments. */
-export const CLICK_STATIONS = ['abnahme', 'nachbessern', 'plan', 'zuweisung'] as const;
+export const CLICK_STATIONS = ['abnahme', 'nachbessern', 'plan', 'zuweisung', 'urteil'] as const;
 /** Stations with their own route or writer: an agent's acceptance, the server's reminder. */
 export const SYSTEM_STATIONS = ['annahme', 'erinnerung', 'anfrage'] as const;
 /**
@@ -198,6 +198,8 @@ export interface BoardEntry {
   entscheidung?: BoardEntscheidungFelder;
   /** entschieden: Joe's choice (ref = the decision's id). */
   wahl?: { option?: string; text: string };
+  /** urteil: Joe's verdict on one check point (ref = the request's id). */
+  urteil?: BoardUrteil;
   /** meilenstein: the card's milestone key (null clears it) and "folgt aus" cards (full uuids). */
   meilenstein?: { key?: string | null; folgt?: string[] };
   /** plan: the draft's fields. */
@@ -235,6 +237,64 @@ export interface BoardAnfrage {
   uebersteuert?: string[];
   /** Parts of the change (e.g. levels L6..L10), each with its own picture and state. */
   teile?: BoardTeil[];
+  /** What Joe checks in the play test (`--pruef`), ids p1… given by the server (vertrag-pruefpunkte §2). */
+  pruefpunkte?: BoardPruefpunkt[];
+}
+
+export const MAX_PRUEFPUNKTE = 8;
+export const MAX_PRUEF_TEXT = 200;
+/** Joe's verdicts on one request: their own cap (the requests are bounded by the flow pot). */
+export const MAX_URTEILE_PER_ANFRAGE = 64;
+export const URTEIL_WERTE = ['ok', 'nachbessern', 'offen'] as const;
+export type UrteilWert = (typeof URTEIL_WERTE)[number];
+const PRUEF_ID_RE = /^p[1-8]$/;
+
+/** One thing Joe checks; the id is the server's (p1…p8 in order). */
+export interface BoardPruefpunkt {
+  id: string;
+  text: string;
+}
+
+/** Joe's verdict on one check point of the request `ref` (station `urteil`); the newest wins. */
+export interface BoardUrteil {
+  punkt: string;
+  wert: UrteilWert;
+  text?: string;
+}
+
+/** Check points as stored: ids p1… in order, texts one line, unique. */
+export function normalizePruefpunkte(raw: unknown): BoardPruefpunkt[] | { error: string } {
+  if (!Array.isArray(raw) || raw.length > MAX_PRUEFPUNKTE) return { error: `pruefpunkte: up to ${MAX_PRUEFPUNKTE}` };
+  const out: BoardPruefpunkt[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const r = raw[i] as { id?: unknown; text?: unknown };
+    const text = typeof r?.text === 'string' ? r.text.trim() : r?.text;
+    const why = textProblem(text, MAX_PRUEF_TEXT, 'pruefpunkt');
+    if (why) return { error: why };
+    if (/[\n\t]/.test(text as string)) return { error: 'pruefpunkt: one line' };
+    const id = `p${i + 1}`;
+    if (r.id !== id) return { error: `pruefpunkt ${i + 1}: id must be ${id}` };
+    if (out.some((o) => o.text === text)) return { error: `pruefpunkt twice: ${String(text)}` };
+    out.push({ id, text: text as string });
+  }
+  return out;
+}
+
+export function normalizeUrteil(raw: unknown): BoardUrteil | { error: string } {
+  if (!raw || typeof raw !== 'object') return { error: 'urteil must be an object' };
+  const r = raw as Record<string, unknown>;
+  if (typeof r.punkt !== 'string' || !PRUEF_ID_RE.test(r.punkt)) return { error: 'urteil.punkt must be p1…p8' };
+  if (!URTEIL_WERTE.includes(r.wert as UrteilWert)) return { error: `urteil.wert: ${URTEIL_WERTE.join(', ')}` };
+  const text = typeof r.text === 'string' ? r.text.trim() : r.text;
+  if (text !== undefined && text !== '') {
+    const why = textProblem(text, MAX_PRUEF_TEXT, 'urteil.text');
+    if (why) return { error: why };
+  }
+  return {
+    punkt: r.punkt,
+    wert: r.wert as UrteilWert,
+    ...(typeof text === 'string' && text ? { text } : {}),
+  };
 }
 
 export const TEIL_ZUSTAENDE = ['ok', 'knapp', 'geht-nicht', 'offen'] as const;
@@ -291,6 +351,11 @@ function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
     const t = normalizeTeile(a.teile);
     if ('error' in t) return t;
     if (t.length) out.teile = t;
+  }
+  if (a.pruefpunkte !== undefined) {
+    const p = normalizePruefpunkte(a.pruefpunkte);
+    if ('error' in p) return p;
+    if (p.length) out.pruefpunkte = p;
   }
   if (Array.isArray(a.uebersteuert)) {
     const w = a.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));
@@ -578,6 +643,10 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     const x = normalizeWahl(e.wahl);
     if (!('error' in x)) entry.wahl = x;
   }
+  if (e.urteil !== undefined) {
+    const x = normalizeUrteil(e.urteil);
+    if (!('error' in x)) entry.urteil = x;
+  }
   if (e.meilenstein !== undefined) {
     const x = normalizeMeilenstein(e.meilenstein);
     if (!('error' in x)) entry.meilenstein = x;
@@ -638,6 +707,7 @@ export interface AppendInput {
   anfrageId?: string;
   entscheidung?: unknown;
   wahl?: unknown;
+  urteil?: unknown;
   meilenstein?: unknown;
   plan?: unknown;
   an?: { session: string; name: string };
@@ -1036,13 +1106,15 @@ export class BoardStore {
     const pot = (st: string) =>
       st === 'zugestellt' || st === 'gesehen' || st === 'entschieden' || st === 'projekt'
         ? 'system'
-        : KARTE_STATION_SET.has(st)
-          ? 'karte'
-          : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
-            ? 'ask'
-            : COMMENT_STATION_SET.has(st)
-              ? 'comment'
-              : 'flow';
+        : st === 'urteil'
+          ? 'urteil'
+          : KARTE_STATION_SET.has(st)
+            ? 'karte'
+            : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
+              ? 'ask'
+              : COMMENT_STATION_SET.has(st)
+                ? 'comment'
+                : 'flow';
     const mine = pot(input.station);
     if (mine === 'ask' && existing.filter((e) => pot(e.station) === 'ask').length >= MAX_ASKS_PER_CARD) {
       throw new BoardInputError(`card has ${MAX_ASKS_PER_CARD} decisions and titles already`, 'full');
@@ -1052,6 +1124,13 @@ export class BoardStore {
     }
     if (mine === 'comment' && existing.filter((e) => pot(e.station) === 'comment').length >= MAX_COMMENTS_PER_PROBLEM) {
       throw new BoardInputError(`card has ${MAX_COMMENTS_PER_PROBLEM} annotations already`, 'full');
+    }
+    // Verdicts: a cap per request (Review W1), so back-and-forth never fills the flow pot.
+    if (
+      mine === 'urteil' &&
+      existing.filter((e) => e.station === 'urteil' && e.ref === input.ref).length >= MAX_URTEILE_PER_ANFRAGE
+    ) {
+      throw new BoardInputError(`request has ${MAX_URTEILE_PER_ANFRAGE} verdicts already`, 'full');
     }
     if (mine === 'karte' && existing.filter((e) => pot(e.station) === 'karte').length >= MAX_KARTE_LINES) {
       throw new BoardInputError(`card has ${MAX_KARTE_LINES} state lines already`, 'full');
@@ -1105,6 +1184,11 @@ export class BoardStore {
       if ('error' in x) throw new BoardInputError(x.error);
       entry.wahl = x;
     }
+    if (input.urteil !== undefined) {
+      const x = normalizeUrteil(input.urteil);
+      if ('error' in x) throw new BoardInputError(x.error);
+      entry.urteil = x;
+    }
     if (input.meilenstein !== undefined) {
       const x = normalizeMeilenstein(input.meilenstein);
       if ('error' in x) throw new BoardInputError(x.error);
@@ -1116,6 +1200,8 @@ export class BoardStore {
       throw new BoardInputError('entscheidung needs its options');
     if (input.station === 'entschieden' && (!entry.wahl || !input.ref))
       throw new BoardInputError('entschieden needs the choice and the decision');
+    if (input.station === 'urteil' && (!entry.urteil || !input.ref))
+      throw new BoardInputError('urteil needs the verdict and the request');
     if (input.plan !== undefined) {
       const p = normalizePlan(input.plan);
       if ('error' in p) throw new BoardInputError(p.error);
