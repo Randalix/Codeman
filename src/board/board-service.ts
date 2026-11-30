@@ -17,7 +17,7 @@ import { deriveDecisions, openDecisions, type BoardEntscheidung } from './board-
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
-import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
+import { deriveFlow, pruefStand, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
 import type { BaumKarte } from './board-baum.js';
@@ -96,7 +96,14 @@ export interface BoardCard {
   /** The newest picture the board keeps for this card (a video when there is no picture): the thumbnail. */
   vorschau: { kopie: string; mime: string } | null;
   /** What waits for Joe: the open approval request or the oldest open decision (its question). */
-  wartet: { art: 'abnahme' | 'entscheidung'; text: string; ts: string; id: string } | null;
+  wartet: {
+    art: 'abnahme' | 'entscheidung';
+    text: string;
+    ts: string;
+    id: string;
+    /** An approval request with check points: how many, ok, to rework (vertrag-pruefpunkte §2). */
+    pruef?: { n: number; ok: number; nachbessern: number };
+  } | null;
 }
 
 export interface BoardProjectView {
@@ -452,8 +459,15 @@ export class BoardService {
     const openList = openDecisions(deriveDecisions(all));
     const openDecided = openList.length;
     const waitNode = flow.waitNodeId ? flow.nodes.find((n) => n.id === flow.waitNodeId) : undefined;
+    const stand = waitNode?.pruefpunkte?.length ? pruefStand(waitNode.pruefpunkte) : null;
     const wartet: BoardCard['wartet'] = waitNode?.anfrage
-      ? { art: 'abnahme', text: waitNode.anfrage.frage, ts: waitNode.ts ?? '', id: waitNode.id }
+      ? {
+          art: 'abnahme',
+          text: waitNode.anfrage.frage,
+          ts: waitNode.ts ?? '',
+          id: waitNode.id,
+          ...(stand ? { pruef: { n: stand.n, ok: stand.ok, nachbessern: stand.nachbessern } } : {}),
+        }
       : waitNode
         ? { art: 'abnahme', text: waitNode.title, ts: waitNode.ts ?? '', id: waitNode.id }
         : openList[0]
