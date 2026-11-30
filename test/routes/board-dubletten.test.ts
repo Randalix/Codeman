@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
-import { BoardStore } from '../../src/board/board-store.js';
+import { BoardStore, joeHatGeantwortet } from '../../src/board/board-store.js';
 import { BoardService } from '../../src/board/board-service.js';
 import { TwSource, type BoardConfig } from '../../src/board/tw-source.js';
 import { sessionView } from '../../src/board/board-wiring.js';
@@ -87,7 +87,9 @@ describe('no duplicate cards (routes)', () => {
           abteilungen: ['welt', 'ui'],
           bereiche: [
             { key: 'level', name: 'Level' },
-            { key: 'oberflaeche', name: 'Oberfläche', abteilungen: ['ui'], leitung: UIW },
+            // Leads as board.json names them today: an 8-character id, a session name (matchRolle, Review W1b).
+            { key: 'oberflaeche', name: 'Oberfläche', abteilungen: ['ui'], leitung: UIW.slice(0, 8) },
+            { key: 'strassen', name: 'Straßen', abteilungen: ['welt'], leitung: 'welt-w3' },
           ],
           meilensteine: [{ key: 'lv-06', bereich: 'level', name: 'Level 6' }],
         },
@@ -208,22 +210,37 @@ describe('no duplicate cards (routes)', () => {
     expect(service.cardsNow().find((c) => c.card.task === task)?.card.title).toBe('Strecke L6 mit Tunnel bauen');
   });
 
-  it('moves a card to another department only by the coordinator or that department lead (board.json leitung)', async () => {
+  it('moves a card out of a department only by the coordinator or the lead of that department (BK 3899090e)', async () => {
     const task = await neuOk('Menü Pause zeichnen');
     expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'ui' })).statusCode).toBe(403); // owner, no lead
-    expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'ui' }, asStray)).statusCode).toBe(403); // ui, no lead
+    expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'ui' }, asUiW)).statusCode).toBe(403); // lead of the target
     expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'kueche' }, asKoord)).statusCode).toBe(400);
     expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'welt' }, asKoord)).statusCode).toBe(400); // already there
-    const r = await post(`/api/board/${task}/bearbeiten`, { abt: 'ui' }, asUiW);
+    const r = await post(`/api/board/${task}/bearbeiten`, { abt: 'ui' }, asOther); // welt-w3 leads welt (by name)
     expect(r.statusCode).toBe(200);
     expect(r.json().data.bearbeitet.alt).toEqual({ abt: 'welt' });
     const t = (await app.inject({ method: 'GET', url: `/api/board/aufgaben/${task}` })).json().data;
     expect(t.project).toBe('neon.ui');
-    // Now the ui department writes it, welt no longer.
+    // Now the ui department writes it, welt no longer, not even its lead.
     expect((await post(`/api/board/${task}/bearbeiten`, { text: 'drei Knöpfe' }, asStray)).statusCode).toBe(200);
     expect((await post(`/api/board/${task}/bearbeiten`, { text: 'vier Knöpfe' }, asOther)).statusCode).toBe(403);
-    // The coordinator moves it back.
-    expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'welt' }, asKoord)).statusCode).toBe(200);
+    // The lead of ui (an 8-character id in board.json) gives it back.
+    expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'welt' }, asUiW)).statusCode).toBe(200);
+  });
+
+  it('never lets a move carry a title change past the edit rights (Review W1a)', async () => {
+    const task = await neuOk('Schild Bahnhof');
+    expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'ui' }, asKoord)).statusCode).toBe(200);
+    // welt-w3 leads welt, not ui: neither the move nor the title.
+    expect((await post(`/api/board/${task}/bearbeiten`, { abt: 'welt', titel: 'fremd' }, asOther)).statusCode).toBe(
+      403
+    );
+    // ui-meta-w1 leads ui and is of ui: both.
+    expect(
+      (await post(`/api/board/${task}/bearbeiten`, { abt: 'welt', titel: 'Schild Bahnhof Nord' }, asUiW)).statusCode
+    ).toBe(200);
+    // The lead of ui is not of welt: a title change there is refused although it may move it.
+    expect((await post(`/api/board/${task}/bearbeiten`, { titel: 'wieder fremd' }, asUiW)).statusCode).toBe(403);
   });
 
   it('assigns the owner by the coordinator or the lead of the card department, not by the department', async () => {
@@ -250,38 +267,86 @@ describe('no duplicate cards (routes)', () => {
     expect(store.read(task)[0].station).toBe('karte');
   });
 
-  it('never deletes a card Joe approved or answered on (409)', async () => {
-    const task = await neuOk('Rampe am Hafen');
+  it('deletes only by the owner, the lead of the department or the coordinator (BK 3899090e)', async () => {
+    const a = await neuOk('Zaun Park A');
+    const b = await neuOk('Bank Park B');
+    const c = await neuOk('Brunnen Park C');
+    // welt-w2 (OWNER) gives a and b away: then it is only of the department, no longer the owner.
+    for (const t of [a, b, c])
+      expect((await post(`/api/board/${t}/zustaendig`, { session: STRAY.slice(0, 8) }, asKoord)).statusCode).toBe(200);
+    expect((await post(`/api/board/${a}/loeschen`, { grund: 'doppelt' })).statusCode).toBe(403); // department only
+    expect((await post(`/api/board/${a}/loeschen`, { grund: 'doppelt' }, asStray)).statusCode).toBe(200); // owner
+    expect((await post(`/api/board/${b}/loeschen`, { grund: 'doppelt' }, asOther)).statusCode).toBe(200); // lead of welt
+    expect((await post(`/api/board/${c}/loeschen`, { grund: 'doppelt' }, asKoord)).statusCode).toBe(200);
+  });
+
+  it("never deletes a card carrying Joe's word: a click, his draft or title or comment (409, Review W2)", async () => {
+    const lines: Record<string, unknown>[] = [
+      { station: 'abnahme', text: 'Board-Abnahme', ort: 'Board', klick: { quelle: 'browser-ui' } },
+      { station: 'kommentar', text: 'gefällt mir', klick: { quelle: 'browser-ui' } },
+      { station: 'kommentar', text: 'von der Konsole' },
+    ];
+    for (const line of lines) {
+      const task = await neuOk(`Rampe Hafen ${String(line.text)}`);
+      store.append({ task, autor: null, projekt: 'neon', ...line } as never);
+      const r = await post(`/api/board/${task}/loeschen`, { grund: 'weg damit' }, asKoord);
+      expect(r.statusCode).toBe(409);
+      expect(r.json().error).toContain("Joe's");
+      expect(() =>
+        store.append({ task, station: 'geloescht', text: 'x', autor: null, geloescht: { grund: 'x' } })
+      ).toThrow(/stays/);
+    }
+    expect(joeHatGeantwortet([{ station: 'joetitel', autor: null } as never])).toBe("Joe's joetitel");
+    expect(joeHatGeantwortet([{ station: 'plan', autor: null } as never])).toBe("Joe's plan");
+    expect(joeHatGeantwortet([{ station: 'zuweisung', autor: null } as never])).toBe("Joe's zuweisung");
+    expect(joeHatGeantwortet([{ station: 'urteil', autor: null } as never])).toBe("Joe's urteil");
+    // An agent's own note or comment does not lock.
+    expect(joeHatGeantwortet([{ station: 'kommentar', autor: { session: OWNER, name: 'w' } } as never])).toBeNull();
+    expect(joeHatGeantwortet([{ station: 'notiz', autor: null } as never])).toBeNull();
+  });
+
+  it('refuses to delete a card waiting for Joe: withdraw the question first (409, Review W2)', async () => {
+    const task = await neuOk('Farbe der Ampel');
     store.append({
       task,
-      station: 'abnahme',
-      text: 'Board-Abnahme',
-      autor: null,
-      ort: 'Board',
-      klick: { quelle: 'browser-ui' },
-      projekt: 'neon',
-    });
-    const r = await post(`/api/board/${task}/loeschen`, { grund: 'weg damit' }, asKoord);
+      station: 'entscheidung',
+      text: 'Welche Farbe?',
+      autor: { session: OWNER, name: 'welt-w2' },
+      entscheidung: {
+        optionen: [
+          { key: 'a', text: 'rot' },
+          { key: 'b', text: 'gelb' },
+        ],
+      },
+    } as never);
+    const r = await post(`/api/board/${task}/loeschen`, { grund: 'doch nicht' });
     expect(r.statusCode).toBe(409);
-    expect(r.json().error).toContain("Joe's abnahme");
-    // The store refuses it on its own too.
-    expect(() =>
-      store.append({ task, station: 'geloescht', text: 'x', autor: null, geloescht: { grund: 'x' } })
-    ).toThrow(/stays/);
+    expect(r.json().error).toContain('zurueckziehen');
   });
 });
 
 describe('title similarity', () => {
-  it('folds umlauts, endings and filler words', () => {
+  it('folds umlauts, cuts endings the same on both sides, keeps tags with digits, drops filler', () => {
     expect([...titelWorte('Die Ampeln an der Kreuzung für Hafenstraße')]).toEqual(['ampel', 'kreuzung', 'hafenstrass']);
-    expect([...titelWorte('Hafenstrasse')]).toEqual(['hafenstrass']);
+    expect([...titelWorte('Kurve L3 zu eng')]).toEqual(['kurv', 'l3', 'eng']);
+    expect([...titelWorte('Kurven L3')]).toEqual(['kurv', 'l3']);
+    expect([...titelWorte('Absturzstelle A1-57 bei Level 7, Bug-Fix')]).toEqual(['absturzstell', 'a1-57']);
   });
-  it('needs two shared words (or the whole of a one-word title)', () => {
-    const w = titelWorte;
-    expect(titelAehnlichkeit(w('Ampel bauen'), w('Ampel streichen'))).toBe(0);
-    expect(titelAehnlichkeit(w('Tunnel'), w('Tunnel Westen graben'))).toBe(1);
-    expect(titelAehnlichkeit(w('Tunnel Westen graben'), w('Westen Tunnel bohren'))).toBeCloseTo(2 / 3);
-    expect(titelAehnlichkeit(w('und der'), w('und der'))).toBe(0);
+  // The pairs of the review's tsx probe (review-dubletten.md W3), plus the near misses that must stay apart.
+  it.each([
+    ['Kurve L3 zu eng', 'Kurven L3 zu eng', true],
+    ['Crash bei Absturzstelle A1-57', 'Absturzstelle A1-57 Leitplanke fehlt', true],
+    ['Ampeln an der Kreuzung Hafenstraße reparieren', 'Ampel Kreuzung Hafenstrasse reparieren', true],
+    ['Tunnel im Westen graben', 'Tunnel Westen graben und sichern', true],
+    ['Ampeln', 'Ampeln an der Kreuzung Süd blinken falsch', false],
+    ['Level 7 Verkehr: Ampeln schalten falsch', 'Level 7 Verkehr: Bots fahren falsch', false],
+    ['Hafenstraße neu asphaltieren', 'Ampeln an der Kreuzung Hafenstraße reparieren', false],
+    ['Strecke L6 Tunnel', 'Strecke L7 Tunnel', false],
+    ['Ampel bauen', 'Ampel streichen', false],
+  ])('%s ↔ %s: duplicate %s', (a, b, dup) => {
+    const v = titelAehnlichkeit(titelWorte(a), titelWorte(b));
+    expect(v >= 0.6).toBe(dup);
+    expect(titelAehnlichkeit(titelWorte(b), titelWorte(a))).toBe(v);
   });
   it('lists open close cards, closest first, at most five', () => {
     const karte = (task: string, titel: string, status?: string) => ({

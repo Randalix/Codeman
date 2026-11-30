@@ -329,45 +329,79 @@ export const istGeloescht = (entries: readonly { station: string }[]): boolean =
   entries.some((e) => e.station === 'geloescht');
 
 const FUELL = new Set(
-  'der die das den dem des ein eine einer eines einem einen und oder für fuer mit von vom zum zur im in am an auf aus bei bis nach ist sind wird werden soll nicht noch auch als wie the a an and or of for to in on at with is be'.split(
-    ' '
-  )
+  [
+    'der die das den dem des ein eine einer eines einem einen und oder für fuer mit von vom zum zur im in am an auf aus bei bis nach ist sind wird werden soll nicht noch auch als wie zu',
+    'the a an and or of for to in on at with is be',
+    // Words every card of the project could carry (Review W3).
+    'level karte bug fix neu test aufgabe problem todo',
+  ]
+    .join(' ')
+    .split(' ')
 );
 
-/** The words of a title that carry meaning: lower case, umlauts folded, filler and 1-2 letter words out, a crude stem. */
+/** A tag-like token with letters and digits (`l3`, `a1-57`, `lv-07`): the strongest sign of a duplicate. */
+const istKennung = (w: string) => /[0-9]/.test(w) && /[a-z]/.test(w);
+
+/**
+ * The tokens of a title that carry meaning: lower case, umlauts folded, filler out. Tags with digits
+ * stay whole (`a1-57`); other words from 3 letters, from 5 letters on with the ending cut the same way
+ * on both sides ("Kurve"/"Kurven" → kurv, "Ampeln" → ampel).
+ */
 export function titelWorte(titel: string): Set<string> {
   const out = new Set<string>();
   const norm = titel.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
-  for (const w of norm.split(/[^a-z0-9]+/)) {
-    if (w.length < 3 || FUELL.has(w)) continue;
-    // Plural and case endings: "Ampeln" ~ "Ampel", "Kreuzungen" ~ "Kreuzung".
-    out.add(w.length > 5 ? w.replace(/(en|er|es|n|s|e)$/, '') : w);
+  for (const tok of norm.match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []) {
+    if (istKennung(tok)) {
+      out.add(tok);
+      continue;
+    }
+    for (const w of tok.split('-')) {
+      if (w.length < 3 || FUELL.has(w) || /^[0-9]+$/.test(w)) continue;
+      out.add(w.length >= 5 ? w.replace(/(en|er|es|n|s|e)$/, '') : w);
+    }
   }
   return out;
 }
+
+const gewicht = (w: string) => (istKennung(w) ? 2 : 1);
+const summe = (x: Set<string>) => [...x].reduce((n, w) => n + gewicht(w), 0);
+
+/**
+ * How close two titles are, 0 when not a likely duplicate: the weighted Dice share (tags count
+ * twice) from 0.6 on, or one shared tag plus one shared word. A title with less than two weights of
+ * meaning (one plain word) never matches by Dice: "Ampeln" would hit every card about traffic lights.
+ */
+export function titelAehnlichkeit(a: Set<string>, b: Set<string>): number {
+  let gleich = 0;
+  let kennung = false;
+  let wort = false;
+  for (const w of a)
+    if (b.has(w)) {
+      gleich += gewicht(w);
+      if (istKennung(w)) kennung = true;
+      else wort = true;
+    }
+  const sa = summe(a);
+  const sb = summe(b);
+  if (!gleich || !sa || !sb) return 0;
+  const dice = (2 * gleich) / (sa + sb);
+  if (kennung && wort) return Math.max(dice, AEHNLICH_AB);
+  if (Math.min(sa, sb) < 2) return 0;
+  return dice >= AEHNLICH_AB ? dice : 0;
+}
+
+/** From this share on a new card counts as a likely duplicate (`board neu` answers 409). */
+export const AEHNLICH_AB = 0.6;
+export const AEHNLICH_MAX = 5;
 
 export interface AehnlicheKarte {
   task: string;
   titel: string;
   abt: string | null;
   status: StatusWert;
-  /** Share of the shorter title's words the other one has too (0-1). */
+  /** Weighted Dice share of the two titles (0-1), see titelAehnlichkeit. */
   wert: number;
 }
-
-/** How close two titles are: the shared words over the shorter title's words; 0 below two shared words (one shared word is chance). */
-export function titelAehnlichkeit(a: Set<string>, b: Set<string>): number {
-  let gleich = 0;
-  for (const w of a) if (b.has(w)) gleich++;
-  const kurz = Math.min(a.size, b.size);
-  if (!kurz) return 0;
-  if (gleich < Math.min(2, kurz)) return 0;
-  return gleich / kurz;
-}
-
-/** From this share on a new card counts as a likely duplicate (`board neu` answers 409). */
-export const AEHNLICH_AB = 0.6;
-export const AEHNLICH_MAX = 5;
 
 /** Open cards (not fertig, not deleted) whose title is close to a new title, closest first. */
 export function aehnlicheKarten(

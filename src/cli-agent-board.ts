@@ -2445,11 +2445,11 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('bearbeiten <task>')
     .description(
-      'Change an old card instead of making a new one: title and text (owner, department or coordinator), department and owner (coordinator or the lead of the target department). The old version stays in the protocol'
+      'Change an old card instead of making a new one: title and text (owner, department or coordinator), department and owner (coordinator or the lead of the card department). The old version stays in the protocol'
     )
     .option('--titel <titel>', "The card's new title (1-200 characters)")
     .option('--text <text>', "The card's description (1-2000 characters)")
-    .option('--abteilung <abt>', 'Move the card to this department (coordinator or its lead)')
+    .option('--abteilung <abt>', 'Move the card to this department (coordinator or the lead of its current department)')
     .option('--owner <session>', 'New owner, a session id (coordinator or the lead of the card department)')
     .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
     .action(
@@ -2467,7 +2467,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('loeschen <task>')
     .description(
-      'Delete an obsolete or doubled card: it leaves lists, tree and counts, its lines stay. Not once Joe answered on it or approved it (409: park it instead)'
+      'Delete an obsolete or doubled card: it leaves lists, tree and counts, its lines stay. By its owner, the department lead or the coordinator; not once Joe left his word on it, not while it waits for him (409)'
     )
     .requiredOption('--grund <grund>', 'Why it can go, e.g. "doppelt zu 1a2b3c4d"')
     .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')

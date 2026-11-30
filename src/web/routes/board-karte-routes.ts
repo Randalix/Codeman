@@ -21,7 +21,9 @@
  * bearbeiten oder löschen"): a session's new card whose title is close to an open card of the project
  * is refused with 409 and the candidates; `trotzdem: <grund>` creates it anyway, the reason in the
  * protocol. Title and text by the owner, the department or the coordinator; the department and the
- * owner by the coordinator or the lead (board.json `bereiche[].leitung`) of the target department.
+ * owner by the coordinator or the lead (board.json `bereiche[].leitung`) of the card's department (it gives
+ * the card away). Deleting by the owner, that lead or the coordinator, never once Joe left his word or
+ * while a request to him is open.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -94,17 +96,17 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     return p ? abteilungOf(p, { id: from, name: ctx.sessions.get(from)?.name ?? '' }) : null;
   };
   const isKoord = (projekt: string, from: string) => deps.service.istKoordinator(projekt, from);
-  /** The leads of a department (board.json `bereiche[].leitung` of the areas that are or hold it). */
-  const leitungenOf = (projekt: string, abt: string): string[] => {
+  /** Whether a session leads a department: the lead (service.istLeitung, matchRolle) of an area that is or holds it. */
+  const istLeitungVon = (projekt: string, abt: string | null, from: string): boolean => {
+    if (!abt) return false;
     const p = deps.service.projects().list.find((x) => x.key === projekt);
-    const out = new Set<string>();
-    for (const b of p?.bereiche ?? [])
-      if (b.leitung && (b.key === abt || b.abteilungen.includes(abt))) out.add(b.leitung);
-    return [...out];
+    return (p?.bereiche ?? []).some(
+      (b) => (b.key === abt || b.abteilungen.includes(abt)) && deps.service.istLeitung(projekt, b.key, from)
+    );
   };
-  /** Moving a card (department, owner): the coordinator, or the lead of the target department. */
+  /** Moving a card (department, owner): the coordinator, or the lead of the card's current department (it gives the card away; BK 3899090e). */
   const mayMove = (projekt: string, from: string, abt: string | null): boolean =>
-    isKoord(projekt, from) || (!!abt && leitungenOf(projekt, abt).includes(from));
+    isKoord(projekt, from) || istLeitungVon(projekt, abt, from);
 
   /**
    * Status, needs and tags (plan §4): the board, the owner, a session of the card's department, the
@@ -415,15 +417,15 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
           `abt must be a department of ${projekt}${p?.abteilungen.length ? ` (${p.abteilungen.join(', ')})` : ''}`
         );
       if (felder.abt === z.kopf.abt) return bad(reply, `the card is in ${felder.abt} already`);
-      if (w.from && !mayMove(projekt, w.from, felder.abt))
+      if (w.from && !mayMove(projekt, w.from, z.kopf.abt ?? null))
         return refuse(
           reply,
-          `moving a card to ${felder.abt}: the coordinator of ${projekt} (${koordName(projekt)}) or the lead of ${felder.abt}`
+          `moving a card out of ${z.kopf.abt ?? 'no department'}: the coordinator of ${projekt} (${koordName(projekt)}) or the lead of ${z.kopf.abt ?? 'its department'}`
         );
     }
+    // Title and text always by the owner, the department or the coordinator (Review W1), moved or not.
     if (felder.titel !== undefined || felder.text !== undefined) {
-      // The lead of the target department may move a card it may not otherwise edit: only then the move rights count.
-      const no = felder.abt !== undefined ? null : mayWrite(c.task, w.from, reply);
+      const no = mayWrite(c.task, w.from, reply);
       if (no) return no;
     }
     if (!deps.take(w.from ?? 'browser')) return limited(reply);
@@ -456,14 +458,33 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'card is still a Taskwarrior card (no board head yet)');
     }
-    const no = mayWrite(c.task, w.from, reply);
-    if (no) return no;
+    // Deleting: the owner (a duplicate one made), the lead of the card's department, the coordinator (BK 3899090e).
+    const z = deriveKarte(entries)!;
+    const projekt = deps.store.projektOf(c.task) ?? OHNE;
+    // Without an owner yet the session that created the card counts as it (it deletes its own duplicate).
+    const owner = z.zustaendig
+      ? z.zustaendig.session
+      : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
+    if (w.from && owner !== w.from && !mayMove(projekt, w.from, z.kopf.abt ?? null))
+      return refuse(
+        reply,
+        `deleting this card: its owner, the lead of ${z.kopf.abt ?? 'its department'} or the coordinator of ${projekt} (${koordName(projekt)})`
+      );
     const joe = joeHatGeantwortet(entries);
     if (joe) {
       reply.code(409);
       return createErrorResponse(
         ApiErrorCode.CONFLICT,
         `the card carries ${joe}: it stays (park it, or set it fertig)`
+      );
+    }
+    // An open request to Joe (approval, decision) goes away only by `board zurueckziehen` (Review W2).
+    const wartet = deps.service.cardNow(c.task)?.card.wartet;
+    if (wartet) {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        `the card waits for Joe (${wartet.art}): withdraw that first (board zurueckziehen), then delete`
       );
     }
     if (!deps.take(w.from ?? 'browser')) return limited(reply);

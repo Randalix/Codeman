@@ -668,11 +668,19 @@ export interface AppendInput {
   geloescht?: unknown;
 }
 
-/** Whether Joe answered on a card (a decision, an approval or rework click): such a card is never deleted. */
+/** Stations only Joe writes (in the board): a card carrying one is never deleted. */
+const JOE_STATIONS = new Set(['plan', 'joetitel', 'zuweisung', 'urteil', 'entschieden', 'abnahme', 'nachbessern']);
+
+/**
+ * Whether Joe left his word on a card: any board click (no author, a click), a station only he
+ * writes (draft, title, assignment, verdict, answer, approval, rework) or a comment of his (no
+ * author). Such a card is never deleted (Review W2): his word would vanish from every list.
+ */
 export function joeHatGeantwortet(entries: readonly BoardEntry[]): string | null {
   for (const e of entries) {
-    if ((e.station === 'abnahme' || e.station === 'nachbessern') && e.klick) return `Joe's ${e.station}`;
-    if (e.station === 'entschieden' && e.wahl) return "Joe's answer";
+    if (JOE_STATIONS.has(e.station)) return `Joe's ${e.station}`;
+    if (e.autor === null && e.klick) return `Joe's click (${e.station})`;
+    if (e.autor === null && COMMENT_STATION_SET.has(e.station) && e.station !== 'notiz') return `Joe's ${e.station}`;
   }
   return null;
 }

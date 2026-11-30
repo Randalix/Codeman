@@ -23,6 +23,7 @@ import { kartenDir, projektDir } from './board-paths.js';
 import type { BoardEntry, BoardStore } from './board-store.js';
 import { bezugFeld, bezugOhneFeld, type EntscheidStore } from './board-entscheide.js';
 import { gilt, type PunktStore } from './board-punkte.js';
+import { istGeloescht } from './board-karte.js';
 
 export type IndexArt = 'entscheid' | 'klick' | 'board-entscheidung' | 'beziehung';
 
@@ -167,6 +168,8 @@ export class BoardIndex {
 
     for (const task of this.deps.store.tasksIn(projekt)) {
       const entries = this.deps.store.read(task);
+      // A deleted card (`board loeschen`) gives no references (Review K1).
+      if (istGeloescht(entries)) continue;
       const refs = new Set<string>([`karte:${task}`, ...(kartenBezug.get(task) ?? [])]);
       const ms = latestMs(entries);
       if (ms) refs.add(`punkt:${ms}`);
