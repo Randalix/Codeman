@@ -3024,3 +3024,8 @@ button.pb-bild-tile:focus-visible {
   gap: 8px;
   align-items: center;
 }
+.pb-wiki-autor {
+  display: block;
+  color: var(--pb-ink-2);
+  margin: 0 0 6px;
+}

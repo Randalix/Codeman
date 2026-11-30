@@ -133,6 +133,9 @@ Object.assign(CodemanApp.prototype, {
       }
       if (w.seitenStatus) quelle.append(boardEl('span', 'pb-pill', String(w.seitenStatus)));
       sec.append(quelle);
+      // Who filed the excerpt (the lead's session name), never presented as the wiki's own word.
+      if (typeof w.autor === 'string' && w.autor.trim())
+        sec.append(boardEl('small', 'pb-wiki-autor', `abgelegt von ${w.autor.trim()}`));
       const text = boardEl('div', 'pb-wiki-text');
       for (const bl of boardMiniMarkdown(w.text)) {
         if (bl.typ === 'ul' || bl.typ === 'ol') {
