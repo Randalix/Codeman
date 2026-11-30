@@ -18,12 +18,16 @@ import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { BoardInputError, UUID_RE, textProblem, type BoardAuthor, type BoardTeil } from './board-store.js';
-import type { MsInfoEntry } from './board-ms-info.js';
+import { MS_FELD_KEY_RE, type MsInfoEntry } from './board-ms-info.js';
 import { HID_RE, type KonzeptGueltig } from './board-ms-konzept.js';
 
 export const KOMMENTAR_TYPEN = ['kommentar', 'aenderung', 'hinweis'] as const;
 export type KommentarTyp = (typeof KOMMENTAR_TYPEN)[number];
-export const ANKER_TEILE = ['karte', 'bild', 'konzept'] as const;
+/** The kinds of anchor, in ONE place (L2-5); each kind has its own check function (`ANKER_PRUEFER`). */
+export const ANKER_TEILE = ['karte', 'bild', 'konzept', 'merkmal'] as const;
+export type AnkerTeil = (typeof ANKER_TEILE)[number];
+/** The kinds a point may carry: a level page keeps its three (until G1), a page built from blocks the two its blocks bear. */
+export type KommentarPunktArt = 'level' | 'baukasten';
 /** Every status a line may carry. */
 export const KOMMENTAR_STATUS = ['gesehen', 'erledigt', 'zurueckgezogen'] as const;
 export type KommentarStatus = (typeof KOMMENTAR_STATUS)[number];
@@ -41,7 +45,7 @@ export const MAX_KOMMENTARE_GELESEN = 200;
 export const RUECKGAENGIG_MS = 24 * 3_600_000;
 
 export interface KommentarAnker {
-  teil: (typeof ANKER_TEILE)[number];
+  teil: AnkerTeil;
   /** Metres on the route (whole metres), for `karte`; for `bild` the part's own. */
   m?: number;
   m_bis?: number;
@@ -49,9 +53,15 @@ export interface KommentarAnker {
   xz?: [number, number];
   /** The copy id of the picture (`bild`). */
   bild?: string;
-  /** `konzept`: the part of the level concept: `spieltyp`, `kapitel` or `interessant-<hid>` (the hid, never the letter). */
+  /**
+   * `konzept`: the part of the level concept: `spieltyp`, `kapitel` or `interessant-<hid>` (the hid, never the letter).
+   * `merkmal`: the field key of the area's profile (checked against the area's fields).
+   */
   ref?: string;
-  /** `konzept`: the part's text as it was when the comment was made (the server's, cut to 200): shown when the part is gone. */
+  /**
+   * The text as it was when the comment was made (the server's, cut to 200): a concept part's text, a field's label,
+   * on a page built from blocks a picture's name. Shown when the part is gone.
+   */
   refText?: string;
   /** With a drawing: the original picture's copy as the server found it (Z2), so the wish keeps its picture. */
   bildRef?: KommentarAnsicht;
@@ -223,7 +233,8 @@ function ankerOf(raw: unknown): KommentarAnker | null {
     a.bild = raw.bild;
   }
   if (raw.ref !== undefined) {
-    if (typeof raw.ref !== 'string' || !KONZEPT_REF_RE.test(raw.ref)) return null;
+    if (typeof raw.ref !== 'string' || !(raw.teil === 'merkmal' ? MS_FELD_KEY_RE : KONZEPT_REF_RE).test(raw.ref))
+      return null;
     a.ref = raw.ref;
   }
   if (raw.refText !== undefined) {
@@ -387,9 +398,86 @@ export interface AnkerKontext {
   teile: readonly BoardTeil[];
   /** The level concept in force (a concept comment is checked against it); null: none written. */
   konzept?: KonzeptGueltig | null;
+  /** Which kind of point this is (default `level`): on a block page a picture carries no metre. */
+  art?: KommentarPunktArt;
+  /** `merkmal`: the fields a comment may name (the area's, or the union of the page's `merkmale` subsets). */
+  merkmale?: readonly { key: string; label: string }[];
 }
 
 export type AnkerErgebnis = { anker: KommentarAnker } | { fehler: string; status: 400 | 409 };
+
+function pruefeAnkerKarte(raw: Record<string, unknown>, ctx: AnkerKontext): AnkerErgebnis {
+  const hatM = raw.m !== undefined && raw.m !== null;
+  const hatXz = raw.xz !== undefined && raw.xz !== null;
+  if (!hatM && !hatXz) return { fehler: 'anker: m oder xz fehlt', status: 400 };
+  const a: KommentarAnker = { teil: 'karte' };
+  if (hatM) {
+    if (!fin(raw.m)) return { fehler: 'anker.m: eine endliche Zahl', status: 400 };
+    if (ctx.laenge === null) return { fehler: 'keine Levelkarte', status: 409 };
+    if (raw.m < 0 || raw.m > ctx.laenge)
+      return { fehler: `anker.m: zwischen 0 und ${Math.round(ctx.laenge)} m`, status: 400 };
+    a.m = Math.round(raw.m);
+  }
+  if (hatXz) {
+    const xz = raw.xz;
+    if (
+      !Array.isArray(xz) ||
+      xz.length !== 2 ||
+      !fin(xz[0]) ||
+      !fin(xz[1]) ||
+      Math.abs(xz[0]) > 1e6 ||
+      Math.abs(xz[1]) > 1e6
+    )
+      return { fehler: 'anker.xz: zwei endliche Zahlen [x, z]', status: 400 };
+    if (ctx.laenge === null) return { fehler: 'keine Levelkarte', status: 409 };
+    a.xz = [Math.round(xz[0] * 100) / 100, Math.round(xz[1] * 100) / 100];
+  }
+  return { anker: a };
+}
+
+/**
+ * `bild`: a named copy of this point. On a level page its `m`/`m_bis` come from its part; on a block page a picture
+ * has no place on a map, so an `m` (or `xz`) is refused (K2) and the part's name is kept for later readers.
+ */
+function pruefeAnkerBild(raw: Record<string, unknown>, ctx: AnkerKontext): AnkerErgebnis {
+  if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild))
+    return { fehler: 'anker.bild: die Bild-Id', status: 400 };
+  const baukasten = ctx.art === 'baukasten';
+  if (baukasten && [raw.m, raw.m_bis, raw.xz].some((v) => v !== undefined && v !== null))
+    return { fehler: 'anker: ein Bild auf dieser Seite hat keine Stelle (kein m, kein xz)', status: 400 };
+  if (!ctx.kopieBekannt(raw.bild)) return { fehler: 'anker.bild: kein Bild dieses Punkts', status: 400 };
+  const a: KommentarAnker = { teil: 'bild', bild: raw.bild };
+  const teil = ctx.teile.find((t) => t.bild === raw.bild);
+  if (baukasten) {
+    if (teil?.name) a.refText = kuerzen(teil.name);
+  } else if (teil && teil.m !== undefined) {
+    a.m = teil.m;
+    if (teil.m_bis !== undefined) a.m_bis = teil.m_bis;
+  }
+  return { anker: a };
+}
+
+/**
+ * `merkmal` (G0b, B3): `ref` is a field key of the area that the page's `merkmale` blocks may name. Nothing else
+ * belongs to it: no `m`, no `xz`, no picture. The field's label is kept as text for later readers.
+ */
+function pruefeAnkerMerkmal(raw: Record<string, unknown>, ctx: AnkerKontext): AnkerErgebnis {
+  if (typeof raw.ref !== 'string' || !MS_FELD_KEY_RE.test(raw.ref))
+    return { fehler: 'anker.ref: der Schlüssel eines Merkmals dieses Bereichs', status: 400 };
+  if ([raw.m, raw.m_bis, raw.xz, raw.bild].some((v) => v !== undefined && v !== null))
+    return { fehler: 'anker: ein Merkmal hat keine Stelle und kein Bild', status: 400 };
+  const f = (ctx.merkmale ?? []).find((x) => x.key === raw.ref);
+  if (!f) return { fehler: `anker.ref: ${raw.ref} ist kein Merkmal, das diese Seite zeigt`, status: 400 };
+  return { anker: { teil: 'merkmal', ref: f.key, refText: kuerzen(f.label) } };
+}
+
+/** One check function per kind of anchor; the list of kinds is `ANKER_TEILE` (a new kind: one line there, one here). */
+const ANKER_PRUEFER: Record<AnkerTeil, (raw: Record<string, unknown>, ctx: AnkerKontext) => AnkerErgebnis> = {
+  karte: pruefeAnkerKarte,
+  bild: pruefeAnkerBild,
+  konzept: (raw, ctx) => pruefeKonzeptAnker(raw, ctx.konzept ?? null),
+  merkmal: pruefeAnkerMerkmal,
+};
 
 /**
  * The anchor as the server accepts it (W3). The browser only proposes: `m` is checked against the map and
@@ -399,45 +487,7 @@ export function pruefeAnker(raw: unknown, ctx: AnkerKontext): AnkerErgebnis {
   if (!isObj(raw)) return { fehler: 'anker: ein Objekt {teil, …}', status: 400 };
   if (!(ANKER_TEILE as readonly unknown[]).includes(raw.teil))
     return { fehler: `anker.teil: ${ANKER_TEILE.join(' oder ')}`, status: 400 };
-  if (raw.teil === 'konzept') return pruefeKonzeptAnker(raw, ctx.konzept ?? null);
-  if (raw.teil === 'karte') {
-    const hatM = raw.m !== undefined && raw.m !== null;
-    const hatXz = raw.xz !== undefined && raw.xz !== null;
-    if (!hatM && !hatXz) return { fehler: 'anker: m oder xz fehlt', status: 400 };
-    const a: KommentarAnker = { teil: 'karte' };
-    if (hatM) {
-      if (!fin(raw.m)) return { fehler: 'anker.m: eine endliche Zahl', status: 400 };
-      if (ctx.laenge === null) return { fehler: 'keine Levelkarte', status: 409 };
-      if (raw.m < 0 || raw.m > ctx.laenge)
-        return { fehler: `anker.m: zwischen 0 und ${Math.round(ctx.laenge)} m`, status: 400 };
-      a.m = Math.round(raw.m);
-    }
-    if (hatXz) {
-      const xz = raw.xz;
-      if (
-        !Array.isArray(xz) ||
-        xz.length !== 2 ||
-        !fin(xz[0]) ||
-        !fin(xz[1]) ||
-        Math.abs(xz[0]) > 1e6 ||
-        Math.abs(xz[1]) > 1e6
-      )
-        return { fehler: 'anker.xz: zwei endliche Zahlen [x, z]', status: 400 };
-      if (ctx.laenge === null) return { fehler: 'keine Levelkarte', status: 409 };
-      a.xz = [Math.round(xz[0] * 100) / 100, Math.round(xz[1] * 100) / 100];
-    }
-    return { anker: a };
-  }
-  if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild))
-    return { fehler: 'anker.bild: die Bild-Id', status: 400 };
-  if (!ctx.kopieBekannt(raw.bild)) return { fehler: 'anker.bild: kein Bild dieses Punkts', status: 400 };
-  const a: KommentarAnker = { teil: 'bild', bild: raw.bild };
-  const teil = ctx.teile.find((t) => t.bild === raw.bild);
-  if (teil && teil.m !== undefined) {
-    a.m = teil.m;
-    if (teil.m_bis !== undefined) a.m_bis = teil.m_bis;
-  }
-  return { anker: a };
+  return ANKER_PRUEFER[raw.teil as AnkerTeil](raw, ctx);
 }
 
 const kuerzen = (t: string): string => (t.length > REF_TEXT_MAX ? `${t.slice(0, REF_TEXT_MAX - 1)}…` : t);
@@ -685,6 +735,7 @@ export function bildNummer(entries: readonly MsInfoEntry[], bild: string): numbe
  */
 export function ankerText(a: KommentarAnker, nr: number | null, konzept?: KonzeptGueltig | null): string {
   if (a.teil === 'karte') return a.m !== undefined ? `Karte m ${a.m}` : 'Karte neben der Strecke';
+  if (a.teil === 'merkmal') return `Merkmal „${a.refText ?? a.ref ?? ''}“`;
   if (a.teil === 'konzept') {
     if (a.ref === 'spieltyp') return 'Konzept, Spieltyp';
     if (a.ref === 'kapitel') return 'Konzept, Kapitel';
@@ -696,5 +747,7 @@ export function ankerText(a: KommentarAnker, nr: number | null, konzept?: Konzep
   }
   const stelle = a.m !== undefined ? `m ${a.m}${a.m_bis !== undefined ? `-${a.m_bis}` : ''}` : null;
   if (stelle) return nr ? `Bild ${nr} (${stelle})` : `Bild (${stelle})`;
+  // On a block page a picture has no place: its name says which one.
+  if (a.refText) return `Bild „${a.refText}“`;
   return 'Bild (ohne Stelle)';
 }

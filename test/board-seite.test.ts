@@ -72,11 +72,28 @@ describe('seiteOf (page builder G0a)', () => {
     const r = seiteOf([{ baustein: 'merkmale', felder: viele.map((f) => f.key) }], viele);
     expect(r.seite?.[0].felder).toHaveLength(10);
     const lang = seiteOf(
-      Array.from({ length: 15 }, () => ({ baustein: 'karten' })),
+      Array.from({ length: 15 }, () => ({ baustein: 'bilder' })),
       FELDER
     );
     expect(lang.seite).toHaveLength(12);
     expect(lang.warnungen[0]).toMatch(/15 Abschnitte/);
+  });
+
+  it('G0b-1: the old sections stand once; only bilder, merkmale and kinder may repeat', () => {
+    const einmal = ['jetzt', 'unterpunkte', 'karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'];
+    const r = seiteOf(
+      [...einmal, 'jetzt', 'karten', 'chat', 'rechte'].map((baustein) => ({ baustein })),
+      FELDER
+    );
+    expect(ids(r)).toEqual(einmal);
+    expect(r.warnungen).toHaveLength(4);
+    expect(r.warnungen[0]).toMatch(/jetzt steht nur einmal/);
+    const mehrfach = seiteOf(
+      ['bilder', 'merkmale', 'kinder', 'bilder', 'merkmale', 'kinder'].map((baustein) => ({ baustein })),
+      FELDER
+    );
+    expect(ids(mehrfach)).toEqual(['bilder', 'merkmale', 'kinder', 'bilder-2', 'merkmale-2', 'kinder-2']);
+    expect(mehrfach.warnungen).toEqual([]);
   });
 
   it('a second kopf and a second mehr fall away with a warning', () => {

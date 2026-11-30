@@ -28,19 +28,24 @@ import { klickWeg } from '../../board/board-leitplanke.js';
 import { geltendesKonzept } from '../../board/board-ms-konzept.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { KEY_RE } from '../../board/board-projects.js';
-import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
-import { MAX_MS_BYTES, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
+import { PUNKT_KEY_RE, startPunkte } from '../../board/board-punkte.js';
+import { MAX_MS_BYTES, MS_FELDER_LEVEL, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
+import { OHNE } from '../../board/board-paths.js';
+import { STANDARD_SEITE } from '../../board/board-seite.js';
 import {
   KOMMENTAR_TYPEN,
   MAX_KOMMENTAR_CHARS,
+  ANKER_TEILE,
   ankerText,
   bildNummer,
   STATUS_DURCH_LEITUNG,
   pruefeAnker,
   pruefeZeichnung,
   teileNeuesteZuerst,
+  type AnkerTeil,
   type KommentarAnker,
   type KommentarAnsicht,
+  type KommentarPunktArt,
   type KommentarTyp,
   type Zeichnung,
   type MsKommentar,
@@ -120,7 +125,8 @@ export function registerBoardPunktKommentarRoutes(
       return res.message.id;
     },
     projekte: () => deps.service.projects().list.map((x) => x.key),
-    punkte: (projekt) => ms.keys(projekt).filter((k) => LEVEL_KEY_RE.test(k)),
+    // Every milestone file: the catch-up only acts on a file with open comments, which only a comment point can have.
+    punkte: (projekt) => ms.keys(projekt),
     bereichVon: async (projekt, key) => (await deps.service.meilensteinOf(projekt, key))?.ms.bereich,
     warnen: (projekt, text) => {
       const gf = deps.gf?.(projekt) ?? deps.service.gfOf(projekt);
@@ -150,19 +156,80 @@ export function registerBoardPunktKommentarRoutes(
     return createErrorResponse(errorCode, text);
   };
 
-  /** The milestone of the request (a level point with an area), or the error to send. */
-  const punkt = async (req: FastifyRequest, reply: FastifyReply) => {
-    const { projekt, key } = req.params as { projekt: string; key: string };
+  /** A milestone that may carry comments: its project, key, area and kind (the page type until G1). */
+  interface KommentarPunkt {
+    projekt: string;
+    key: string;
+    bereich: string;
+    art: KommentarPunktArt;
+  }
+
+  /**
+   * THE check of which points carry comments (G0b, B1, W1): a level milestone (`lv-NN` with an area) is `level`, every
+   * other milestone with an area is `baukasten`; anything else is refused (400), an unknown point 404. Route, status,
+   * the CLI's id search and the catch-up at start all go through it; no other place asks `LEVEL_KEY_RE`.
+   */
+  const kommentarPunkt = async (
+    projekt: string,
+    key: string
+  ): Promise<{ punkt: KommentarPunkt } | { code: 400 | 404; text: string }> => {
     if (!KEY_RE.test(projekt) || !PUNKT_KEY_RE.test(key))
-      return { fehler: fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'projekt and milestone must be keys') };
+      return { code: 400, text: 'projekt and milestone must be keys' };
     const found = await deps.service.meilensteinOf(projekt, key);
-    if (!found)
-      return { fehler: fehler(reply, 404, ApiErrorCode.NOT_FOUND, `no milestone ${key} in project ${projekt}`) };
-    if (!LEVEL_KEY_RE.test(key) || !found.ms.bereich)
-      return {
-        fehler: fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'comments exist for level points with an area only'),
-      };
-    return { projekt, key, bereich: found.ms.bereich };
+    if (!found) return { code: 404, text: `no milestone ${key} in project ${projekt}` };
+    const bereich = found.ms.bereich;
+    const level = LEVEL_KEY_RE.test(key);
+    // A block page needs a real area (a milestone without one sits under `_ohne`); a level point keeps today's rule.
+    if (!bereich || (!level && bereich === OHNE))
+      return { code: 400, text: 'comments exist for milestones with an area only' };
+    // Not a sub point or a topic under one: `meilensteinOf` also answers for those (they carry a profile).
+    if (!level) {
+      const proj = deps.service.projects().list.find((x) => x.key === projekt);
+      const meilenstein =
+        !!proj &&
+        (proj.meilensteine.some((m) => m.key === key) ||
+          !!deps.punkte?.punkte(projekt, startPunkte(proj)).some((x) => x.key === key && x.art === 'meilenstein'));
+      if (!meilenstein) return { code: 400, text: 'comments exist for milestones with an area only' };
+    }
+    return { punkt: { projekt, key, bereich, art: level ? 'level' : 'baukasten' } };
+  };
+
+  /** The milestone of the request (a milestone with an area), or the error to send. */
+  const punkt = async (req: FastifyRequest, reply: FastifyReply): Promise<KommentarPunkt | { fehler: unknown }> => {
+    const { projekt, key } = req.params as { projekt: string; key: string };
+    const r = await kommentarPunkt(projekt, key);
+    if ('punkt' in r) return r.punkt;
+    return {
+      fehler: fehler(reply, r.code, r.code === 404 ? ApiErrorCode.NOT_FOUND : ApiErrorCode.INVALID_INPUT, r.text),
+    };
+  };
+
+  /**
+   * What a point's comments may name, from its page type (B2, only checked when WRITING): a level page keeps its three
+   * kinds; a block page bears `bild` when its page has a `bilder` block and `merkmal` when it has `merkmale`, and the
+   * fields are the area's (the union of the blocks' `felder`, all of them when one block names none).
+   */
+  const seiteDes = (p: KommentarPunkt) => {
+    const bereich = deps.service
+      .projects()
+      .list.find((x) => x.key === p.projekt)
+      ?.bereiche.find((b) => b.key === p.bereich);
+    const felder = bereich?.steckbriefFelder ?? MS_FELDER_LEVEL;
+    const seite = bereich?.seite ?? STANDARD_SEITE;
+    const bloecke = seite.filter((a) => a.baustein === 'merkmale');
+    const alle = bloecke.some((b) => !b.felder);
+    const namen = new Set(bloecke.flatMap((b) => b.felder ?? []));
+    return {
+      teile: (p.art === 'level'
+        ? ['karte', 'bild', 'konzept']
+        : [
+            ...(seite.some((a) => a.baustein === 'bilder') ? ['bild'] : []),
+            ...(bloecke.length ? ['merkmal'] : []),
+          ]) as AnkerTeil[],
+      merkmale: bloecke.length
+        ? felder.filter((f) => alle || namen.has(f.key)).map((f) => ({ key: f.key, label: f.label }))
+        : [],
+    };
   };
 
   /** The route's length from the level map (read on the write path), or the error to send. */
@@ -186,14 +253,29 @@ export function registerBoardPunktKommentarRoutes(
     return { laenge: karte.route_length_m ?? letzte };
   };
 
-  /** Anchor, checked against the map and the milestone's pictures. */
+  /** Anchor, checked against the page type first, then against the map, the pictures or the fields. */
   const anker = async (
     raw: unknown,
-    p: { projekt: string; key: string },
+    p: KommentarPunkt,
     reply: FastifyReply
   ): Promise<{ anker: KommentarAnker } | { fehler: unknown }> => {
-    let laenge: number | null = null;
     const teil = (raw as { teil?: unknown } | null)?.teil;
+    const seite = seiteDes(p);
+    // B2: the block must bear the kind. Asked BEFORE any map or concept is read (a block page has none).
+    if (
+      typeof teil === 'string' &&
+      (ANKER_TEILE as readonly string[]).includes(teil) &&
+      !seite.teile.includes(teil as AnkerTeil)
+    )
+      return {
+        fehler: fehler(
+          reply,
+          400,
+          ApiErrorCode.INVALID_INPUT,
+          `anker.teil ${teil}: ${p.key} has no block for it${seite.teile.length ? ` (${seite.teile.join(' or ')})` : ''}`
+        ),
+      };
+    let laenge: number | null = null;
     if (teil === 'karte') {
       const r = await kartenlaenge(p.key);
       if ('code' in r) return { fehler: fehler(reply, 503, ApiErrorCode.OPERATION_FAILED, 'levelkarten nicht lesbar') };
@@ -205,7 +287,10 @@ export function registerBoardPunktKommentarRoutes(
       laenge,
       kopieBekannt: (id) => !!namedKopie(entries, id),
       teile: teileNeuesteZuerst(entries),
-      konzept: geltendesKonzept(ms.readKonzept(p.projekt, p.key)),
+      // The concept belongs to a level page only.
+      ...(teil === 'konzept' ? { konzept: geltendesKonzept(ms.readKonzept(p.projekt, p.key)) } : {}),
+      art: p.art,
+      merkmale: seite.merkmale,
     });
     if ('fehler' in a)
       return {
@@ -384,16 +469,20 @@ export function registerBoardPunktKommentarRoutes(
   });
 
   /** A comment of the project by its id or a prefix of 8+; the point it lies at comes with it (K2: ambiguous = nothing). */
-  const suche = (
+  const suche = async (
     projekt: string,
     id: string
-  ): { key: string; k: MsKommentar } | { code: 400 | 404 | 409; text: string } => {
+  ): Promise<{ key: string; k: MsKommentar } | { code: 400 | 404 | 409; text: string }> => {
     const kid = id.toLowerCase();
     if (!ID_RE.test(kid) || kid.length < 8)
       return { code: 400, text: 'comment id: at least 8 characters of it; nothing was changed' };
     const hits: { key: string; k: MsKommentar }[] = [];
-    for (const key of ms.keys(projekt))
-      if (LEVEL_KEY_RE.test(key)) for (const k of kk.findePraefix(projekt, key, kid)) hits.push({ key, k });
+    for (const key of ms.keys(projekt)) {
+      const gefunden = kk.findePraefix(projekt, key, kid);
+      // Only a point that may carry comments counts (the one check, kommentarPunkt).
+      if (gefunden.length && 'punkt' in (await kommentarPunkt(projekt, key)))
+        for (const k of gefunden) hits.push({ key, k });
+    }
     if (!hits.length) return { code: 404, text: 'no such comment' };
     if (hits.length > 1)
       return {
@@ -422,7 +511,7 @@ export function registerBoardPunktKommentarRoutes(
     // A fixed list: the CLI never sets `zurueckgezogen` (that is Joe's undo).
     if (typeof body.status !== 'string' || !(STATUS_DURCH_LEITUNG as readonly string[]).includes(body.status))
       return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, `status: ${STATUS_DURCH_LEITUNG.join(' oder ')}`);
-    const hit = suche(pr.projekt, (req.params as { id: string }).id);
+    const hit = await suche(pr.projekt, (req.params as { id: string }).id);
     if ('code' in hit)
       return fehler(
         reply,
@@ -434,8 +523,9 @@ export function registerBoardPunktKommentarRoutes(
             : ApiErrorCode.INVALID_INPUT,
         hit.text
       );
-    const p = await punkt({ params: { projekt: pr.projekt, key: hit.key } } as unknown as FastifyRequest, reply);
-    if ('fehler' in p) return p.fehler;
+    const kp = await kommentarPunkt(pr.projekt, hit.key);
+    if (!('punkt' in kp)) return fehler(reply, kp.code, ApiErrorCode.INVALID_INPUT, kp.text);
+    const p = kp.punkt;
     const r = leitungOderGf(from, p);
     if (!r.leitung && !r.gf && !r.koordinator)
       return fehler(
@@ -477,7 +567,7 @@ export function registerBoardPunktKommentarRoutes(
       return fehler(reply, 403, ApiErrorCode.FORBIDDEN, 'from a Codeman session (codeman agent board)');
     const pr = projektOk(req, reply);
     if ('fehler' in pr) return pr.fehler;
-    const hit = suche(pr.projekt, (req.params as { id: string }).id);
+    const hit = await suche(pr.projekt, (req.params as { id: string }).id);
     if ('code' in hit)
       return fehler(
         reply,
@@ -498,7 +588,7 @@ export function registerBoardPunktKommentarRoutes(
       return fehler(reply, 403, ApiErrorCode.FORBIDDEN, 'from a Codeman session (codeman agent board)');
     const pr = projektOk(req, reply);
     if ('fehler' in pr) return pr.fehler;
-    const hit = suche(pr.projekt, (req.params as { id: string }).id);
+    const hit = await suche(pr.projekt, (req.params as { id: string }).id);
     if ('code' in hit)
       return fehler(
         reply,

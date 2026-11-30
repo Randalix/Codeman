@@ -50,6 +50,23 @@ export const SEITE_MEHR_INHALT = [
 ] as const;
 /** `mehr` without `inhalt` holds these (less those that already stand as their own section). */
 export const SEITE_MEHR_STANDARD = ['karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'] as const;
+/**
+ * Blocks that may stand only once on a page: `kopf` and `mehr`, and the old sections of the point page, which are built
+ * by `_boardPunkt_<id>` with fixed element ids (a second one would double the ids, the chat field, the history load).
+ * Only `bilder`, `merkmale` and `kinder` may repeat.
+ */
+const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
+  'kopf',
+  'mehr',
+  'jetzt',
+  'unterpunkte',
+  'karten',
+  'fragen',
+  'bezuege',
+  'verlauf',
+  'chat',
+  'rechte',
+]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
 
@@ -128,7 +145,7 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
       continue;
     }
     const baustein = e.baustein as SeiteBaustein;
-    if ((baustein === 'kopf' || baustein === 'mehr') && gesehen.has(baustein)) {
+    if (SEITE_EINMAL.has(baustein) && gesehen.has(baustein)) {
       warn(`seite[${i}]: ${baustein} steht nur einmal, der zweite fällt weg`);
       continue;
     }
