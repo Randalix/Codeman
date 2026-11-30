@@ -67,6 +67,8 @@ export interface JoeWort {
    * click: its wording is not `text`, it is shown apart as recorded by someone.
    */
   erfasst?: { text: string; von: string | null; herkunft: 'session' | 'import' | 'extraktor' };
+  /** A card decision that has no answer yet (the UI says "Noch nicht beantwortet."). */
+  offen?: true;
 }
 
 export interface FeldTeil {
@@ -323,6 +325,7 @@ export class Themen {
             ts: d.antwort?.ts ?? d.ts,
             text: joe ? (d.antwort?.text ?? null) : null,
             quelle: `Entscheidung „${kurzText(d.frage, 60)}“ (Karte ${kurzText(k.title, 40)})`,
+            ...(d.antwort ? {} : { offen: true as const }),
           };
         }
         // A recorded decision is written by an agent or the import, never by Joe's click: no wording.

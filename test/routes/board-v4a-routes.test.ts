@@ -375,6 +375,39 @@ describe('Projektbaum v4a (server)', () => {
         expect(w[0]).toMatchObject({ ts: expect.any(String), quelle: expect.stringContaining('Gegenverkehr') });
       });
 
+      it('an unanswered card decision is marked offen and has no wording; an answered one is not offen', async () => {
+        await themen();
+        const k = await karte();
+        const offen = store.append({
+          task: T1,
+          station: 'entscheidung' as never,
+          text: 'Wie dicht soll der Verkehr in L6 sein?',
+          autor: { session: AGENT, name: 'gameplay-w1' },
+          entscheidung: {
+            optionen: [
+              { key: 'a', text: 'dünn' },
+              { key: 'b', text: 'dicht' },
+            ],
+          },
+        } as never).entry;
+        expect(
+          (
+            await punkt({
+              key: 'gegenverkehr',
+              name: 'Gegenverkehr',
+              art: 'meilenstein',
+              bereich: 'verkehr',
+              thema: true,
+              joe: [`entscheid:${k.d}`, `entscheid:${offen.id}`],
+            })
+          ).statusCode
+        ).toBe(200);
+        await info('gegenverkehr', { kurz: 'Gegenverkehr' });
+        const w = (await steckbrief('gegenverkehr')).joeWorte;
+        expect(w[0].offen).toBeUndefined();
+        expect(w[1]).toMatchObject({ text: null, offen: true });
+      });
+
       it('a recorded decision (entscheide.jsonl) never shows its wording as Joe’s word: agents and the import write it', async () => {
         await themen();
         const rec = new EntscheidStore(dir).append('neon', {
