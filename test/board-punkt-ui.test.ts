@@ -273,6 +273,18 @@ describe('Punkt-Seite: Klick wählt nur aus (Joe 30.11.)', () => {
     expect(win.history.length).toBe(len + 1);
   });
 
+  it('only detail 2 opens, not >= 2: a click with detail 3 on a tree row opens nothing', async () => {
+    const { app, doc, win } = await prep();
+    const open = vi.spyOn(app, '_boardPunktOeffnen');
+    clk(doc, name(doc, 'punkt:lv-07'), 1);
+    clk(doc, name(doc, 'punkt:lv-07'), 3);
+    expect(open).not.toHaveBeenCalled();
+    expect(app._board.baum.seite ?? null).toBe(null);
+    expect(win.location.hash).toBe('');
+    clk(doc, name(doc, 'punkt:lv-07'), 2);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it('the button opens the page; a ↗ copy has no button; Enter still opens', async () => {
     const { app, doc } = await prep();
     clk(doc, name(doc, 'punkt:lv-07'), 1);
