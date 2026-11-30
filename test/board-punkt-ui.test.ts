@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { steckbriefUeberApi } from './board-steckbrief-api.js';
 
 const read = (f: string) => readFileSync(join(__dirname, '..', 'src', 'web', 'public', f), 'utf8');
 const FILES = [
@@ -140,6 +141,7 @@ async function boot(hash = '') {
     if (u.includes('/verlauf')) return { eintraege: [{ ts: '2026-11-30T08:40:00Z' }] };
     return null;
   });
+  steckbriefUeberApi(app);
   app._renderBoardTop = () => {};
   app._renderBoard = () => app._boardRenderBaum();
   app._boardToast = vi.fn();

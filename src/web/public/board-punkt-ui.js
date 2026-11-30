@@ -80,6 +80,7 @@ Object.assign(CodemanApp.prototype, {
     if (!s?.idx) return false;
     const hit = PUNKT_SEITE_KEY_RE.test(key) ? this._boardPunktZeile(key) : null;
     if (!hit) {
+      this._boardSteckbriefFruehVerwerfen?.(key);
       this._boardToast?.(`Den Punkt ${key} gibt es im Baum nicht.`);
       this._boardPunktAdresse(null, 'replace');
       return false;
@@ -151,6 +152,8 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     b.view = 'baum';
     b.punktWartet = ziel;
+    // The profile does not wait for the tree: asked for now, the tree's selection finds it running.
+    this._boardSteckbriefFrueh?.(ziel.key);
     this._boardBaumLoad?.();
   },
 

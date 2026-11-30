@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { steckbriefUeberApi } from './board-steckbrief-api.js';
 
 const read = (f: string) => readFileSync(join(__dirname, '..', 'src', 'web', 'public', f), 'utf8');
 const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4222-8333-444455556666`;
@@ -241,6 +242,7 @@ async function boot(map: typeof karte = karte) {
     }
     return detail(decodeURIComponent(url.split('/').pop()!));
   });
+  steckbriefUeberApi(app);
   win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: {} }) }));
   app.openBoard();
   // The overview levels (Stufe 1/2) have no tab and no way in any more (K1); `zielAlt` keeps their code

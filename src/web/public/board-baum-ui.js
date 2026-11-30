@@ -203,12 +203,14 @@ Object.assign(CodemanApp.prototype, {
     const n = hit?.node;
     if ((n?.art === 'meilenstein' || n?.thema) && n.id.startsWith('punkt:')) {
       const key = n.id.slice(6);
-      if (b.steckbrief?.key !== key) {
+      // An early run (direct call) for another project than the one the list settled on is not this profile.
+      if (b.steckbrief?.key !== key || (b.steckbrief.projekt && b.steckbrief.projekt !== this._boardProjekt?.())) {
         this._boardSteckbriefStop?.(b.steckbrief);
         b.steckbrief = { key, data: null, error: null };
         this._boardSteckbriefLoad?.();
       }
-    } else {
+    } else if (!(b.steckbrief?.frueh && b.punktWartet?.key === b.steckbrief.key)) {
+      // (An early run of a direct call survives the tree's first default selection: the page opens right after.)
       this._boardSteckbriefStop?.(b.steckbrief);
       b.steckbrief = null;
     }
