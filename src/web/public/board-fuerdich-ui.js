@@ -71,6 +71,11 @@ Object.assign(CodemanApp.prototype, {
   _boardSetView(view) {
     const b = this._board;
     if (b.view === view) return;
+    // Another view closes a point page (board-punkt-ui.js) and clears its address.
+    if (b.baum?.seite) {
+      b.baum.seite = null;
+      this._boardPunktAdresse?.(null, 'replace');
+    }
     b.view = view;
     b.steckbrief = null;
     // The project view opens at its overview each time.

@@ -3173,3 +3173,234 @@ button.pb-bild-tile:focus-visible {
     display: none;
   }
 }
+
+/* ── Punkt-Seite (board-punkt-ui.js, vertrag-punktseite §7): the page in place of the tree list ── */
+.pb-baum.pb-ps-offen {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pb-ps {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  gap: 10px;
+}
+.pb-ps-kopf {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pb-ps-zeile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pb-ps-zurueck {
+  min-height: 44px;
+}
+.pb-ps-krumen {
+  flex: 1;
+  min-width: 0;
+  color: var(--pb-ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pb-ps-krume {
+  color: var(--pb-ink-2);
+}
+.pb-ps-nachbarn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pb-ps-nachbarn .pb-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.pb-ps-titel {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+.pb-ps-zust {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pb-ps-lbl {
+  color: var(--pb-ink-2);
+}
+.pb-ps-zahlen {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.pb-ps-zahl {
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  background: var(--pb-sheet);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+}
+.pb-ps-zahl b {
+  font-size: 1.3rem;
+}
+.pb-ps-zahl small {
+  color: var(--pb-ink-2);
+}
+.pb-ps-zahl.warn b {
+  color: var(--pb-warn);
+}
+.pb-ps-verwalten,
+.pb-ps-verwalten .pb-baum-neu {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pb-ps-leib {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 16px;
+}
+.pb-ps-nav {
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pb-ps-sprung {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--pb-ink-2);
+  text-align: start;
+  cursor: pointer;
+}
+.pb-ps-sprung:hover,
+.pb-ps-sprung.aktiv {
+  background: var(--pb-grid);
+  color: var(--pb-ink);
+}
+.pb-ps-n {
+  color: var(--pb-accent);
+}
+.pb-ps-main {
+  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 40vh;
+}
+.pb-ps-sec {
+  border: 1px solid var(--pb-rule);
+  border-radius: 10px;
+  background: var(--pb-sheet);
+  padding: 12px 16px;
+  scroll-margin-top: 8px;
+}
+.pb-ps-sec > h2 {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+}
+.pb-ps-wichtig {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--pb-warn);
+  border-radius: 8px;
+  background: var(--pb-warn-soft);
+  color: var(--pb-ink);
+  text-align: start;
+  cursor: pointer;
+}
+.pb-ps-liste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pb-ps-zeile-k {
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+}
+.pb-ps-karte {
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+}
+.pb-ps-karte-t {
+  font-weight: 600;
+  min-height: 32px;
+  text-align: start;
+}
+.pb-ps-karte-m {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--pb-ink-2);
+}
+/* The Steckbrief on the page: the modal's frame, head and ✕ dropped, its content stays. */
+.pb-ps-sb.pb-sb {
+  position: static;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+.pb-ps-sb .pb-sb-kopf {
+  display: none;
+}
+.pb-ps-sb .pb-sb-body {
+  overflow: visible;
+  max-height: none;
+  padding: 0;
+}
+@media (max-width: 699px) {
+  .pb-ps-leib {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+  }
+  .pb-ps-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+  .pb-ps-sprung {
+    flex: none;
+    min-height: 44px;
+    border: 1px solid var(--pb-rule);
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .pb-ps-zahlen {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pb-ps-titel {
+    font-size: 1.25rem;
+  }
+  /* The chat placeholder moves to the end on a phone: it is already the last but one section. */
+}

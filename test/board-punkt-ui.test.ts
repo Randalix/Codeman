@@ -1,0 +1,338 @@
+/**
+ * @fileoverview Punkt-Seite P2 (board-punkt-ui.js, board-punkt-verlauf-ui.js; vertrag-punktseite §2, §6,
+ * §7, §9 Test 4): a click on a point's name opens its page, ▸ only folds; back (button, Esc, popstate)
+ * restores the tree exactly and keeps the mark; `#/p/<key>` on load; ‹ › in the tree GET's order; crumbs;
+ * no merge/play/delete/acceptance button; "Stimmt so" only on a theme with text; a generic point shows
+ * gaps; a board update reloads and keeps the scroll; data stays text.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const read = (f: string) => readFileSync(join(__dirname, '..', 'src', 'web', 'public', f), 'utf8');
+const FILES = [
+  'board-ui.js',
+  'board-plan-ui.js',
+  'board-media-ui.js',
+  'board-ziel-ui.js',
+  'board-steckbrief-ui.js',
+  'board-baum-ui.js',
+  'board-baum-neu-ui.js',
+  'board-begriffe-ui.js',
+  'board-thema-ui.js',
+  'board-punkt-ui.js',
+  'board-punkt-verlauf-ui.js',
+];
+const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4222-8333-444455556666`;
+
+const node = (key: string, art: string, name: string, over: Record<string, unknown> = {}) => ({
+  key,
+  id: key,
+  art,
+  name,
+  status: null,
+  haupt: true,
+  gruppe: null,
+  anzahl: 0,
+  erledigtTw: false,
+  zaehler: { offen: 0, erledigt: 0 },
+  bezuege: [],
+  kinder: [],
+  ...over,
+});
+// Siblings on purpose not alphabetical: lv-08, lv-06, lv-07 (the page must follow the GET, §2).
+const tree = (extra = '') => ({
+  projekt: 'neon',
+  name: 'Neon Getaway',
+  summe: { punkte: 5, karten: 1, bezuege: 0, stellen: 0 },
+  wurzeln: [
+    node('bereich:level', 'bereich', `Level${extra}`, {
+      kinder: [
+        node('punkt:lv-6-10', 'meilenstein', 'Level 6–10', {
+          kinder: [
+            node('punkt:lv-08', 'meilenstein', 'Level 8'),
+            node('punkt:lv-06', 'meilenstein', 'Level 6'),
+            node('punkt:lv-07', 'meilenstein', 'Level 7', {
+              thema: true,
+              textStand: 'entwurf',
+              kinder: [node(`karte:${U(1)}`, 'karte', 'Neue Strecken', { status: 'run' })],
+            }),
+          ],
+        }),
+        node('ordner:l11', 'ordner', 'L11 und mehr', { kinder: [node('punkt:lv-11', 'meilenstein', 'Level 11')] }),
+      ],
+    }),
+  ],
+});
+const steckbrief = (key: string) => ({
+  projekt: 'neon',
+  key,
+  name: key === 'lv-07' ? 'Level 7' : `Level ${key}`,
+  bereich: 'level',
+  status: 'offen',
+  thema: key === 'lv-07',
+  textStand: key === 'lv-07' ? 'entwurf' : undefined,
+  fassung: key === 'lv-07' ? 'abc' : undefined,
+  joe: null,
+  bilder: null,
+  felder: [
+    { key: 'strecke', label: 'Strecke', aktuell: null, verlauf: [] },
+    { key: 'verkehr', label: 'Verkehr', aktuell: null, verlauf: [] },
+  ],
+  karten: [],
+  joeVerlauf: [],
+  bilderVerlauf: [],
+  eintraege: 0,
+});
+
+async function boot(hash = '') {
+  const dom = new JSDOM(`<!doctype html><body><div id="problemBoard"><div id="pbToast"></div></div></body>`, {
+    url: `http://localhost/${hash}`,
+    runScripts: 'outside-only',
+  });
+  const win = dom.window as any;
+  win.matchMedia = () => ({ matches: false });
+  win.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: {} }) }));
+  win.eval(`class CodemanApp {}\n${FILES.map(read).join('\n')}\nwindow.__App = CodemanApp;`);
+  const app = Object.create(win.__App.prototype);
+  win.app = app;
+  let baum = tree();
+  app._board = {
+    open: true,
+    view: 'baum',
+    projekt: 'neon',
+    karte: {
+      projekt: 'neon',
+      bereiche: [{ key: 'level', name: 'Level', leitung: 'gameplay-leitung', meilensteine: [] }],
+      ohneBereich: { meilensteine: [], karten: [] },
+    },
+    list: {
+      cards: [{ task: U(1), category: 'wait', abt: 'gameplay', owner: { name: 'gp-w1' } }],
+      projekte: [{ key: 'neon', name: 'Neon', abteilungen: ['gameplay'] }],
+    },
+  };
+  app._boardProjekt = () => 'neon';
+  app.sessions = new Map([
+    ['s1', { id: 'a1a1a1a1-1111-4222-8333-444455556666', name: 'gameplay-leitung', status: 'idle' }],
+  ]);
+  app.isBoardEnabled = () => true;
+  app._boardZielStufe = () => 2;
+  app._apiJson = vi.fn(async (u: string) => {
+    if (u.endsWith('/baum')) return baum;
+    const ms = /\/meilenstein\/([^/?]+)$/.exec(u);
+    if (ms) return steckbrief(decodeURIComponent(ms[1]));
+    if (u.includes('/fragen'))
+      return u.includes('lv-07')
+        ? [
+            {
+              id: 'f1',
+              art: 'entscheidung',
+              frage: '<img src=x onerror="window.__xss=1">Welche Richtung?',
+              task: U(1),
+              ts: '2026-11-30T07:30:00Z',
+              optionen: [],
+            },
+          ]
+        : [];
+    if (u.includes('/verlauf')) return { eintraege: [{ ts: '2026-11-30T08:40:00Z' }] };
+    return null;
+  });
+  app._renderBoardTop = () => {};
+  app._renderBoard = () => app._boardRenderBaum();
+  app._boardToast = vi.fn();
+  app.loadBoard = vi.fn(async () => {});
+  app.openBoard = vi.fn(() => {
+    app._board.open = true;
+  });
+  app._boardPunktStart();
+  await app._boardBaumLoad();
+  const setBaum = (t: unknown) => {
+    baum = t as ReturnType<typeof tree>;
+  };
+  return { app, win, doc: win.document as Document, setBaum };
+}
+const sleep = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const row = (doc: Document, key: string) => doc.querySelector(`.pb-baum-row[data-key="${key}"]`) as HTMLElement;
+const offen = async (app: any, doc: Document, key: string) => {
+  // Unfold the way to a row as Joe would (▸), then click its name.
+  const s = app._board.baum;
+  for (let p = s.idx.byKey.get(key)?.parent; p; p = s.idx.byKey.get(p.key)?.parent) s.offen.add(p.key);
+  app._renderBoard();
+  (row(doc, key).querySelector('.pb-baum-name') as HTMLElement).click();
+  await sleep();
+};
+const key = (ev: Record<string, unknown>) => ({ preventDefault() {}, target: null, ...ev });
+
+describe('Punkt-Seite: open and back', () => {
+  it('a click on the name opens the page; ▸ only folds', async () => {
+    const { app, doc, win } = await boot();
+    app._board.baum.offen.add('bereich:level');
+    app._renderBoard();
+    (row(doc, 'punkt:lv-6-10').querySelector('.pb-baum-tg') as HTMLElement).click();
+    expect(app._board.baum.seite ?? null).toBe(null);
+    expect(app._board.baum.offen.has('punkt:lv-6-10')).toBe(true);
+    (row(doc, 'punkt:lv-07').querySelector('.pb-baum-name') as HTMLElement).click();
+    await sleep();
+    expect(app._board.baum.seite.key).toBe('lv-07');
+    expect(doc.querySelector('.pb-ps-titel')!.textContent).toBe('Level 7');
+    expect(doc.querySelector('.pb-baum-list')).toBe(null);
+    expect(win.location.hash).toBe('#/p/lv-07');
+  });
+
+  it('back by button, Esc and popstate restores open, sel and scroll and keeps the mark', async () => {
+    const { app, doc, win } = await boot();
+    for (const weg of ['knopf', 'esc', 'pop'] as const) {
+      await offen(app, doc, 'punkt:lv-6-10');
+      app._boardPunktSchliessen();
+      const s = app._board.baum;
+      s.offen.add('punkt:lv-6-10');
+      app._renderBoard();
+      const list = doc.querySelector('.pb-baum-list') as HTMLElement;
+      list.scrollTop = 120;
+      const vorher = [...s.offen].sort();
+      (row(doc, 'punkt:lv-07').querySelector('.pb-baum-name') as HTMLElement).click();
+      await sleep();
+      expect(s.seite.key).toBe('lv-07');
+      if (weg === 'knopf') (doc.querySelector('.pb-ps-zurueck') as HTMLElement).click();
+      else if (weg === 'esc') expect(app._boardKeys(key({ key: 'Escape' }))).toBe(true);
+      else {
+        win.history.replaceState(null, '', '/');
+        win.dispatchEvent(new win.PopStateEvent('popstate'));
+      }
+      expect(s.seite).toBe(null);
+      expect([...s.offen].sort()).toEqual(vorher);
+      expect(s.sel).toBe('punkt:lv-07');
+      expect((doc.querySelector('.pb-baum-list') as HTMLElement).scrollTop).toBe(120);
+      expect(row(doc, 'punkt:lv-07').classList.contains('mark')).toBe(true);
+      expect(win.location.hash).toBe('');
+    }
+  });
+
+  it('Esc in a text field does nothing on the page', async () => {
+    const { app, doc } = await boot();
+    await offen(app, doc, 'punkt:lv-07');
+    const input = doc.createElement('input');
+    expect(app._boardKeys(key({ key: 'Escape', target: input }))).toBe(false);
+    expect(app._board.baum.seite.key).toBe('lv-07');
+  });
+});
+
+describe('Punkt-Seite: address', () => {
+  it('#/p/<key> on load opens the page; /abschnitt is kept', async () => {
+    const { app, doc } = await boot('#/p/lv-07/fragen');
+    expect(app._board.baum.seite).toMatchObject({ key: 'lv-07', abschnitt: 'fragen' });
+    expect(doc.querySelector('.pb-ps-titel')!.textContent).toBe('Level 7');
+  });
+
+  it('an unknown key says so and shows the tree; #session= is not touched', async () => {
+    const a = await boot('#/p/gibt-es-nicht');
+    expect(a.app._board.baum.seite ?? null).toBe(null);
+    expect(a.app._boardToast).toHaveBeenCalledWith('Den Punkt gibt-es-nicht gibt es im Baum nicht.');
+    expect(a.doc.querySelector('.pb-baum-list')).not.toBe(null);
+    const b = await boot('#session=abc');
+    expect(b.app._board.baum.seite ?? null).toBe(null);
+    expect(b.win.location.hash).toBe('#session=abc');
+    const c = await boot('#/p/%E0%A4%A');
+    expect(c.app._board.baum.seite ?? null).toBe(null);
+  });
+});
+
+describe('Punkt-Seite: navigation', () => {
+  it('‹ › follow the order of the tree GET (not alphabetical); the counter shows it', async () => {
+    const { app, doc, win } = await boot();
+    await offen(app, doc, 'punkt:lv-08');
+    expect(doc.querySelector('.pb-ps-nachbarn')!.textContent).toContain('1/3');
+    expect(app._boardKeys(key({ key: 'ArrowRight', altKey: true }))).toBe(true);
+    expect(app._board.baum.seite.key).toBe('lv-06');
+    const nach = doc.querySelectorAll('.pb-ps-nachbarn .pb-btn');
+    (nach[1] as HTMLElement).click();
+    expect(app._board.baum.seite.key).toBe('lv-07');
+    expect(doc.querySelector('.pb-ps-nachbarn')!.textContent).toContain('3/3');
+    expect((doc.querySelectorAll('.pb-ps-nachbarn .pb-btn')[1] as HTMLButtonElement).disabled).toBe(true);
+    // A sibling replaces the address, it adds no history entry.
+    expect(win.location.hash).toBe('#/p/lv-07');
+  });
+
+  it('crumbs open an ancestor page; areas and folders are text; the project goes back', async () => {
+    const { app, doc } = await boot();
+    await offen(app, doc, 'punkt:lv-11');
+    const kr = doc.querySelector('.pb-ps-krumen')!;
+    expect(kr.textContent).toBe('Neon Getaway › Level › L11 und mehr');
+    expect([...kr.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Neon Getaway']);
+    app._boardPunktOeffnen('lv-07');
+    const k2 = [...doc.querySelectorAll('.pb-ps-krumen button')] as HTMLElement[];
+    expect(k2.map((b) => b.textContent)).toEqual(['Neon Getaway', 'Level 6–10']);
+    k2[1].click();
+    expect(app._board.baum.seite.key).toBe('lv-6-10');
+    (doc.querySelector('.pb-ps-krumen button') as HTMLElement).click();
+    expect(app._board.baum.seite).toBe(null);
+  });
+});
+
+describe('Punkt-Seite: content and buttons', () => {
+  it('no merge, play, delete or acceptance button; "Stimmt so" only on a theme with text', async () => {
+    const { app, doc } = await boot();
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.querySelector('.pb-ps-sb')).not.toBe(null));
+    const knoepfe = [...doc.querySelectorAll('.pb-ps button')].map((b) => b.textContent!.toLowerCase());
+    for (const verboten of ['merge', 'play', 'lösch', 'abnahme', 'abnehmen', 'abgenommen'])
+      expect(knoepfe.some((t) => t.includes(verboten))).toBe(false);
+    expect(doc.querySelector('.pb-ps .pb-stimmt')).not.toBe(null);
+    app._boardPunktOeffnen('lv-08');
+    await vi.waitFor(() => expect(doc.querySelector('.pb-ps-sb')).not.toBe(null));
+    expect(doc.querySelector('.pb-ps .pb-stimmt')).toBe(null);
+  });
+
+  it('a generic point shows gaps and empty sections, no error', async () => {
+    const { app, doc } = await boot();
+    await offen(app, doc, 'punkt:lv-06');
+    await vi.waitFor(() => expect(doc.querySelector('.pb-ps-sb')).not.toBe(null));
+    expect(doc.querySelectorAll('.pb-ps-sb dd.offen')).toHaveLength(2);
+    expect(doc.getElementById('pbPs-karten')!.textContent).toContain('Noch keine Karte');
+    expect(doc.getElementById('pbPs-unterpunkte')!.textContent).toContain('Keine Unterpunkte');
+    expect(doc.getElementById('pbPs-jetzt')!.textContent).toContain('Nichts wartet auf dich');
+  });
+
+  it('numbers, jump bar and sections come from the tree, the card list and the questions', async () => {
+    const { app, doc } = await boot();
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.querySelector('.pb-ps-zahlen')!.textContent).toContain('30.11.'));
+    const z = [...doc.querySelectorAll('.pb-ps-zahl b')].map((b) => b.textContent);
+    // 1 open card, waiting: the card (category wait) + the open question; 1 question.
+    expect(z.slice(0, 3)).toEqual(['1', '2', '1']);
+    expect(doc.querySelector('.pb-ps-zust')!.textContent).toContain('gameplay-leitung');
+    expect([...doc.querySelectorAll('.pb-ps-sprung')].map((a) => a.getAttribute('data-ps'))).toEqual([
+      'jetzt',
+      'steckbrief',
+      'unterpunkte',
+      'karten',
+      'fragen',
+      'bezuege',
+      'chat',
+      'rechte',
+    ]);
+    expect(doc.getElementById('pbPs-karten')!.textContent).toContain('Neue Strecken');
+  });
+
+  it('data with <img onerror> stays text', async () => {
+    const { app, doc, win } = await boot();
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.getElementById('pbPs-fragen')!.textContent).toContain('Welche Richtung?'));
+    expect(doc.querySelector('.pb-ps img[onerror]')).toBe(null);
+    expect(doc.getElementById('pbPs-jetzt')!.textContent).toContain('<img src=x');
+    expect(win.__xss).toBeUndefined();
+  });
+
+  it('a board update reloads the page and keeps its scroll', async () => {
+    const { app, doc, setBaum } = await boot();
+    await offen(app, doc, 'punkt:lv-07');
+    const main = doc.querySelector('.pb-ps-main') as HTMLElement;
+    main.scrollTop = 300;
+    setBaum(tree(' (neu)'));
+    await app._boardBaumLoad();
+    expect(doc.querySelector('.pb-ps-krumen')!.textContent).toContain('Level (neu)');
+    expect((doc.querySelector('.pb-ps-main') as HTMLElement).scrollTop).toBe(300);
+    expect(app._board.baum.seite.key).toBe('lv-07');
+  });
+});

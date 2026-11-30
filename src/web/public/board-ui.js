@@ -363,6 +363,8 @@ Object.assign(CodemanApp.prototype, {
     const root = document.getElementById('problemBoard');
     if (root) root.hidden = true;
     document.getElementById('problemBoardBtn')?.setAttribute('aria-expanded', 'false');
+    // A point page's address goes with the board (board-punkt-ui.js).
+    this._boardPunktAdresse?.(null, 'replace');
   },
 
   _buildBoardShell() {
@@ -562,6 +564,8 @@ Object.assign(CodemanApp.prototype, {
       /* storage blocked */
     }
     b.karte = null;
+    // The tree goes, and with it an open point page and its address (board-punkt-ui.js).
+    if (b.baum?.seite) this._boardPunktAdresse?.(null, 'replace');
     b.baum = null;
     if (b.view === 'baum') this._boardBaumLoad?.();
     b.zielStufe = 1;

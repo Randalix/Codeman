@@ -660,6 +660,9 @@ Object.assign(CodemanApp.prototype, {
       return true;
     }
     if (ev.key === 'Escape' && this._boardCloseModal()) return true;
+    // A point page (board-punkt-ui.js) takes Esc and Alt+←/→ before the tree and closeBoard().
+    if (!this._boardModalEl && b.view === 'baum' && b.baum?.seite && this._boardPunktKeys)
+      return this._boardPunktKeys(ev);
     // Folder keys in the tree (F, F2, Entf, Alt+arrows, Shift+arrows, Ctrl+Z, Ctrl+G; board-baum-ordner-ui.js).
     if (!this._boardModalEl && b.view === 'baum' && this._boardBaumOrdnerTaste?.(ev)) return true;
     if (this._boardModalEl || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
