@@ -64,16 +64,16 @@ Object.assign(CodemanApp.prototype, {
       this._apiJson(`/api/board/projekt/${encodeURIComponent(projekt)}/kenne`),
     ]);
     if (!b.open || projekt !== this._boardProjekt?.()) return;
-    const liste = Array.isArray(wege) ? wege : Array.isArray(wege?.wege) ? wege.wege : null;
+    // One form each: the paths as a bare array, what Joe knows as a bare `{ <id>: true }` object.
+    const liste = Array.isArray(wege) ? wege : null;
     let changed = false;
     if (liste && JSON.stringify(liste) !== JSON.stringify(b.wege)) {
       b.wege = liste;
       changed = true;
     }
     if (kenne && typeof kenne === 'object' && !Array.isArray(kenne)) {
-      const k = kenne.knoten && typeof kenne.knoten === 'object' ? kenne.knoten : kenne;
-      if (JSON.stringify(k) !== JSON.stringify(b.kenne)) {
-        b.kenne = k;
+      if (JSON.stringify(kenne) !== JSON.stringify(b.kenne)) {
+        b.kenne = kenne;
         changed = true;
       }
     }

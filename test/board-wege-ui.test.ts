@@ -91,7 +91,7 @@ async function boot(
   app._board = { open: true, view: 'baum', list: { cards: [] }, wege: wege(), kenne: {} };
   app._boardProjekt = () => 'neon';
   app._apiJson = vi.fn(async (u: string) =>
-    u.endsWith('/baum') ? tree() : u.endsWith('/wege') ? wege() : u.endsWith('/kenne') ? { knoten: {} } : null
+    u.endsWith('/baum') ? tree() : u.endsWith('/wege') ? wege() : u.endsWith('/kenne') ? {} : null
   );
   app._renderBoardTop = () => {};
   app._boardToast = vi.fn();
@@ -248,10 +248,22 @@ describe('Kenne ich', () => {
     expect(win.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('only the bare forms are taken: a wrapped list or a wrapped object is ignored', async () => {
+    const { app } = await boot();
+    app._board.wege = null;
+    app._board.kenne = {};
+    app._apiJson = vi.fn(async (u: string) =>
+      u.endsWith('/wege') ? { wege: wege() } : { knoten: { 'punkt:t1': true } }
+    );
+    await app._boardWegeLaden();
+    expect(app._board.wege).toBeNull();
+    expect(app._boardKenne('punkt:t1')).toBe(false);
+  });
+
   it('the paths and what Joe knows load from the server', async () => {
     const { app } = await boot();
     app._board.wege = null;
-    app._apiJson = vi.fn(async (u: string) => (u.endsWith('/wege') ? wege() : { knoten: { 'punkt:t1': true } }));
+    app._apiJson = vi.fn(async (u: string) => (u.endsWith('/wege') ? wege() : { 'punkt:t1': true }));
     await app._boardWegeLaden();
     expect(app._board.wege.length).toBe(2);
     expect(app._boardKenne('punkt:t1')).toBe(true);
