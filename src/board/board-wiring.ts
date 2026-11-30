@@ -8,9 +8,9 @@ import { BoardStore } from './board-store.js';
 import { BoardService, type BoardSessionView } from './board-service.js';
 import { TwSource, loadBoardConfig } from './tw-source.js';
 import { EntscheidStore } from './board-entscheide.js';
-import { PunktStore } from './board-punkte.js';
+import { PunktStore, startPunkte } from './board-punkte.js';
 import { BoardIndex } from './board-index.js';
-import { Abendliste } from './board-abendliste.js';
+import { Abendliste, sammleStimmt } from './board-abendliste.js';
 import { dataPath } from '../config/instance.js';
 import { MsInfoStore } from './board-ms-info.js';
 import { IMPORT_AUTOR } from './board-import.js';
@@ -89,7 +89,8 @@ export const ABENDLISTE_TICK_MS = 60_000;
 
 /** The evening list over this board; the server calls `tick()` on its own interval and stops it with its cleanup. */
 export function createAbendliste(
-  board: Pick<ReturnType<typeof createBoard>, 'store' | 'service' | 'koordinator'>,
+  board: Pick<ReturnType<typeof createBoard>, 'store' | 'service' | 'koordinator'> &
+    Partial<Pick<ReturnType<typeof createBoard>, 'punkte'>>,
   io: {
     push: (event: string, data: Record<string, unknown>) => void | Promise<void>;
     post: (to: string, text: string) => void;
@@ -100,6 +101,19 @@ export function createAbendliste(
     config: () => loadBoardConfig(),
     titel: (task) => abendTitel(board, task),
     koordinatorId: (projekt) => (projekt ? (board.koordinator(projekt)?.id ?? null) : null),
+    stimmt: (von, bis) => {
+      const punkte = board.punkte;
+      if (!punkte) return [];
+      return sammleStimmt(
+        board.service.projects().list.map((p) => ({
+          projekt: p.key,
+          zeilen: punkte.stimmtZeilen(p.key),
+          name: (knoten) => punkte.punkte(p.key, startPunkte(p)).find((x) => `punkt:${x.key}` === knoten)?.name ?? '',
+        })),
+        von,
+        bis
+      );
+    },
     post: io.post,
     push: io.push,
     root: dataPath('board'),

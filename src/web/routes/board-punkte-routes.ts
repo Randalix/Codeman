@@ -34,6 +34,7 @@ import {
   type Punkt,
   type Rolle,
 } from '../../board/board-punkte.js';
+import { klickWeg } from '../../board/board-leitplanke.js';
 import { fassungOf } from '../../board/board-thema.js';
 import { Themen } from '../../board/board-themen.js';
 import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
@@ -206,9 +207,11 @@ export function registerBoardPunkteRoutes(
     if (fassung !== neueste) return fail(reply, 409, ApiErrorCode.CONFLICT, 'Der Text hat sich inzwischen geändert.');
     const knoten = `punkt:${key}`;
     if (deps.punkte.stimmtFassung(p.key, knoten) !== neueste) {
-      if (!deps.take('browser'))
+      // Its own budget (not the browser's writes), kept apart per origin and way like the clicks.
+      const weg = klickWeg(req.raw.socket.remoteAddress, req.headers.host);
+      if (!deps.take(`stimmt:browser-ui:${weg}`))
         return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Klicks auf dem Board, bitte kurz warten.');
-      deps.punkte.setStimmt(p.key, knoten, neueste);
+      deps.punkte.setStimmt(p.key, knoten, neueste, weg);
       ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, punkt: key });
     }
     return { success: true, data: { knoten, fassung: neueste, textStand: 'joe_ok' } };

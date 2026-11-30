@@ -62,6 +62,11 @@ export interface JoeWort {
   /** Joe's wording, live from its source; null when the source is gone or was not Joe's click. */
   text: string | null;
   quelle: string | null;
+  /**
+   * A recorded decision (entscheide.jsonl) is written by an agent or the import, never by Joe's
+   * click: its wording is not `text`, it is shown apart as recorded by someone.
+   */
+  erfasst?: { text: string; von: string | null; herkunft: 'session' | 'import' | 'extraktor' };
 }
 
 export interface FeldTeil {
@@ -322,7 +327,19 @@ export class Themen {
         }
         // A recorded decision is written by an agent or the import, never by Joe's click: no wording.
         const e = rec.find((x) => x.id === id);
-        return e ? { ref, ts: e.ts, text: null, quelle: e.quelle } : leer;
+        return e
+          ? {
+              ref,
+              ts: e.ts,
+              text: null,
+              quelle: e.quelle,
+              erfasst: {
+                text: e.wortlaut,
+                von: typeof e.erfasstVon === 'string' ? e.erfasstVon : (e.erfasstVon?.name ?? null),
+                herkunft: e.herkunft,
+              },
+            }
+          : leer;
       }
       if (art === 'kommentar') {
         for (const k of karten) {

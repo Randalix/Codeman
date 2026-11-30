@@ -34,6 +34,7 @@ import { projektDir } from './board-paths.js';
 import { BoardInputError } from './board-store.js';
 import { appendJsonl } from './board-jsonl.js';
 import type { BoardProject } from './board-projects.js';
+import type { KlickWeg } from './board-leitplanke.js';
 
 export const PUNKT_ARTEN = ['meilenstein', 'unterpunkt', 'stelle', 'punkt'] as const;
 export type PunktArt = (typeof PUNKT_ARTEN)[number];
@@ -181,6 +182,10 @@ export interface StimmtZeile {
   nutzer: 'joe';
   /** The text version (ms-info entry id) the click is about. */
   fassung: string;
+  /** Where the click came from; only a line with `browser-ui` counts (older lines have none and do not). */
+  quelle?: 'browser-ui';
+  /** The way it reached the server (board-leitplanke.ts); a hint, never proof. */
+  weg?: KlickWeg;
 }
 const isStimmtZeile = (x: unknown): x is StimmtZeile =>
   isObj(x) &&
@@ -427,16 +432,31 @@ export class PunktStore {
     return f;
   }
 
-  /** The `fassung` of the newest "Stimmt so" of a node, or null. */
+  /** Every "Stimmt so" line of a project that counts: written by Joe's browser click (`quelle` browser-ui). */
+  stimmtZeilen(projekt: string): StimmtZeile[] {
+    return this.stimmtFile(projekt)
+      .rows()
+      .filter((z) => z.quelle === 'browser-ui');
+  }
+
+  /** The `fassung` of the newest "Stimmt so" of a node, or null. A line without `browser-ui` is no click of Joe's. */
   stimmtFassung(projekt: string, knoten: string): string | null {
-    const rows = this.stimmtFile(projekt).rows();
+    const rows = this.stimmtZeilen(projekt);
     for (let i = rows.length - 1; i >= 0; i--) if (rows[i].knoten === knoten) return rows[i].fassung;
     return null;
   }
 
-  /** Joe's click. Only the route that checked the browser marker calls this. */
-  setStimmt(projekt: string, knoten: string, fassung: string): StimmtZeile {
-    const z: StimmtZeile = { v: 1, ts: this.now().toISOString(), knoten, nutzer: 'joe', fassung };
+  /** Joe's click. Only the route that checked the browser marker calls this; it records how the request came. */
+  setStimmt(projekt: string, knoten: string, fassung: string, weg?: KlickWeg): StimmtZeile {
+    const z: StimmtZeile = {
+      v: 1,
+      ts: this.now().toISOString(),
+      knoten,
+      nutzer: 'joe',
+      fassung,
+      quelle: 'browser-ui',
+      ...(weg ? { weg } : {}),
+    };
     this.stimmtFile(projekt).append(z);
     return z;
   }
