@@ -455,6 +455,14 @@ describe('BoardService', () => {
       expect(rolleMehrdeutig('gameplay-leitung', [...live, zweit])).toBe(true);
     }
     expect(rolleMehrdeutig('gameplay-leitung', live)).toBe(false);
+    // W1: an id entry means that id only; a session named after the id never takes the role
+    const fremd = v('99999999-0000-4000-8000-000000000000', '0aa31b5f (Huff)');
+    const genau = v('99999999-0000-4000-8000-000000000001', '0aa31b5f-94ec-40fd-b7fa-92f3a07a97ce');
+    expect(matchRolle('0aa31b5f', [fremd, genau, ...live])?.id).toBe(gp.id);
+    expect(matchRolle('0aa31b5f-94ec-40fd-b7fa-92f3a07a97ce', [fremd, genau, ...live])?.id).toBe(gp.id);
+    expect(matchRolle('0aa31b5f', [fremd, genau])).toBeNull();
+    expect(matchRolle('99999999', [fremd, genau])).toBeNull();
+    expect(rolleMehrdeutig('99999999', [fremd, genau])).toBe(true);
     // the lead check of the service uses the same rule
     const svc = new BoardService(
       store,

@@ -152,6 +152,12 @@ describe('+ Aufgabe hier', () => {
     expect(app._boardZielSession('qa-leitung')?.name).toBe('qa-leitung: QA');
     expect(app._boardZielSession('a1a1a1a1')?.id).toBe(gp.id);
     expect(app._boardZielSession('gameplay')).toBeNull();
+    app.sessions.set('s9', { id: 'f9f9f9f9-1111-4222-8333-444455556666', name: 'a1a1a1a1 (Huff)' });
+    expect(app._boardZielSession('a1a1a1a1')?.id).toBe(gp.id);
+    app.sessions.delete('s1');
+    expect(app._boardZielSession('a1a1a1a1')).toBeNull();
+    app.sessions.set('s1', gp);
+    app.sessions.delete('s9');
     app.sessions.set('s3', { id: 'c3c3c3c3-1111-4222-8333-444455556666', name: 'gameplay-leitung: neu' });
     expect(app._boardZielSession('gameplay-leitung')).toBeNull();
   });

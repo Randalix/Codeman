@@ -721,11 +721,13 @@ Object.assign(CodemanApp.prototype, {
       const cut = [l.indexOf(' ('), l.indexOf(':')].filter((i) => i >= 0);
       return (cut.length ? l.slice(0, Math.min(...cut)) : l).trim();
     };
+    // An id-shaped entry means ids only: no session takes it by naming itself after the id.
+    if (/^[0-9a-f-]{8,}$/.test(key)) {
+      const byId = all.filter((s) => String(s.id).toLowerCase().startsWith(key));
+      return byId.length === 1 ? { id: byId[0].id, name: byId[0].name || byId[0].id.slice(0, 8) } : null;
+    }
     const byName = all.filter((s) => (s.name || '').toLowerCase() === key || kurz(s.name) === key);
-    if (byName.length > 1) return null;
-    if (byName.length === 1) return { id: byName[0].id, name: byName[0].name };
-    const byId = key.length >= 8 ? all.filter((s) => s.id.startsWith(key)) : [];
-    return byId.length === 1 ? { id: byId[0].id, name: byId[0].name || byId[0].id.slice(0, 8) } : null;
+    return byName.length === 1 ? { id: byName[0].id, name: byName[0].name } : null;
   },
 
   _boardZielNeuAufgabe() {

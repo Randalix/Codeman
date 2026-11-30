@@ -189,25 +189,31 @@ export function rollenName(name: string): string {
   return (cut.length ? l.slice(0, Math.min(...cut)) : l).trim();
 }
 
-/** The sessions a role name in board.json can mean: the exact name, or the name without its suffix. */
+/** An id or id prefix (8+ hex characters and dashes), as board.json may name a role holder. */
+const ROLLEN_ID_RE = /^[0-9a-f-]{8,}$/;
+
+/**
+ * The sessions a role entry in board.json can mean. An id-shaped entry means ids only (Review W1: a
+ * session must not take a role by naming itself after the holder's id); otherwise the exact name or the
+ * name without its suffix.
+ */
 function rollenTraeger(owner: string, sessions: readonly BoardSessionView[]): BoardSessionView[] {
   const key = owner.trim().toLowerCase();
   if (!key) return [];
+  if (ROLLEN_ID_RE.test(key)) return sessions.filter((s) => s.id.toLowerCase().startsWith(key));
   return sessions.filter((s) => s.name.toLowerCase() === key || rollenName(s.name) === key);
 }
 
 /**
- * Match a role holder (coordinator, lead): by name (exact, or without the suffix " (…)" / ": …"),
- * else by an 8+ id prefix like matchOwner. A name two sessions can carry (also via the suffix) gives
- * nobody the role (Review W5: a second session could otherwise take it by renaming itself).
+ * Match a role holder (coordinator, lead): an id-shaped entry (8+ hex/dashes) by id prefix only, any
+ * other by name (exact, or without the suffix " (…)" / ": …"). Two candidates give nobody the role
+ * (Review W5: a second session could otherwise take it by renaming itself).
  * Known gap: a unique name still counts, also when the real holder is gone; an id in board.json
- * avoids that.
+ * avoids that (no name ever matches an id entry).
  */
 export function matchRolle(owner: string, sessions: readonly BoardSessionView[]): BoardSessionView | null {
   const t = rollenTraeger(owner, sessions);
-  if (t.length > 1) return null;
-  if (t.length === 1) return t[0];
-  return matchOwner(owner, sessions);
+  return t.length === 1 ? t[0] : null;
 }
 
 /** Whether more than one session can carry this role name (case-insensitive, suffix " (…)" / ": …" ignored). */
