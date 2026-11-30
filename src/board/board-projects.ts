@@ -22,7 +22,8 @@
 import type { BoardConfig } from './tw-source.js';
 import { UUID_RE } from './board-store.js';
 import { PUNKT_KEY_RE } from './board-punkte.js';
-import type { MsFeldDef } from './board-ms-info.js';
+import { MS_FELDER_LEVEL, type MsFeldDef } from './board-ms-info.js';
+import { seiteOf, type SeitenAbschnitt } from './board-seite.js';
 
 export interface BoardProject {
   key: string;
@@ -108,6 +109,10 @@ export interface BoardBereich extends BoardQuelle {
   bautAuf: ({ nach: string } & BoardQuelle)[];
   /** The fields its milestones' profiles take (`steckbrief_felder`); null = the level set. */
   steckbriefFelder: MsFeldDef[] | null;
+  /** The page of its milestones (`seite`, page builder G0a, checked by `seiteOf`); null = the standard page. */
+  seite: SeitenAbschnitt[] | null;
+  /** What `seiteOf` dropped or changed, for the log and the page (no text from board.json over 80 characters). */
+  seiteWarnungen: string[];
   /** The area's lead (`leitung`: session name or id prefix): sets points and relations here directly. */
   leitung: string | null;
 }
@@ -170,6 +175,18 @@ function feldDefs(raw: unknown): MsFeldDef[] | null {
   return out.length ? out : null;
 }
 
+/** Each warning of an area once per process (the config is read again and again), into the server log. */
+const geloggt = new Set<string>();
+function warnSeite(bereich: string, warnungen: readonly string[]): void {
+  for (const w of warnungen) {
+    const k = `${bereich}|${w}`;
+    if (geloggt.has(k)) continue;
+    if (geloggt.size > 500) geloggt.clear();
+    geloggt.add(k);
+    console.warn(`[board] bereich ${bereich}: ${w}`);
+  }
+}
+
 function quelleOf(v: Record<string, unknown>): BoardQuelle {
   return { quelle: str(v.quelle)?.slice(0, 300) ?? null, abgeleitet: v.abgeleitet === true };
 }
@@ -187,6 +204,9 @@ export function loadProjectMap(
     const name = str(b.name)?.slice(0, 80) ?? key;
     const farbe = str(b.farbe);
     const bild = str(b.bild);
+    const felder = feldDefs(b.steckbrief_felder);
+    const seite = seiteOf(b.seite, felder ?? MS_FELDER_LEVEL);
+    warnSeite(key, seite.warnungen);
     bereiche.push({
       key,
       name,
@@ -195,7 +215,9 @@ export function loadProjectMap(
       bild: bild && BILD_RE.test(bild.toLowerCase()) ? bild.toLowerCase() : null,
       abteilungen: strList(b.abteilungen),
       bautAuf: [],
-      steckbriefFelder: feldDefs(b.steckbrief_felder),
+      steckbriefFelder: felder,
+      seite: seite.seite,
+      seiteWarnungen: seite.warnungen,
       leitung: oneLine(b.leitung, 64),
       ...quelleOf(b),
     });
