@@ -44,9 +44,11 @@ export interface BoardProject {
 export interface Bezugsart {
   key: string;
   name: string;
+  /** The name read from the other end ("erwähnt in"); absent: the same name at both ends. */
+  rueck?: string;
 }
 
-/** The standard relation kinds (Mockup v3, BK ok 29.11.); board.json may add more or rename. */
+/** The standard relation kinds (Mockup v3, BK ok 29.11.; 8 and 9 from v4); board.json may add more or rename. */
 export const BEZUGSARTEN: readonly Bezugsart[] = [
   { key: 'bezieht_sich_auf', name: 'bezieht sich auf' },
   { key: 'kommt_vorbei_an', name: 'kommt vorbei an' },
@@ -55,7 +57,12 @@ export const BEZUGSARTEN: readonly Bezugsart[] = [
   { key: 'liegt_in', name: 'liegt in' },
   { key: 'haengt_ab_von', name: 'hängt ab von' },
   { key: 'entscheidung_zu', name: 'Entscheidung zu' },
+  // v4 (Projektbaum „Themen“): a link in a topic's text, and what a level's traffic is built from.
+  { key: 'verweist', name: 'verweist auf', rueck: 'erwähnt in' },
+  { key: 'verkehr', name: 'Verkehr gebaut aus', rueck: 'liefert Verkehr für' },
 ];
+/** The kinds the code brings along (board.json adds or renames, never needs to list these). */
+export const STANDARD_BEZUGSARTEN = BEZUGSARTEN;
 
 const ART_KEY_RE = /^[a-z][a-z0-9_]{0,31}$/;
 
@@ -130,7 +137,12 @@ function feldDefs(raw: unknown): MsFeldDef[] | null {
     const o = (f ?? {}) as Record<string, unknown>;
     const key = str(o.key);
     if (!key || !FELD_KEY_RE.test(key) || out.some((x) => x.key === key)) continue;
-    out.push({ key, label: oneLine(o.label, 40) ?? key });
+    const max = Number(o.max);
+    out.push({
+      key,
+      label: oneLine(o.label, 40) ?? key,
+      ...(Number.isInteger(max) && max >= 1 && max <= 2000 ? { max } : {}),
+    });
   }
   return out.length ? out : null;
 }

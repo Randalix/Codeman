@@ -18,6 +18,7 @@ import type { BoardProject } from './board-projects.js';
 import type { ProjectMap } from './board-map.js';
 import type { Beziehung, Punkt } from './board-punkte.js';
 import { gilt } from './board-punkte.js';
+import type { TextStand } from './board-thema.js';
 
 export const STELLEN_BEREICH = 'stellen';
 export const OHNE_BEREICH = 'ohne-bereich';
@@ -69,6 +70,10 @@ export interface BaumKnoten {
   punktArt: string | null;
   /** The kind in words for the view: the project's name for it, else the kind with spaces for `_`. */
   artName: string | null;
+  /** A topic (v4): a point with its own text, aliases and Joe's words. */
+  thema: boolean;
+  /** A topic's text state (`entwurf`, `luecke`, `joe_ok`); null for everything that is no topic. */
+  textStand: TextStand | null;
   /** A group: what it folds (`erledigt`, `behoben`). */
   gruppe: 'erledigt' | 'behoben' | null;
   /** Folded groups carry their count. */
@@ -99,6 +104,8 @@ export interface BaumInput {
   punkte: readonly Punkt[];
   beziehungen: readonly Beziehung[];
   karten: readonly BaumKarte[];
+  /** The text state per topic (point key); a topic without an entry reads as `luecke`. */
+  textStand?: ReadonlyMap<string, TextStand>;
 }
 
 const neu = (key: string, id: string, art: BaumArt, name: string, extra: Partial<BaumKnoten> = {}): BaumKnoten => ({
@@ -109,6 +116,8 @@ const neu = (key: string, id: string, art: BaumArt, name: string, extra: Partial
   status: null,
   punktArt: null,
   artName: null,
+  thema: false,
+  textStand: null,
   haupt: true,
   gruppe: null,
   anzahl: 0,
@@ -152,6 +161,9 @@ export function deriveBaum(input: BaumInput): Baum {
         quelle: ms.quelle,
         ts: null,
         aus: 'board.json',
+        thema: false,
+        alias: [],
+        joe: [],
       });
   }
 
@@ -192,6 +204,7 @@ export function deriveBaum(input: BaumInput): Baum {
         status,
         punktArt: p.art,
         artName: punktArtName(p, projekt),
+        ...(p.thema ? { thema: true, textStand: input.textStand?.get(p.key) ?? 'luecke' } : {}),
       })
     );
   }
@@ -254,7 +267,10 @@ export function deriveBaum(input: BaumInput): Baum {
   }
 
   // 5. Relations as ↗ rows at both ends.
-  const artName = (a: string) => projekt.bezugsarten.find((x) => x.key === a)?.name ?? a.replace(/_/g, ' ');
+  const artName = (a: string, rueck = false) => {
+    const art = projekt.bezugsarten.find((x) => x.key === a);
+    return (rueck && art?.rueck) || art?.name || a.replace(/_/g, ' ');
+  };
   const knotenId = (ref: string): string | null => {
     if (ref.startsWith('punkt:')) return knoten.has(ref.slice(6)) ? ref : null;
     if (ref.startsWith('karte:')) return hauptKnoten.has(ref.slice(6)) ? ref : null;
@@ -288,7 +304,7 @@ export function deriveBaum(input: BaumInput): Baum {
       id: b.id,
       richtung,
       art: b.art,
-      artName: artName(b.art),
+      artName: artName(b.art, richtung === 'ein'),
       ziel,
       zielName: nameOf(ziel),
       zielKnoten: knotenId(ziel),

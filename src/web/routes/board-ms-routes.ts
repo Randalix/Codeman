@@ -32,7 +32,16 @@ import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
 import { KOPIE_MIME, MAX_ANHANG_BYTES, normalizeTeile, sniffOk } from '../../board/board-store.js';
 import { KEY_RE } from '../../board/board-projects.js';
-import { MAX_MS_BYTES, normalizeFelder, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
+import { PUNKT_KEY_RE, startPunkte } from '../../board/board-punkte.js';
+import { parseTextLinks } from '../../board/board-textlinks.js';
+import { BEISPIEL_LEVEL_FELD, Themen } from '../../board/board-themen.js';
+import {
+  MAX_MS_BYTES,
+  normalizeFelder,
+  namedKopie,
+  type MsFeldDef,
+  type MsInfoStore,
+} from '../../board/board-ms-info.js';
 import { jargonIn } from '../../board/joe-text.js';
 import { sendFileBody } from './file-routes.js';
 import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
@@ -45,6 +54,12 @@ interface Pending {
   at: number;
 }
 
+/** A text as Joe reads it: links shown by their word. */
+const sichtbar = (t: string): string =>
+  parseTextLinks(t)
+    .teile.map((x) => (typeof x === 'string' ? x : x.wort))
+    .join('');
+
 export function registerBoardMsRoutes(
   app: FastifyInstance,
   ctx: SessionPort & EventPort,
@@ -55,6 +70,9 @@ export function registerBoardMsRoutes(
   }
 ): void {
   const ms = deps.msInfo;
+  const themen = deps.punkte
+    ? new Themen({ service: deps.service, punkte: deps.punkte, msInfo: deps.msInfo, entscheide: deps.entscheide })
+    : null;
   /** Copies uploaded for a milestone and not yet named by an entry (as for cards). */
   const pending = new Map<string, Pending>();
   const base = '/api/board/projekt/:projekt/meilenstein/:key';
@@ -62,7 +80,7 @@ export function registerBoardMsRoutes(
   /** The milestone of the request, or a sent 404/400. */
   const known = async (req: FastifyRequest, reply: FastifyReply) => {
     const { projekt, key } = req.params as { projekt: string; key: string };
-    if (!KEY_RE.test(projekt) || !KEY_RE.test(key)) {
+    if (!KEY_RE.test(projekt) || !PUNKT_KEY_RE.test(key)) {
       reply.code(400);
       return { error: createErrorResponse(ApiErrorCode.INVALID_INPUT, 'projekt and milestone must be keys') };
     }
@@ -76,11 +94,13 @@ export function registerBoardMsRoutes(
 
   app.get(base, async (req, reply) => {
     const { projekt, key } = req.params as { projekt: string; key: string };
-    if (!KEY_RE.test(projekt) || !KEY_RE.test(key)) {
+    if (!KEY_RE.test(projekt) || !PUNKT_KEY_RE.test(key)) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'projekt and milestone must be keys');
     }
-    const s = await deps.service.steckbrief(projekt, key);
+    const sb = await deps.service.steckbrief(projekt, key);
+    const pr = deps.service.projects().list.find((x) => x.key === projekt);
+    const s = sb && themen && pr ? await themen.anreichern(pr, sb) : sb;
     if (!s) {
       reply.code(404);
       return createErrorResponse(ApiErrorCode.NOT_FOUND, `no milestone ${key} in project ${projekt}`);
@@ -105,10 +125,26 @@ export function registerBoardMsRoutes(
       teile?: unknown;
       trotzdem?: unknown;
     };
-    const nf = normalizeFelder(body.felder, k.felder);
+    // The example's level is a hidden field of every area that has an example: a point key of the project.
+    const erlaubt: readonly MsFeldDef[] = k.felder.some((f) => f.key === 'beispiel')
+      ? [...k.felder, { key: BEISPIEL_LEVEL_FELD, label: 'Beispiel-Level', max: 64 }]
+      : k.felder;
+    const nf = normalizeFelder(body.felder, erlaubt);
     if ('error' in nf) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, nf.error);
+    }
+    const level = nf.felder[BEISPIEL_LEVEL_FELD];
+    if (level) {
+      const pr = deps.service.projects().list.find((x) => x.key === k.projekt);
+      const da = pr && deps.punkte?.punkte(k.projekt, startPunkte(pr)).some((x) => x.key === level);
+      if (!da) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          `${BEISPIEL_LEVEL_FELD}: den Punkt ${level} gibt es im Projekt nicht`
+        );
+      }
     }
     const teile = body.teile === undefined ? [] : normalizeTeile(body.teile);
     if ('error' in teile) {
@@ -122,7 +158,16 @@ export function registerBoardMsRoutes(
     const joe = body.joe ?? '';
     const words = [
       ...new Set(
-        jargonIn([...Object.values(nf.felder), joe, ...teile.map((t) => `${t.name} ${t.text ?? ''}`)].join(' \n '))
+        // A link's markup holds keys and ids, not words for Joe: only its visible word is checked.
+        jargonIn(
+          [
+            ...Object.entries(nf.felder)
+              .filter(([k2]) => k2 !== BEISPIEL_LEVEL_FELD)
+              .map(([, v]) => sichtbar(v)),
+            joe,
+            ...teile.map((t) => `${t.name} ${t.text ?? ''}`),
+          ].join(' \n ')
+        )
       ),
     ];
     if (words.length && body.trotzdem !== true) {
