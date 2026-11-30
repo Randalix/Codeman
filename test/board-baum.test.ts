@@ -258,6 +258,13 @@ describe('project tree', () => {
     expect(level.kinder[0].kinder[0].elternKonflikt).toBeUndefined();
   });
 
+  it('Review Eltern-Bereich: a point below a loop is told so, not that it would be one', () => {
+    const b = baum({ punkte: [punkt('x', { eltern: 'y' }), punkt('y', { eltern: 'x' }), punkt('u', { eltern: 'x' })] });
+    expect(b.elternKonflikte?.find((k) => k.knoten === 'punkt:u')?.grund).toBe(
+      'eltern x: die Kette darüber läuft in einen Kreis'
+    );
+  });
+
   it('no parent conflicts: the field stays away', () => {
     const b = baum({ punkte: [punkt('a'), punkt('b', { eltern: 'a' })] });
     expect('elternKonflikte' in b).toBe(false);

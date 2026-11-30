@@ -15,6 +15,7 @@ import type { Entscheid } from './board-entscheide.js';
 import { bezugFeld, bezugOhneFeld } from './board-entscheide.js';
 import type { MsFeldDef, MsInfoEntry } from './board-ms-info.js';
 import {
+  elternGrund,
   gilt,
   type Beziehung,
   type BoardAutor,
@@ -100,6 +101,8 @@ export interface VerlaufQuellen {
   key: string;
   /** Every point of the project as the tree sees it (its parents give the "by meaning" ancestors). */
   punkte: readonly Punkt[];
+  /** The project's area keys, so the ancestors follow the tree's rule exactly (absent: every area counts). */
+  bereiche?: readonly string[];
   /** The profile fields of the point's area. */
   felder: readonly MsFeldDef[];
   /** The point's ms-info lines (art info), oldest first. */
@@ -177,13 +180,16 @@ export function entscheidZeit(e: Pick<Entscheid, 'ts' | 'datum'>): number {
 }
 
 /** The point's ancestors by meaning (point parents), nearest first; areas, the project and folders are no points. */
-export function vorfahren(key: string, punkte: readonly Punkt[]): string[] {
+export function vorfahren(key: string, punkte: readonly Punkt[], bereiche?: readonly string[]): string[] {
   const byKey = new Map(punkte.map((p) => [p.key, p]));
+  const echt = bereiche ? new Set(bereiche) : undefined;
   const out: string[] = [];
   const seen = new Set([key]);
-  for (let e = byKey.get(key)?.eltern ?? null; e && !seen.has(e) && byKey.has(e); e = byKey.get(e)?.eltern ?? null) {
-    out.push(e);
-    seen.add(e);
+  // The tree's rule (elternGrund): a parent that does not count there ends the chain here too.
+  for (let p = byKey.get(key); p?.eltern && !elternGrund(p, byKey, echt) && !seen.has(p.eltern); ) {
+    out.push(p.eltern);
+    seen.add(p.eltern);
+    p = byKey.get(p.eltern);
   }
   return out;
 }
@@ -220,9 +226,9 @@ function bearbeitetText(e: BoardEntry): string {
 
 /** The cards at the point: its own (milestone), related in force, and those of an ancestor (§5). */
 export function kartenAmPunkt(
-  q: Pick<VerlaufQuellen, 'key' | 'punkte' | 'beziehungen' | 'karten'>
+  q: Pick<VerlaufQuellen, 'key' | 'punkte' | 'bereiche' | 'beziehungen' | 'karten'>
 ): Map<string, string> {
-  const ahnen = vorfahren(q.key, q.punkte);
+  const ahnen = vorfahren(q.key, q.punkte, q.bereiche);
   const out = new Map<string, string>();
   const bezogen = new Map<string, Set<string>>();
   for (const b of q.beziehungen) {
@@ -352,7 +358,7 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
   }
 
   // 3. Recorded decisions (entscheide.jsonl): at the point, at its cards, and at an ancestor (only shown, K6).
-  const ahnen = new Set(vorfahren(q.key, q.punkte).map((a) => `punkt:${a}`));
+  const ahnen = new Set(vorfahren(q.key, q.punkte, q.bereiche).map((a) => `punkt:${a}`));
   const beruehrt: { e: Entscheid; felder: Set<string>; ueber?: string }[] = [];
   for (const e of q.entscheide) {
     const refs = e.bezug.map((r) => ({ r: alsPunkt(bezugOhneFeld(r)), feld: bezugFeld(r) }));

@@ -17,7 +17,7 @@
 import type { BoardProject } from './board-projects.js';
 import type { ProjectMap } from './board-map.js';
 import type { Beziehung, Punkt } from './board-punkte.js';
-import { gilt } from './board-punkte.js';
+import { elternGrund, gilt } from './board-punkte.js';
 import type { TextStand } from './board-thema.js';
 import { MAX_ORDNER_TIEFE, ordnerKey, type Ordnung } from './board-ordnung.js';
 
@@ -252,34 +252,12 @@ export function deriveBaum(input: BaumInput): Baum {
   const elternKonflikte: { knoten: string; grund: string }[] = [];
   for (const p of [...punkte.values()].sort((a, b) => a.key.localeCompare(b.key, 'de', { numeric: true }))) {
     const k = knoten.get(p.key)!;
-    // A parent chain that loops (or names a missing parent) puts the point under its area instead.
-    let parent = p.eltern ? knoten.get(p.eltern) : undefined;
-    let grund: string | null = null;
-    // The parent's area: the first one named up its chain (as bereichVonPunkt reads it).
-    let elternBereich: string | null = null;
-    const seen = new Set<string>([p.key]);
-    for (let q = p.eltern ? punkte.get(p.eltern) : undefined; q; q = q.eltern ? punkte.get(q.eltern) : undefined) {
-      if (seen.has(q.key)) {
-        parent = undefined;
-        grund = `eltern ${p.eltern}: das wäre ein Kreis`;
-        break;
-      }
-      seen.add(q.key);
-      elternBereich ??= q.bereich;
-    }
-    // A point with an area of its own never hangs under a parent of another area (P1b K3): its rights
-    // area and its place in the tree would part ways. It stays under its own area, with a hint.
-    if (
-      parent &&
-      p.bereich &&
-      bereichKeys.has(p.bereich) &&
-      elternBereich &&
-      bereichKeys.has(elternBereich) &&
-      elternBereich !== p.bereich
-    ) {
-      parent = undefined;
-      grund = `eltern ${p.eltern} liegt im Bereich ${elternBereich}, dieser Punkt in ${p.bereich}`;
-    }
+    // A parent chain that loops, a missing parent, or a parent in another area (P1b K3: rights area and
+    // place in the tree would part ways) puts the point under its own area instead; a loop and another
+    // area come with a hint, a missing parent silently as before.
+    const nein = elternGrund(p, punkte, bereichKeys);
+    const parent = p.eltern && !nein ? knoten.get(p.eltern) : undefined;
+    const grund = nein?.grund ?? null;
     if (grund) {
       k.elternKonflikt = grund;
       elternKonflikte.push({ knoten: k.id, grund });

@@ -208,6 +208,33 @@ describe('Verlauf eines Punkts', () => {
     ]);
   });
 
+  it('Review Eltern-Bereich K1: a parent of another area (or a loop above) brings no sammel cards, as in the tree', () => {
+    const karten = [{ task: T3, meilenstein: 'lv-6-10' }];
+    const protokolle = { [T3]: [eintrag(T3, 'erledigt', '2026-11-01T12:00:00.000Z')] };
+    const fremd = deriveVerlauf(
+      quellen({
+        punkte: [punkt('lv-6-10'), punkt('lv-07', 'lv-6-10', 'autos')],
+        bereiche: ['level', 'autos'],
+        karten,
+        protokolle,
+      })
+    );
+    expect(fremd.eintraege.some((e) => e.task === T3)).toBe(false);
+    // An area the project does not know is ignored, as in the tree: the parent counts.
+    const unbekannt = deriveVerlauf(
+      quellen({ punkte: [punkt('lv-6-10'), punkt('lv-07', 'lv-6-10', 'weg')], bereiche: ['level'], karten, protokolle })
+    );
+    expect(unbekannt.eintraege.find((e) => e.task === T3)?.ueber).toBe('sammel:lv-6-10');
+    const kreis = deriveVerlauf(
+      quellen({
+        punkte: [punkt('lv-6-10', 'lv-x'), punkt('lv-x', 'lv-6-10'), punkt('lv-07', 'lv-6-10')],
+        karten,
+        protokolle,
+      })
+    );
+    expect(kreis.eintraege.some((e) => e.task === T3)).toBe(false);
+  });
+
   it('Karten: by milestone, by a relation in force, by an ancestor (sammel, not by key); a proposal does not attach', () => {
     const v = deriveVerlauf(
       quellen({

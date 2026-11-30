@@ -679,6 +679,39 @@ export function herkunftFuer(rolle: Rolle, vonEigenerKarte: boolean, berechnet =
 }
 
 /** The area of a point (its own, else up its parents). */
+/**
+ * Whether a point's `eltern` counts in the tree (P1b K3, Review Eltern-Bereich K1): null = it counts; else why
+ * not (`grund` null: the parent does not exist). It does not count when the chain above loops, or when the point
+ * names an area of its own and the parent's area (the first one named up its chain, as bereichVonPunkt reads it)
+ * is another. `bereiche`: the project's areas; others are ignored on either side (absent: every area counts).
+ * The tree and the history's ancestors use this one rule.
+ */
+export function elternGrund(
+  p: Punkt,
+  byKey: ReadonlyMap<string, Punkt>,
+  bereiche?: ReadonlySet<string>
+): { grund: string | null } | null {
+  if (!p.eltern) return null;
+  if (!byKey.has(p.eltern)) return { grund: null };
+  let elternBereich: string | null = null;
+  const seen = new Set<string>([p.key]);
+  for (let q = byKey.get(p.eltern); q; q = q.eltern ? byKey.get(q.eltern) : undefined) {
+    if (seen.has(q.key))
+      return {
+        grund:
+          q.key === p.key
+            ? `eltern ${p.eltern}: das wäre ein Kreis`
+            : `eltern ${p.eltern}: die Kette darüber läuft in einen Kreis`,
+      };
+    seen.add(q.key);
+    elternBereich ??= q.bereich;
+  }
+  const echt = (b: string | null): b is string => !!b && (!bereiche || bereiche.has(b));
+  if (echt(p.bereich) && echt(elternBereich) && elternBereich !== p.bereich)
+    return { grund: `eltern ${p.eltern} liegt im Bereich ${elternBereich}, dieser Punkt in ${p.bereich}` };
+  return null;
+}
+
 export function bereichVonPunkt(key: string, punkte: readonly Punkt[]): string | null {
   const seen = new Set<string>();
   for (let p = punkte.find((x) => x.key === key); p && !seen.has(p.key); ) {
