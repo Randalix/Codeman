@@ -128,6 +128,23 @@ describe('Baum view', () => {
     expect(row(doc, 'punkt:lv-06')!.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('every row carries data-knoten; an unknown kind shows its own name', async () => {
+    const { app, doc } = await boot();
+    const tree = (await app._apiJson()) as any;
+    tree.wurzeln[0].kinder[1].punktArt = 'thema';
+    tree.wurzeln[0].kinder[1].artName = 'thema';
+    app._apiJson = vi.fn(async () => tree);
+    app._board.baum = null;
+    await app._boardBaumLoad();
+    expect(rows(doc).every((r) => !!r.dataset.knoten)).toBe(true);
+    expect(row(doc, 'punkt:lv-07')!.dataset.knoten).toBe('punkt:lv-07');
+    expect(row(doc, 'punkt:lv-07')!.dataset.punktArt).toBe('thema');
+    expect(row(doc, 'punkt:lv-07')!.querySelector('.pb-baum-art')!.textContent).toBe('thema');
+    app._boardBaumToggle('punkt:lv-06');
+    expect(doc.querySelector('.pb-baum-row.bezug-zeile')!.getAttribute('data-knoten')).toBe('punkt:lv-06');
+    expect(doc.querySelector('[data-knoten="punkt:lv-06"]')).not.toBeNull();
+  });
+
   it('unfolding a milestone shows its ↗ rows, its cards and the folded group with its counter', async () => {
     const { app, doc } = await boot();
     (row(doc, 'punkt:lv-06')!.querySelector('.pb-baum-tg') as HTMLButtonElement).click();

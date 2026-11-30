@@ -150,6 +150,8 @@ Object.assign(CodemanApp.prototype, {
     const row = boardEl('div', 'pb-baum-row');
     row.setAttribute('role', 'treeitem');
     row.dataset.key = r.key;
+    // The node this row belongs to, for a later marker or route strip to attach to by selector.
+    row.dataset.knoten = (r.node ?? s.idx.byKey.get(r.key)?.node)?.id ?? '';
     row.tabIndex = r.key === fokus ? 0 : -1;
     row.style.paddingInlineStart = `${8 + r.level * 18}px`;
     row.setAttribute('aria-level', String(r.level + 1));
@@ -179,7 +181,8 @@ Object.assign(CodemanApp.prototype, {
       if (r.hat) row.setAttribute('aria-expanded', String(r.offen));
       row.append(toggle(r.hat, r.offen, () => this._boardBaumToggle(r.key)));
       const kopf = boardEl('span', 'pb-baum-name');
-      kopf.append(boardEl('span', 'pb-baum-art', n.art === 'gruppe' ? '' : BAUM_ART[n.art]));
+      if (n.punktArt) row.dataset.punktArt = n.punktArt;
+      kopf.append(boardEl('span', 'pb-baum-art', n.art === 'gruppe' ? '' : (n.artName ?? BAUM_ART[n.art])));
       kopf.append(boardEl('span', 'pb-baum-t', n.name));
       row.append(kopf);
       const meta = boardEl('span', 'pb-baum-meta');
@@ -388,7 +391,9 @@ Object.assign(CodemanApp.prototype, {
       return;
     }
     const head = boardEl('header', 'pb-baum-pk');
-    head.append(boardEl('small', null, BAUM_ART[n.art] + (n.art === 'karte' && !n.haupt ? ' (Bezug)' : '')));
+    head.append(
+      boardEl('small', null, (n.artName ?? BAUM_ART[n.art]) + (n.art === 'karte' && !n.haupt ? ' (Bezug)' : ''))
+    );
     head.append(boardEl('h2', null, n.name));
     const pills = boardEl('div', 'pb-baum-pills');
     if (n.status) pills.append(boardEl('span', 'pb-pill', n.status));

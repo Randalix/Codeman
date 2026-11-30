@@ -65,6 +65,10 @@ export interface BaumKnoten {
   status: string | null;
   /** A card: true at its milestone, false under a point it is only related to. */
   haupt: boolean;
+  /** A point node: the point's own kind as stored (`thema`, `meilenstein`, …), never mapped; null for areas, cards, groups. */
+  punktArt: string | null;
+  /** The kind in words for the view: the project's name for it, else the kind with spaces for `_`. */
+  artName: string | null;
   /** A group: what it folds (`erledigt`, `behoben`). */
   gruppe: 'erledigt' | 'behoben' | null;
   /** Folded groups carry their count. */
@@ -87,7 +91,10 @@ export interface Baum {
 }
 
 export interface BaumInput {
-  projekt: Pick<BoardProject, 'key' | 'name' | 'bereiche' | 'bezugsarten'>;
+  projekt: Pick<BoardProject, 'key' | 'name' | 'bereiche' | 'bezugsarten'> & {
+    /** Names for point kinds a project defines (`{ key, name }`); a kind without one shows its key. */
+    punktArten?: readonly { key: string; name: string }[];
+  };
   map: Pick<ProjectMap, 'bereiche' | 'ohneBereich'>;
   punkte: readonly Punkt[];
   beziehungen: readonly Beziehung[];
@@ -100,6 +107,8 @@ const neu = (key: string, id: string, art: BaumArt, name: string, extra: Partial
   art,
   name,
   status: null,
+  punktArt: null,
+  artName: null,
   haupt: true,
   gruppe: null,
   anzahl: 0,
@@ -109,6 +118,17 @@ const neu = (key: string, id: string, art: BaumArt, name: string, extra: Partial
   kinder: [],
   ...extra,
 });
+
+/** The words for a point's kind: the project's name, the two plain levels, else the key with spaces. */
+function punktArtName(p: Punkt, projekt: BaumInput['projekt']): string {
+  const own = projekt.punktArten?.find((x) => x.key === p.art)?.name;
+  if (own) return own;
+  if (p.art === 'punkt') return p.eltern ? 'Unterpunkt' : 'Punkt';
+  if (p.art === 'unterpunkt') return 'Unterpunkt';
+  if (p.art === 'meilenstein') return 'Meilenstein';
+  if (p.art === 'stelle') return 'Stelle';
+  return String(p.art).replace(/_/g, ' ');
+}
 
 export function deriveBaum(input: BaumInput): Baum {
   const { projekt, map } = input;
@@ -166,7 +186,14 @@ export function deriveBaum(input: BaumInput): Baum {
     const art: BaumArt =
       p.art === 'meilenstein' ? 'meilenstein' : p.art === 'stelle' ? 'stelle' : p.eltern ? 'unterpunkt' : 'punkt';
     const status = p.art === 'meilenstein' ? (msStatus.get(p.key) ?? null) : p.zustand;
-    knoten.set(p.key, neu(`punkt:${p.key}`, `punkt:${p.key}`, art, p.name, { status }));
+    knoten.set(
+      p.key,
+      neu(`punkt:${p.key}`, `punkt:${p.key}`, art, p.name, {
+        status,
+        punktArt: p.art,
+        artName: punktArtName(p, projekt),
+      })
+    );
   }
   const wurzelKinder = new Map<string, BaumKnoten[]>();
   const anWurzel = (w: string, k: BaumKnoten) => wurzelKinder.set(w, [...(wurzelKinder.get(w) ?? []), k]);

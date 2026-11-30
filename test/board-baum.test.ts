@@ -197,6 +197,32 @@ describe('project tree', () => {
     expect(b.summe.stellen).toBe(4);
   });
 
+  it('a kind the derivation does not know is kept raw and named, never turned into "Punkt"', () => {
+    const b = deriveBaum({
+      projekt: { ...projekt, punktArten: [{ key: 'zettel', name: 'Zettelkasten-Thema' }] },
+      map,
+      karten: [],
+      beziehungen: [],
+      punkte: [
+        punkt('t1', { art: 'thema' as never, name: 'Verkehr' }),
+        punkt('t2', { art: 'thema' as never, name: 'Unterthema', eltern: 't1' }),
+        punkt('w1', { art: 'weg_leiste' as never, name: 'Weg' }),
+        punkt('z1', { art: 'zettel' as never, name: 'Z' }),
+        punkt('lv-06'),
+        punkt('p1', { art: 'punkt', name: 'Plain' }),
+        punkt('p2', { art: 'punkt', name: 'Child', eltern: 'p1' }),
+      ],
+    });
+    const k = (key: string) => find(b, `punkt:${key}`)[0];
+    expect([k('t1').punktArt, k('t1').artName, k('t1').art]).toEqual(['thema', 'thema', 'punkt']);
+    expect([k('t2').punktArt, k('t2').artName, k('t2').art]).toEqual(['thema', 'thema', 'unterpunkt']);
+    expect(k('w1').artName).toBe('weg leiste');
+    expect(k('z1').artName).toBe('Zettelkasten-Thema');
+    expect([k('lv-06').punktArt, k('lv-06').artName]).toEqual(['meilenstein', 'Meilenstein']);
+    expect([k('p1').artName, k('p2').artName]).toEqual(['Punkt', 'Unterpunkt']);
+    expect(b.wurzeln[0].punktArt).toBeNull();
+  });
+
   it('a parent loop or a missing parent puts the point under its area, never loops', () => {
     const b = baum({
       punkte: [punkt('x', { eltern: 'y' }), punkt('y', { eltern: 'x' }), punkt('z', { eltern: 'weg' })],
