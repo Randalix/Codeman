@@ -137,17 +137,25 @@ Object.assign(CodemanApp.prototype, {
   _boardBaumRows() {
     const s = this._board.baum;
     const rows = [];
+    // A search or filter on: only hits and the rows that lead to them, their way unfolded, no relation rows.
+    const sicht = this._boardBaumSicht?.() ?? null;
     const walk = (node, level) => {
-      const offen = s.offen.has(node.key);
+      if (sicht && !sicht.sichtbar.has(node.key)) return;
+      const kinder = sicht ? node.kinder.filter((k) => sicht.sichtbar.has(k.key)) : node.kinder;
+      const offen = sicht ? kinder.length > 0 : s.offen.has(node.key);
       rows.push({
         typ: 'knoten',
         key: node.key,
         node,
         level,
         offen,
-        hat: node.kinder.length > 0 || node.bezuege.length > 0,
+        hat: sicht ? kinder.length > 0 : node.kinder.length > 0 || node.bezuege.length > 0,
       });
       if (!offen) return;
+      if (sicht) {
+        for (const k of kinder) walk(k, level + 1);
+        return;
+      }
       const gruppen = new Map();
       for (const bz of node.bezuege) {
         const g = `${bz.richtung}|${bz.art}`;
@@ -371,7 +379,9 @@ Object.assign(CodemanApp.prototype, {
     }
     const oldList = box.querySelector('.pb-baum-list');
     const scroll = oldList?.scrollTop ?? 0;
-    box.replaceChildren();
+    // The search line stays (typing keeps its focus); list and profile are rebuilt.
+    for (const el of box.querySelectorAll(':scope > :not(.pb-baum-tb)')) el.remove();
+    this._boardBaumToolbar?.(box);
     box.classList.toggle('panel-offen', !!s.panelOffen);
     const list = boardEl('div', 'pb-baum-list');
     list.setAttribute('role', 'tree');
@@ -519,6 +529,12 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const s = b.baum;
     if (b.view !== 'baum' || !s?.data) return false;
+    // `/`: the search line (not from a text field: _boardKeys already stood aside for those).
+    if (ev.key === '/') {
+      if (!this._boardBaumSucheFokus?.()) return false;
+      ev.preventDefault?.();
+      return true;
+    }
     const rows = this._boardBaumRows();
     if (!rows.length) return false;
     const at = Math.max(

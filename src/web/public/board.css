@@ -2931,3 +2931,31 @@ button.pb-bild-tile:focus-visible {
 .pb-vorschlag-ab {
   min-height: 44px;
 }
+
+/* Search and filters in the Baum view (board-baum-suche-ui.js). */
+.pb-baum {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.pb-baum-tb {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  align-items: center;
+}
+.pb-baum-suche {
+  flex: 1 1 220px;
+  min-height: 44px;
+}
+.pb-baum-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pb-baum-chips .pb-chip,
+.pb-baum-tb-zu {
+  min-height: 44px;
+}
+.pb-baum-tb-zu[hidden] {
+  display: none;
+}
