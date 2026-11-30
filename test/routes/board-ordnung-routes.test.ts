@@ -285,6 +285,57 @@ describe('order layer (routes)', () => {
     expect(liste.map((z) => z.rueck ?? null)).toEqual([platzId, null]);
   });
 
+  it('review O1 W1: a sort line names the moved node only; the trail of a sibling does not show it', async () => {
+    const a = await anlegen('A', 'bereich:level');
+    await post('/platz', asUi, { knoten: ['punkt:lv-06', 'punkt:lv-07'], heimat: `ordner:${a}` });
+    expect((await post('/folge', asUi, { eltern: `ordner:${a}`, knoten: 'punkt:lv-07', index: 0 })).statusCode).toBe(
+      200
+    );
+    expect(zeilen().at(-1)).toMatchObject({ t: 'folge', knoten: 'punkt:lv-07', folge: ['punkt:lv-07', 'punkt:lv-06'] });
+    expect(await kinder(`ordner:${a}`)).toEqual(['punkt:lv-07', 'punkt:lv-06']);
+  });
+
+  it('review O1 W2: Joe has an own budget for the order (not the shared click budget); Strg+Z is free', async () => {
+    // The shared budget is 30 per 10 minutes; 40 sort steps of Joe pass.
+    const a = await anlegen('A', 'bereich:level');
+    await post('/platz', asUi, { knoten: ['punkt:lv-06', 'punkt:lv-07'], heimat: `ordner:${a}` });
+    for (let i = 0; i < 40; i++)
+      expect(
+        (await post('/folge', asUi, { eltern: `ordner:${a}`, knoten: 'punkt:lv-07', index: i % 2 })).statusCode
+      ).toBe(200);
+  });
+
+  it('review O1 K2/K3: a folder whose only home is a conflict can be dissolved; wieder checks the name', async () => {
+    const a = await anlegen('A', 'bereich:level');
+    await post('/platz', asUi, { knoten: [`karte:${T1}`], heimat: `ordner:${a}` });
+    karten[0] = karte(T1, { abt: 'fahrzeuge' });
+    expect((await baum()).ordnungKonflikte).toHaveLength(1);
+    expect((await post(`/ordner/${a}/aufloesen`, asUi)).statusCode).toBe(200);
+    await anlegen('A', 'bereich:level');
+    expect((await post(`/ordner/${a}/wieder`, asUi)).statusCode).toBe(409);
+  });
+
+  it('review O1 K1: two folders of the same name at once: one is made, the other hears 409', async () => {
+    const [x, y] = await Promise.all([
+      post('/ordner', asUi, { name: 'Gleich', eltern: 'bereich:level' }),
+      post('/ordner', asUi, { name: 'Gleich', eltern: 'bereich:level' }),
+    ]);
+    expect([x.statusCode, y.statusCode].sort()).toEqual([200, 409]);
+    expect(zeilen().filter((z) => z.t === 'ordner')).toHaveLength(1);
+  });
+
+  it('50 nodes in one step are one line; 51 are refused', async () => {
+    const a = await anlegen('A', 'bereich:level');
+    const viele = Array.from(
+      { length: 50 },
+      (_, i) => `karte:${String(i).padStart(8, '0')}-2222-4333-8444-555555555555`
+    );
+    karten.push(...viele.map((k) => karte(k.slice(6))));
+    expect((await post('/platz', asUi, { knoten: viele, heimat: `ordner:${a}` })).statusCode).toBe(200);
+    expect(zeilen().filter((z) => z.t === 'platz')).toHaveLength(1);
+    expect((await post('/platz', asUi, { knoten: [...viele, `karte:${T1}`], heimat: null })).statusCode).toBe(400);
+  });
+
   it('bad input: unknown kinds, too many nodes, bad group', async () => {
     expect((await post('/platz', asUi, { knoten: ['wiki:x'], heimat: null })).statusCode).toBe(400);
     expect((await post('/platz', asUi, { knoten: [], heimat: null })).statusCode).toBe(400);

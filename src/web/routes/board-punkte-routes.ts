@@ -285,7 +285,7 @@ export function registerBoardPunkteRoutes(
       projectOf,
       wer,
       rolleIn,
-      limit: sessionLimit,
+      takeSession: (session) => deps.take(session),
       klick: (req) => ({ quelle: 'browser-ui', weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host) }),
       baum: baumVon,
     });

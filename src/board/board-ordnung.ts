@@ -68,7 +68,13 @@ export type OrdnungZeile = Basis &
         folge: string[];
         unsicher?: boolean;
       }
-    | { t: 'folge'; eltern: string; folge: string[] }
+    | {
+        t: 'folge';
+        eltern: string;
+        folge: string[];
+        /** The node that moved (only it loses "? prüfen" and the import mark; review O1 W1). */
+        knoten?: string;
+      }
     | { t: 'ablage'; ablage: string; knoten: string; ordner: string; entfernt?: boolean; unsicher?: boolean }
     | { t: 'bestaetigt'; key: string; tief?: boolean }
     | { t: 'abgelehnt'; key: string }
@@ -228,7 +234,7 @@ export function deriveOrdnung(zeilen: readonly OrdnungZeile[]): Ordnung {
       }
       case 'folge':
         folge.set(z.eltern, z.folge);
-        for (const k of z.folge) if (!imp) anfassen(k);
+        if (z.knoten && !imp) anfassen(z.knoten);
         break;
       case 'ablage': {
         if (z.entfernt) ablagen.delete(z.ablage);

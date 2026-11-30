@@ -158,10 +158,27 @@ describe('deriveOrdnung', () => {
       z({ t: 'ablage', ablage: 'l1', knoten: `karte:${U(1)}`, ordner: 'ordner:a' }),
       z({ t: 'ablage', ablage: 'l1', knoten: `karte:${U(1)}`, ordner: 'ordner:a', entfernt: true }),
       platz([`karte:${U(2)}`], 'ordner:a', { unsicher: true, herkunft: 'import' }),
-      z({ t: 'folge', eltern: 'ordner:a', folge: [`karte:${U(2)}`] }),
+      z({ t: 'folge', eltern: 'ordner:a', knoten: `karte:${U(2)}`, folge: [`karte:${U(2)}`] }),
     ]);
     expect(o.ablagen.size).toBe(0);
     expect(o.heimat.get(`karte:${U(2)}`)).toMatchObject({ unsicher: false, import: false });
+  });
+
+  it('review O1 W1: sorting one node keeps "? prüfen" and the import mark of its siblings', () => {
+    const imp = { unsicher: true, herkunft: 'import' };
+    const o = deriveOrdnung([
+      ordner('a', 'bereich:level'),
+      platz([`karte:${U(1)}`, `karte:${U(2)}`, `karte:${U(3)}`], 'ordner:a', imp),
+      z({
+        t: 'folge',
+        eltern: 'ordner:a',
+        knoten: `karte:${U(3)}`,
+        folge: [`karte:${U(1)}`, `karte:${U(3)}`, `karte:${U(2)}`],
+      }),
+    ]);
+    expect(o.heimat.get(`karte:${U(3)}`)).toMatchObject({ unsicher: false, import: false });
+    expect(o.heimat.get(`karte:${U(1)}`)).toMatchObject({ unsicher: true, import: true });
+    expect(o.heimat.get(`karte:${U(2)}`)).toMatchObject({ unsicher: true, import: true });
   });
 
   it('lines: foreign ones are skipped; names and keys', () => {

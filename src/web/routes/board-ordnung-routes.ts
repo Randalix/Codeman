@@ -14,7 +14,8 @@
  *   POST /api/board/projekt/:projekt/ordnung/ordner/:key/wieder
  *   GET  /api/board/projekt/:projekt/ordnung/verlauf?knoten=&limit=&vor=
  *
- * Every write accepts `rueck` (the line it takes back, Strg+Z) and `gruppe`. Rights: Joe (the board
+ * Every write accepts `rueck` (the line it takes back, Strg+Z) and `gruppe`, and answers the ids of
+ * the lines it wrote (`zeilen`). Rights: Joe (the board
  * UI's click) and the coordinator anywhere; a lead where every area touched is its own (the
  * order area of a node is its root in the tree without folders, W2); folders above the areas and
  * the pseudo roots only Joe and the coordinator; any other session 403 (W3b, no pre-sort session in
@@ -44,6 +45,7 @@ import {
   type OrdnungZeile,
 } from '../../board/board-ordnung.js';
 import type { BoardAutor, PunktKlick, Rolle } from '../../board/board-punkte.js';
+import { BoardRateLimiter } from '../../board/board-store.js';
 import { BOARD_UPDATED_EVENT, storeError } from './board-routes.js';
 
 type Wer = { joe: true } | { session: string; autor: BoardAutor };
@@ -54,8 +56,10 @@ export interface OrdnungRouteDeps {
   wer: (req: FastifyRequest) => Wer | null;
   /** The role for these areas; an area null (above the areas, no area) leaves a lead a plain agent. */
   rolleIn: (p: BoardProject, w: Wer, bereiche: (string | null | undefined)[]) => Rolle;
-  /** One budget step (Joe's click budget, or the session's). */
-  limit: (w: Wer) => boolean;
+  /** A session's budget step (shared with its other board writes). */
+  takeSession: (session: string) => boolean;
+  /** Joe's own budget for the order, per way (review O1 W2); default 300 per 10 minutes. */
+  limiter?: BoardRateLimiter;
   klick: (req: FastifyRequest) => PunktKlick;
   /** The tree; with `ordnung` as it shows, without as the tree puts every node by default. */
   baum: (p: BoardProject, ordnung?: Ordnung) => Promise<Baum | null>;
@@ -68,6 +72,8 @@ interface Lage {
   parent: Map<string, string>;
   /** The tree as shown: the children of every node (and 'wurzel'), in order. */
   kinder: Map<string, string[]>;
+  /** The tree as shown: how many rows lie in each node (groups of finished cards included). */
+  inhalt: Map<string, number>;
   roots: Set<string>;
   o: Ordnung;
 }
@@ -92,6 +98,22 @@ const listbar = (k: BaumKnoten): boolean =>
 
 export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort, deps: OrdnungRouteDeps): void {
   const base = '/api/board/projekt/:projekt/ordnung';
+  const limiter = deps.limiter ?? new BoardRateLimiter(300, 10 * 60_000);
+  /** Joe sorts in long runs: an own budget per way, Strg+Z free; a session pays as for every write. */
+  const budget = (req: FastifyRequest, w: Wer, rueck: boolean): boolean =>
+    'joe' in w
+      ? rueck || limiter.take(`ordnung:browser-ui:${deps.klick(req).weg ?? 'lokal'}`)
+      : deps.takeSession(w.session);
+  /** One write at a time per project: check and append see the same state (review O1 K1). */
+  const kette = new Map<string, Promise<unknown>>();
+  const nacheinander = <T>(projekt: string, fn: () => Promise<T>): Promise<T> => {
+    const jetzt = (kette.get(projekt) ?? Promise.resolve()).then(fn, fn);
+    kette.set(
+      projekt,
+      jetzt.catch(() => undefined)
+    );
+    return jetzt;
+  };
 
   const lageVon = async (p: BoardProject): Promise<Lage> => {
     const o = deps.ordnung.ordnung(p.key);
@@ -109,8 +131,10 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     };
     for (const w of roh.wurzeln) walk(w, 'wurzel', w.id.slice('bereich:'.length));
     const kinder = new Map<string, string[]>([['wurzel', gezeigt.wurzeln.filter(listbar).map((k) => k.id)]]);
+    const inhalt = new Map<string, number>();
     const kids = (k: BaumKnoten) => {
       if (k.art === 'karte' && !k.haupt) return;
+      if (!inhalt.has(k.id)) inhalt.set(k.id, k.kinder.filter((c) => !c.id.startsWith('heim:')).length);
       if (!kinder.has(k.id))
         kinder.set(
           k.id,
@@ -119,7 +143,7 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
       for (const c of k.kinder) kids(c);
     };
     for (const w of gezeigt.wurzeln) kids(w);
-    return { root, parent, kinder, roots: new Set(roh.wurzeln.map((w) => w.id)), o };
+    return { root, parent, kinder, inhalt, roots: new Set(roh.wurzeln.map((w) => w.id)), o };
   };
 
   /** A standing folder, else 404/409. */
@@ -206,7 +230,7 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
       case 'platz':
         return [...z.knoten, ...(z.heimat ? [z.heimat] : [])];
       case 'folge':
-        return [z.eltern];
+        return [z.eltern, ...(z.knoten ? [z.knoten] : [])];
       case 'ablage':
         return [z.knoten, z.ordner, `ablage:${z.ablage}`];
       default:
@@ -255,31 +279,36 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
       if (deps.ordnung.bytes(p.key) >= MAX_ORDNUNG_BYTES)
         return fail(507, 'ordnung.jsonl ist voll (20 MB), sie wird erst verdichtet');
       try {
-        const l = await lageVon(p);
-        const r = tu({ p, w, l, body, params });
-        if (typeof body.rueck === 'string') {
-          const ziel = deps.ordnung.zeilen(p.key).find((z) => z.id === body.rueck);
-          const mein = new Set(r.zeilen.flatMap((z) => beruehrt(z as OrdnungZeile)));
-          if (!ziel || !beruehrt(ziel).some((x) => mein.has(x)))
-            return fail(400, 'rueck: keine Zeile mit demselben Knoten');
-        }
-        if (!deps.limit(w)) return fail(429, 'Zu viele Schreibzugriffe, bitte kurz warten.');
-        const ts = new Date().toISOString();
-        const autor = 'joe' in w ? null : w.autor;
-        const gruppe = typeof body.gruppe === 'string' ? body.gruppe : r.zeilen.length > 1 ? randomUUID() : undefined;
-        for (const z of r.zeilen)
-          deps.ordnung.append(p.key, {
-            v: 1,
-            id: randomUUID(),
-            ts,
-            autor,
-            ...('joe' in w ? { klick: deps.klick(req) } : {}),
-            ...(typeof body.rueck === 'string' ? { rueck: body.rueck } : {}),
-            ...(gruppe ? { gruppe } : {}),
-            ...z,
-          } as OrdnungZeile);
-        ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, ordnung: true });
-        return { success: true, data: r.data ?? {} };
+        return await nacheinander(p.key, async () => {
+          const l = await lageVon(p);
+          const r = tu({ p, w, l, body, params });
+          if (typeof body.rueck === 'string') {
+            const ziel = deps.ordnung.zeilen(p.key).find((z) => z.id === body.rueck);
+            const mein = new Set(r.zeilen.flatMap((z) => beruehrt(z as OrdnungZeile)));
+            if (!ziel || !beruehrt(ziel).some((x) => mein.has(x)))
+              return fail(400, 'rueck: keine Zeile mit demselben Knoten');
+          }
+          if (!budget(req, w, typeof body.rueck === 'string'))
+            return fail(429, 'Zu viele Schreibzugriffe, bitte kurz warten.');
+          const ts = new Date().toISOString();
+          const autor = 'joe' in w ? null : w.autor;
+          const gruppe = typeof body.gruppe === 'string' ? body.gruppe : r.zeilen.length > 1 ? randomUUID() : undefined;
+          const ids: string[] = [];
+          for (const z of r.zeilen)
+            deps.ordnung.append(p.key, {
+              v: 1,
+              id: ids[ids.push(randomUUID()) - 1],
+              ts,
+              autor,
+              ...('joe' in w ? { klick: deps.klick(req) } : {}),
+              ...(typeof body.rueck === 'string' ? { rueck: body.rueck } : {}),
+              ...(gruppe ? { gruppe } : {}),
+              ...z,
+            } as OrdnungZeile);
+          ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, ordnung: true });
+          // The ids of the lines written: the client's Strg+Z names the first as `rueck`.
+          return { success: true, data: { ...(r.data ?? {}), zeilen: ids } };
+        });
       } catch (err) {
         if (err instanceof Fehler) return fail(err.code, err.message);
         return storeError(err, reply);
@@ -320,7 +349,12 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     const zeilen: Neu[] = [{ t: 'ordner', key, name, eltern: e, vorschlag: false }];
     if (body.index !== undefined) {
       const von = e ?? 'wurzel';
-      zeilen.push({ t: 'folge', eltern: von, folge: neueFolge(l, von, [`ordner:${key}`], body.index) });
+      zeilen.push({
+        t: 'folge',
+        eltern: von,
+        knoten: `ordner:${key}`,
+        folge: neueFolge(l, von, [`ordner:${key}`], body.index),
+      });
     }
     return { zeilen, data: { key } };
   });
@@ -394,7 +428,8 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     // W3d: a point's children are sorted by the lead of the point's area.
     const bereich = e === 'wurzel' ? null : bereichVon(l, e);
     darf(p, w, [e.startsWith('bereich:') ? e.slice(8) : bereich], 'Sortieren');
-    return { zeilen: [{ t: 'folge', eltern: e, folge: neueFolge(l, e, [body.knoten as string], body.index) }] };
+    const knoten = body.knoten as string;
+    return { zeilen: [{ t: 'folge', eltern: e, knoten, folge: neueFolge(l, e, [knoten], body.index) }] };
   });
 
   const ablageVon = (l: Lage, id: string) => {
@@ -421,7 +456,12 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     const ablage = randomUUID();
     const zeilen: Neu[] = [{ t: 'ablage', ablage, knoten, ordner }];
     if (body.index !== undefined)
-      zeilen.push({ t: 'folge', eltern: ordner, folge: neueFolge(l, ordner, [`ablage:${ablage}`], body.index) });
+      zeilen.push({
+        t: 'folge',
+        eltern: ordner,
+        knoten: `ablage:${ablage}`,
+        folge: neueFolge(l, ordner, [`ablage:${ablage}`], body.index),
+      });
     return { zeilen, data: { ablage } };
   });
 
@@ -435,7 +475,12 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     if (ordner !== a.ordner) ablageFrei(l, a.knoten, ordner);
     const zeilen: Neu[] = [{ t: 'ablage', ablage: a.id, knoten: a.knoten, ordner }];
     if (body.index !== undefined)
-      zeilen.push({ t: 'folge', eltern: ordner, folge: neueFolge(l, ordner, [`ablage:${a.id}`], body.index) });
+      zeilen.push({
+        t: 'folge',
+        eltern: ordner,
+        knoten: `ablage:${a.id}`,
+        folge: neueFolge(l, ordner, [`ablage:${a.id}`], body.index),
+      });
     return { zeilen };
   });
 
@@ -472,11 +517,8 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     const f = ordnerVon(l, params.key ?? '');
     darfAufloesen(p, w, f);
     const id = f.id;
-    const voll =
-      [...l.o.heimat.values()].some((h) => h.heimat === id) ||
-      [...l.o.ordner.values()].some((x) => !x.weg && x.eltern === id) ||
-      [...l.o.ablagen.values()].some((a) => a.ordner === id);
-    if (voll) nein(409, `Ordner ${f.name} ist nicht leer`);
+    // Empty as shown (review O1 K2): a home that is a conflict today or a link to a gone node is no content.
+    if ((l.inhalt.get(id) ?? 0) > 0) nein(409, `Ordner ${f.name} ist nicht leer`);
     return { zeilen: [{ t: 'aufgeloest', key: f.key }] };
   });
 
@@ -485,6 +527,7 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
     if (!f) return nein(404, `Ordner ${params.key} gibt es nicht`);
     if (!f.aufgeloest) nein(409, `Ordner ${f.name} ist nicht aufgelöst`);
     darfAufloesen(p, w, f);
+    nameFrei(l, f.eltern, f.name, f.key);
     return { zeilen: [{ t: 'wieder', key: f.key }] };
   });
 
