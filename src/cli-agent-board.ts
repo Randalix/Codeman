@@ -25,9 +25,9 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { join, resolve as resolvePath } from 'node:path';
+import { join, resolve as resolvePath, sep } from 'node:path';
 import type { Command } from 'commander';
 import { describeFailure, type AgentDeps, type RequestOptions } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
@@ -1017,6 +1017,302 @@ export async function agentBoardPunkt(
     );
     for (const w of d.warnungen ?? []) deps.io.out(`${GLYPH.warn} ${w}`);
   }
+  return BOARD_EXIT.ok;
+}
+
+/** `board weg`: write a path through the project tree, or take it back (`board weg <key> -`). */
+export async function agentBoardWeg(
+  deps: AgentDeps,
+  o: {
+    key: string;
+    name: string;
+    projekt?: string;
+    /** In the order given; a side trip names the step it returns from by standing after it. */
+    schritte: { knoten: string; abstecher?: boolean }[];
+    ziel?: string;
+  }
+): Promise<number> {
+  const key = o.key.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(key))
+    return failWith(deps, `${o.key}: a-z, 0-9, _ -, höchstens 40 Zeichen, z.B. grundkurs-verkehr`, BOARD_EXIT.refused);
+  const loeschen = o.name.trim() === '-';
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const base = `/api/board/projekt/${encodeURIComponent(pr.projekt)}/weg`;
+  if (loeschen) {
+    if (o.schritte.length || o.ziel)
+      return failWith(deps, '`board weg <key> -` nimmt keine Schritte', BOARD_EXIT.refused);
+    const r = await deps.request(deps.ctx, { method: 'POST', path: base, body: { key, loesch: true } });
+    if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+    if (deps.json) deps.io.out(JSON.stringify(r.json.data));
+    else deps.io.out(`${GLYPH.ok} Weg ${key} weggenommen (${pr.projekt})`);
+    return BOARD_EXIT.ok;
+  }
+  if (o.schritte.length < 2)
+    return failWith(deps, 'mindestens zwei --schritt (ein --abstecher zählt mit)', BOARD_EXIT.refused);
+  const body: Record<string, unknown> = {
+    key,
+    name: o.name.replace(/\s+/g, ' ').trim(),
+    schritte: o.schritte.map((s) => ({ knoten: s.knoten, ...(s.abstecher ? { abstecher: true } : {}) })),
+  };
+  if (o.ziel) body.ziel = o.ziel;
+  const r = await deps.request(deps.ctx, { method: 'POST', path: base, body });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  const d = r.json.data as { key: string; name: string; schritte: number; ziel: string | null; neu: boolean };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else
+    deps.io.out(
+      `${GLYPH.ok} ${d.neu ? 'Weg angelegt' : 'Weg aktualisiert'}: ${d.key} „${d.name}“, ${d.schritte} Schritte${d.ziel ? `, Ziel ${d.ziel}` : ''} (${pr.projekt})`
+    );
+  return BOARD_EXIT.ok;
+}
+
+/**
+ * The stretches of a level out of the generator's `L<n>.level.json` (field `sections`): per section
+ * `von` = at.m, `bis` = at.m + len_m (metres along the track), `art` = gen.pattern (U, B, E; an
+ * unknown pattern stays as it is, at most 12 characters), `name` = id, `thema` from `themen`
+ * (pattern → point key; without it none). The board's own form ({von, bis, art, name?, thema?}, as a
+ * list or under `abschnitte`) is read as it is. Stretches that overlap are refused: nothing is sent.
+ */
+export function abschnitteAusBericht(
+  json: unknown,
+  themen: Readonly<Record<string, string>> = {}
+): { abschnitte: Record<string, unknown>[] } | { error: string } {
+  const obj = json && typeof json === 'object' && !Array.isArray(json) ? (json as Record<string, unknown>) : null;
+  const generator = obj && Array.isArray(obj.sections);
+  const liste = Array.isArray(json) ? json : generator ? obj!.sections : obj?.abschnitte;
+  if (!Array.isArray(liste))
+    return { error: 'Die Datei hat weder sections (Generator) noch abschnitte und ist auch keine Liste.' };
+  const out: Record<string, unknown>[] = [];
+  for (const [i, r] of liste.entries()) {
+    const o = r && typeof r === 'object' && !Array.isArray(r) ? (r as Record<string, unknown>) : {};
+    let von: unknown;
+    let bis: unknown;
+    let art: unknown;
+    let name: unknown;
+    if (generator) {
+      const m = (o.at as { m?: unknown } | undefined)?.m;
+      von = m;
+      bis = typeof m === 'number' && typeof o.len_m === 'number' ? m + o.len_m : undefined;
+      art = (o.gen as { pattern?: unknown } | undefined)?.pattern;
+      name = o.id;
+    } else {
+      von = o.von;
+      bis = o.bis;
+      art = o.art;
+      name = o.name;
+    }
+    if (typeof von !== 'number' || typeof bis !== 'number' || typeof art !== 'string' || !art)
+      return {
+        error: generator
+          ? `Abschnitt ${i + 1}: at.m, len_m (Zahlen) und gen.pattern (Text) fehlen oder haben ein anderes Format.`
+          : `Abschnitt ${i + 1}: von, bis (Zahlen) und art (Text) fehlen oder haben ein anderes Format.`,
+      };
+    const thema = generator ? themen[art] : typeof o.thema === 'string' ? o.thema : undefined;
+    out.push({
+      von,
+      bis: Math.round(bis * 1000) / 1000,
+      art,
+      ...(typeof name === 'string' && name ? { name } : {}),
+      ...(thema ? { thema } : {}),
+    });
+  }
+  // No two stretches share ground (touching at a point is fine).
+  const sorted = [...out].sort((a, b) => (a.von as number) - (b.von as number));
+  for (let i = 1; i < sorted.length; i++) {
+    if ((sorted[i].von as number) < (sorted[i - 1].bis as number))
+      return {
+        error: `Die Abschnitte ${String(sorted[i - 1].name ?? sorted[i - 1].art)} (bis ${String(sorted[i - 1].bis)} m) und ${String(sorted[i].name ?? sorted[i].art)} (ab ${String(sorted[i].von)} m) überlappen sich. Es wurde nichts gesendet.`,
+      };
+  }
+  return { abschnitte: out };
+}
+
+/** `--thema U=brems-slalom,B=...`: pattern → point key. */
+export function parseThemaZuordnung(raw: string | undefined): Record<string, string> | { error: string } {
+  const out: Record<string, string> = {};
+  for (const part of (raw ?? '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)) {
+    const i = part.indexOf('=');
+    const art = part.slice(0, i).trim();
+    const key = part
+      .slice(i + 1)
+      .trim()
+      .toLowerCase();
+    if (i <= 0 || !art || !PUNKT_KEY_RE.test(key))
+      return { error: `--thema ${part}: so angeben: U=<punkt>,B=<punkt> (Muster=Punkt-Schlüssel)` };
+    out[art] = key;
+  }
+  return out;
+}
+
+/** `board abschnitte <level-key> --datei <bericht.json>`: the stretches of a level for the level's profile. */
+export async function agentBoardAbschnitte(
+  deps: AgentDeps,
+  o: { level: string; datei: string; projekt?: string; thema?: string; readFile?: (p: string) => string; cwd?: string }
+): Promise<number> {
+  const key = o.level.trim().toLowerCase();
+  if (!PUNKT_KEY_RE.test(key)) return failWith(deps, `${o.level}: der key des Levels, z.B. lv-07`, BOARD_EXIT.refused);
+  const abs = resolvePath(o.cwd ?? process.cwd(), o.datei);
+  let json: unknown;
+  try {
+    json = JSON.parse((o.readFile ?? ((x: string) => readFileSync(x, 'utf8')))(abs));
+  } catch (err) {
+    return failWith(deps, `${abs}: ${err instanceof Error ? err.message : String(err)}`, BOARD_EXIT.refused);
+  }
+  const themen = parseThemaZuordnung(o.thema);
+  if ('error' in themen) return failWith(deps, themen.error, BOARD_EXIT.refused);
+  const a = abschnitteAusBericht(json, themen);
+  if ('error' in a) return failWith(deps, `${abs}: ${a.error}`, BOARD_EXIT.refused);
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const r = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/meilenstein/${encodeURIComponent(key)}/abschnitte`,
+    body: { abschnitte: a.abschnitte },
+  });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  if (deps.json) deps.io.out(JSON.stringify(r.json.data));
+  else deps.io.out(`${GLYPH.ok} ${a.abschnitte.length} Abschnitte für ${key} gespeichert (${pr.projekt})`);
+  return BOARD_EXIT.ok;
+}
+
+/** Where the lead's wiki lives; the CLI reads it, the service never does. */
+export const WIKI_ROOT = '/home/j/wiki';
+const WIKI_AUSZUG_MAX = 4000;
+const WIKI_DATEI_MAX = 2 * 1024 * 1024;
+
+export interface WikiAuszugDaten {
+  pfad: string;
+  abschnitt: string;
+  text: string;
+  sha256: string;
+  mtime: string;
+  seitenStatus?: string;
+  gekuerzt: boolean;
+}
+
+/**
+ * One section of a wiki page: `<pfad>#<abschnitt>` below `root`. The page must be a real file
+ * under the real root (symlinks are resolved, `..` is refused), nothing is written. The section
+ * runs from its heading to the next heading of the same or a higher level, at most 4000 characters.
+ */
+export function leseWikiAuszug(root: string, ref: string): WikiAuszugDaten | { error: string } {
+  const hash = ref.indexOf('#');
+  const pfad = (hash < 0 ? ref : ref.slice(0, hash)).trim();
+  const abschnitt = hash < 0 ? '' : ref.slice(hash + 1).trim();
+  if (
+    !pfad ||
+    pfad.startsWith('/') ||
+    pfad.includes('\\') ||
+    pfad.split('/').some((x) => x === '..' || x === '.' || x === '')
+  )
+    return { error: `${pfad || '(leer)'}: der Pfad ist relativ zum Wiki, ohne .. und ohne leere Teile` };
+  // eslint-disable-next-line no-control-regex -- refusing control characters is the point
+  if (/[\u0000-\u001f\u007f]/.test(pfad) || !/\.md$/i.test(pfad))
+    return { error: `${pfad}: eine Markdown-Seite (.md)` };
+  let echt: string;
+  let wurzel: string;
+  try {
+    wurzel = realpathSync(root);
+    echt = realpathSync(join(root, pfad));
+  } catch {
+    return { error: `${pfad}: die Seite gibt es nicht` };
+  }
+  if (echt !== wurzel && !echt.startsWith(wurzel + sep)) return { error: `${pfad}: liegt nicht unter ${root}` };
+  const st = statSync(echt);
+  if (!st.isFile() || st.size > WIKI_DATEI_MAX) return { error: `${pfad}: keine Datei oder größer als 2 MB` };
+  const roh = readFileSync(echt);
+  const sha256 = createHash('sha256').update(roh).digest('hex');
+  let seite = roh.toString('utf8').replace(/\r\n/g, '\n');
+  let seitenStatus: string | undefined;
+  const fm = /^---\n([\s\S]*?)\n---\n?/.exec(seite);
+  if (fm) {
+    const m = /^status:\s*(.+)$/im.exec(fm[1]);
+    if (m)
+      seitenStatus = m[1]
+        .trim()
+        .replace(/^["']|["']$/g, '')
+        .slice(0, 60);
+    seite = seite.slice(fm[0].length);
+  }
+  const zeilen = seite.split('\n');
+  let von = 0;
+  let stufe = 0;
+  if (abschnitt) {
+    const gesucht = abschnitt.toLowerCase();
+    let inCode = false;
+    const idx = zeilen.findIndex((z) => {
+      if (/^\s*```/.test(z)) inCode = !inCode;
+      const m = !inCode && /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(z);
+      return !!m && m[2].trim().toLowerCase() === gesucht;
+    });
+    if (idx < 0) {
+      const uebersicht = zeilen
+        .filter((z) => /^#{1,6}\s/.test(z))
+        .slice(0, 10)
+        .map((z) => z.replace(/^#+\s+/, ''));
+      return { error: `${pfad}: keine Überschrift „${abschnitt}“ (vorhanden: ${uebersicht.join(' | ') || 'keine'})` };
+    }
+    von = idx + 1;
+    stufe = /^(#+)/.exec(zeilen[idx])![1].length;
+  }
+  let bis = zeilen.length;
+  let inCode = false;
+  for (let i = von; i < zeilen.length; i++) {
+    if (/^\s*```/.test(zeilen[i])) inCode = !inCode;
+    const m = !inCode && /^(#{1,6})\s/.exec(zeilen[i]);
+    if (m && stufe > 0 && m[1].length <= stufe) {
+      bis = i;
+      break;
+    }
+  }
+  let text = zeilen.slice(von, bis).join('\n').trim();
+  if (!text) return { error: `${pfad}${abschnitt ? `#${abschnitt}` : ''}: der Abschnitt ist leer` };
+  let gekuerzt = false;
+  if (text.length > WIKI_AUSZUG_MAX) {
+    const cut = text.slice(0, WIKI_AUSZUG_MAX);
+    const absatz = cut.lastIndexOf('\n\n');
+    text = (absatz > WIKI_AUSZUG_MAX / 2 ? cut.slice(0, absatz) : cut).trimEnd();
+    gekuerzt = true;
+  }
+  return {
+    pfad,
+    abschnitt,
+    text,
+    sha256,
+    mtime: new Date(st.mtimeMs).toISOString(),
+    ...(seitenStatus ? { seitenStatus } : {}),
+    gekuerzt,
+  };
+}
+
+/** `board wiki-auszug <punkt-key> <pfad>#<abschnitt>`: put a section of a wiki page on a point (the lead's CLI reads the page). */
+export async function agentBoardWikiAuszug(
+  deps: AgentDeps,
+  o: { punkt: string; ref: string; projekt?: string; wikiRoot?: string }
+): Promise<number> {
+  const key = o.punkt.trim().toLowerCase();
+  if (!PUNKT_KEY_RE.test(key))
+    return failWith(deps, `${o.punkt}: der key des Punkts, z.B. brems-slalom`, BOARD_EXIT.refused);
+  const a = leseWikiAuszug(o.wikiRoot ?? WIKI_ROOT, o.ref);
+  if ('error' in a) return failWith(deps, a.error, BOARD_EXIT.refused);
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const { gekuerzt, ...body } = a;
+  const r = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/meilenstein/${encodeURIComponent(key)}/wiki`,
+    body,
+  });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  if (deps.json) deps.io.out(JSON.stringify({ ...(r.json.data as object), gekuerzt }));
+  else
+    deps.io.out(
+      `${GLYPH.ok} Wiki-Auszug ${a.pfad}${a.abschnitt ? `#${a.abschnitt}` : ''} auf ${key} gelegt (${a.text.length} Zeichen, Stand ${a.mtime.slice(0, 10)}${gekuerzt ? ', auf 4000 Zeichen gekürzt' : ''})`
+    );
   return BOARD_EXIT.ok;
 }
 
@@ -2050,6 +2346,88 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           json?: boolean;
         }
       ) => run(Boolean(opts.json), (deps) => agentBoardPunkt(deps, { key, name: words.join(' '), ...opts }))
+    );
+
+  // Steps keep the order they were typed in, whichever of the two options named them.
+  let schrittZaehler = 0;
+  const schrittSammler =
+    (abstecher: boolean) =>
+    (v: string, prev: { knoten: string; abstecher: boolean; n: number }[] = []) => [
+      ...prev,
+      { knoten: v, abstecher, n: schrittZaehler++ },
+    ];
+
+  board
+    .command('weg <key> <name...>')
+    .description(
+      "A path through the project tree: steps in order (--schritt, a side trip with --abstecher), optionally the goal it leads to (--ziel). `board weg <key> -` takes it back. Joe, the coordinator and the lead of every step's area write paths"
+    )
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option(
+      '--schritt <ref>',
+      'A step: punkt:<key>, bereich:<key>, karte:<uuid>, entscheid:<id> (repeatable, in order)',
+      schrittSammler(false)
+    )
+    .option(
+      '--abstecher <ref>',
+      'A side trip after the step before it (repeatable, in order with --schritt)',
+      schrittSammler(true)
+    )
+    .option('--ziel <ref>', 'What the path leads to, usually entscheid:<id> or bereich:<key>')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (
+        key: string,
+        words: string[],
+        opts: {
+          projekt?: string;
+          schritt?: { knoten: string; abstecher: boolean; n: number }[];
+          abstecher?: { knoten: string; abstecher: boolean; n: number }[];
+          ziel?: string;
+          json?: boolean;
+        }
+      ) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardWeg(deps, {
+            key,
+            name: words.join(' '),
+            projekt: opts.projekt,
+            ziel: opts.ziel,
+            schritte: [...(opts.schritt ?? []), ...(opts.abstecher ?? [])].sort((a, b) => a.n - b.n),
+          })
+        )
+    );
+
+  board
+    .command('abschnitte <level-key>')
+    .description(
+      'The stretches of a level (U, B, E, K, …) for its profile, from a report file: [{von, bis, art, name?, thema?}] in metres'
+    )
+    .requiredOption(
+      '--datei <L7.level.json>',
+      "The generator's level file (field sections: at.m, len_m, gen.pattern) or a list of {von, bis, art}; the board never reads a path, this CLI does"
+    )
+    .option(
+      '--thema <U=punkt,B=punkt>',
+      'Which topic a pattern is about, e.g. B=brems-slalom,U=ueberholzone (without it no stretch names a topic)'
+    )
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--json', 'Machine-readable output')
+    .action((level: string, opts: { datei: string; thema?: string; projekt?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) =>
+        agentBoardAbschnitte(deps, { level, datei: opts.datei, thema: opts.thema, projekt: opts.projekt })
+      )
+    );
+
+  board
+    .command('wiki-auszug <punkt-key> <seite>')
+    .description(
+      `A section of a wiki page for a point: <pfad>#<abschnitt> below ${WIKI_ROOT} (run by the lead where the wiki lives). The CLI reads the page; the board only stores the extract with its date`
+    )
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--json', 'Machine-readable output')
+    .action((punkt: string, seite: string, opts: { projekt?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardWikiAuszug(deps, { punkt, ref: seite, projekt: opts.projekt }))
     );
 
   board

@@ -38,6 +38,8 @@ import { klickWeg } from '../../board/board-leitplanke.js';
 import { fassungOf } from '../../board/board-thema.js';
 import { Themen } from '../../board/board-themen.js';
 import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
+import { normalizeWeg, type WegStore } from '../../board/board-wege.js';
+import { normalizeWiki } from '../../board/board-ms-info.js';
 import { BOARD_UPDATED_EVENT, clickOrigin, parentHeader, storeError, type BoardRouteDeps } from './board-routes.js';
 
 export function registerBoardPunkteRoutes(
@@ -46,6 +48,8 @@ export function registerBoardPunkteRoutes(
   deps: BoardRouteDeps & {
     punkte: PunktStore;
     entscheide?: EntscheidStore;
+    /** Paths and "Kenne ich" (v4b); their routes exist only when given. */
+    wege?: WegStore;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -345,7 +349,66 @@ export function registerBoardPunkteRoutes(
     return { w, p, b, rolle };
   };
 
+  /**
+   * A proposal from words (v4b, id `ber:<sha1>`): confirm it (a real relation line, origin berechnet,
+   * confirmed) or reject it (written down, it does not come back). Same rights as for any relation:
+   * Joe, the coordinator, a lead of the area of both ends (a card lies in its milestone's area, a
+   * card decision in its card's).
+   */
+  const bereichKnoten = async (p: BoardProject, ref: string, punkte: Punkt[]): Promise<string | null | undefined> => {
+    if (ref.startsWith('entscheid:')) {
+      const task = await themen.entscheidKarte(p, ref.slice('entscheid:'.length));
+      return task ? bereichVon(p, `karte:${task}`, punkte) : undefined;
+    }
+    return bereichVon(p, ref, punkte);
+  };
+  const berAktion = async (req: FastifyRequest, reply: FastifyReply, aktion: 'bestaetigen' | 'ablehnen') => {
+    const w = wer(req);
+    if (!w) return fail(reply, 403, ApiErrorCode.FORBIDDEN, 'Das geht vom Board aus oder mit einer Codeman-Session.');
+    const { projekt, id } = req.params as { projekt: string; id: string };
+    const p = projectOf(projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+    const v = (await themen.vorschlaege(p)).find((x) => x.id === id);
+    if (!v) return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Vorschlag ${id} gibt es nicht (mehr).`);
+    const punkte = punkteOf(p);
+    const rolle = rolleIn(p, w, [await bereichKnoten(p, v.von, punkte), await bereichKnoten(p, v.nach, punkte)]);
+    if (rolle === 'agent')
+      return fail(
+        reply,
+        403,
+        ApiErrorCode.FORBIDDEN,
+        `${aktion === 'ablehnen' ? 'Ablehnen' : 'Bestätigen'} dürfen Joe, der Koordinator und die Leitung des Bereichs.`
+      );
+    if (!sessionLimit(w))
+      return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Schreibzugriffe, bitte kurz warten.');
+    const autor = 'joe' in w ? null : w.autor;
+    try {
+      if (aktion === 'ablehnen') {
+        deps.punkte.ablehnen(p.key, { id: v.id, von: v.von, nach: v.nach, art: v.art, quelle: v.quelle }, autor);
+        ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, beziehung: v.id });
+        return { success: true, data: { abgelehnt: v.id } };
+      }
+      const neu = deps.punkte.addBeziehung(
+        p.key,
+        { von: v.von, nach: v.nach, art: v.art, herkunft: 'berechnet', quelle: v.quelle, warum: null },
+        autor
+      );
+      const r = deps.punkte.bestaetigen(p.key, neu.beziehung.id, autor);
+      ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, beziehung: r.id });
+      return { success: true, data: { beziehung: r } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  };
+
+  app.post(`${base}/beziehung/:id/ablehnen`, async (req, reply) => {
+    if (!(req.params as { id: string }).id.startsWith('ber:'))
+      return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'Ablehnen gibt es nur für Vorschläge (ber:<id>).');
+    return berAktion(req, reply, 'ablehnen');
+  });
+
   app.post(`${base}/beziehung/:id/bestaetigen`, async (req, reply) => {
+    if ((req.params as { id: string }).id.startsWith('ber:')) return berAktion(req, reply, 'bestaetigen');
     const e = await eigene(req, reply);
     if ('out' in e) return e.out;
     if (e.rolle === 'agent')
@@ -361,6 +424,178 @@ export function registerBoardPunkteRoutes(
     ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: e.p.key, beziehung: r.id });
     return { success: true, data: { beziehung: r } };
   });
+
+  // --- v4b: paths through the tree, "Kenne ich", wiki extracts ---------------------------------
+
+  const wegeStore = deps.wege;
+  if (wegeStore) {
+    app.get(`${base}/wege`, async (req, reply) => {
+      const p = projectOf((req.params as { projekt: string }).projekt);
+      if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+      const liste = wegeStore.wege(p.key);
+      const anzeige = await themen.knotenAnzeige(p, [
+        ...new Set(liste.flatMap((x) => x.schritte.map((s) => s.knoten))),
+      ]);
+      return {
+        success: true,
+        data: liste.map((x) => ({
+          key: x.key,
+          name: x.name,
+          ziel: x.ziel,
+          schritte: x.schritte.map((s) => ({
+            knoten: s.knoten,
+            abstecher: s.abstecher === true,
+            name: anzeige.get(s.knoten)?.name ?? s.knoten,
+            art: anzeige.get(s.knoten)?.art ?? null,
+          })),
+        })),
+      };
+    });
+
+    // Write a path, or take it back ({key, loesch: true}): Joe, the coordinator, or the lead of the area of EVERY step.
+    app.post(`${base}/weg`, async (req, reply) => {
+      const w = wer(req);
+      if (!w) return fail(reply, 403, ApiErrorCode.FORBIDDEN, 'Wege legen Joe im Board oder eine Codeman-Session an.');
+      const p = projectOf((req.params as { projekt: string }).projekt);
+      if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const punkte = punkteOf(p);
+      const autor = 'joe' in w ? null : w.autor;
+      if (b.loesch === true) {
+        const key = typeof b.key === 'string' ? b.key.trim().toLowerCase() : '';
+        const alt = wegeStore.wege(p.key).find((x) => x.key === key);
+        if (!alt) return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Weg ${key || '(leer)'} gibt es nicht.`);
+        const rolle = rolleIn(p, w, await Promise.all(alt.schritte.map((s) => bereichKnoten(p, s.knoten, punkte))));
+        if (rolle === 'agent')
+          return fail(
+            reply,
+            403,
+            ApiErrorCode.FORBIDDEN,
+            'Wegnehmen dürfen Joe, der Koordinator und die Leitung des Bereichs aller Schritte.'
+          );
+        if (!sessionLimit(w))
+          return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Schreibzugriffe, bitte kurz warten.');
+        wegeStore.loescheWeg(p.key, key, autor);
+        ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, weg: key });
+        return { success: true, data: { key, geloescht: true } };
+      }
+      const n = normalizeWeg(b, await themen.knotenPruefer(p));
+      if ('error' in n) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, n.error);
+      const enden = [...n.schritte.map((s) => s.knoten), ...(n.ziel ? [n.ziel] : [])];
+      const rolle = rolleIn(p, w, await Promise.all(enden.map((k) => bereichKnoten(p, k, punkte))));
+      if (rolle === 'agent')
+        return fail(
+          reply,
+          403,
+          ApiErrorCode.FORBIDDEN,
+          'Wege legen Joe, der Koordinator und die Leitung des Bereichs aller Schritte an.'
+        );
+      if (!sessionLimit(w))
+        return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Schreibzugriffe, bitte kurz warten.');
+      try {
+        const r = wegeStore.setWeg(p.key, n, autor);
+        ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, weg: n.key });
+        return {
+          success: true,
+          data: { key: n.key, name: n.name, schritte: n.schritte.length, ziel: n.ziel, neu: r.neu },
+        };
+      } catch (err) {
+        return storeError(err, reply);
+      }
+    });
+
+    app.get(`${base}/kenne`, async (req, reply) => {
+      const p = projectOf((req.params as { projekt: string }).projekt);
+      if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+      return { success: true, data: wegeStore.kenne(p.key) };
+    });
+
+    // "Kenne ich": only Joe's browser click, with its own budget per way (as "Stimmt so").
+    app.post(`${base}/kenne`, async (req, reply) => {
+      if (parentHeader(req) || clickOrigin(req) !== 'browser-ui')
+        return fail(reply, 403, ApiErrorCode.FORBIDDEN, 'Das „Kenne ich“ gibt nur Joe im Browser.');
+      const p = projectOf((req.params as { projekt: string }).projekt);
+      if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+      const b = (req.body ?? {}) as { knoten?: unknown; an?: unknown };
+      if (typeof b.an !== 'boolean') return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'an: true oder false.');
+      const n = normRef(b.knoten, true);
+      if ('error' in n || n.ref.startsWith('wiki:'))
+        return fail(
+          reply,
+          400,
+          ApiErrorCode.INVALID_INPUT,
+          'knoten: punkt:<key>, bereich:<key>, karte:<uuid> oder entscheid:<id>.'
+        );
+      const z = (await themen.knotenPruefer(p))(n.ref);
+      if ('error' in z) return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Knoten ${n.ref} gibt es nicht.`);
+      const weg = klickWeg(req.raw.socket.remoteAddress, req.headers.host);
+      if (!!wegeStore.kenne(p.key)[z.ref] !== b.an) {
+        if (!deps.take(`kenne:browser-ui:${weg}`))
+          return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Klicks auf dem Board, bitte kurz warten.');
+        wegeStore.setKenne(p.key, z.ref, b.an, weg);
+        ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, kenne: z.ref });
+      }
+      return { success: true, data: { knoten: z.ref, an: b.an } };
+    });
+  }
+
+  // A section of a wiki page the lead put on a point (the CLI read the page; the service never reads the wiki).
+  if (deps.msInfo) {
+    const msInfo = deps.msInfo;
+    app.post(`${base}/meilenstein/:key/wiki`, async (req, reply) => {
+      const w = wer(req);
+      if (!w || 'joe' in w)
+        return fail(
+          reply,
+          403,
+          ApiErrorCode.FORBIDDEN,
+          'Wiki-Auszüge legt die Leitung mit der CLI ab (codeman agent board wiki-auszug).'
+        );
+      const { projekt, key } = req.params as { projekt: string; key: string };
+      const p = projectOf(projekt);
+      if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+      if (!PUNKT_KEY_RE.test(key) || !(await deps.service.meilensteinOf(p.key, key)))
+        return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Punkt ${key} mit Steckbrief gibt es im Projekt nicht.`);
+      const punkte = punkteOf(p);
+      // Rights as for points: the coordinator, or the lead of the point's area.
+      const rolle = rolleIn(p, w, [bereichVonPunkt(key, punkte)]);
+      if (rolle === 'agent')
+        return fail(
+          reply,
+          403,
+          ApiErrorCode.FORBIDDEN,
+          'Wiki-Auszüge legen der Koordinator und die Leitung des Bereichs ab.'
+        );
+      const n = normalizeWiki(req.body);
+      if ('error' in n) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, n.error);
+      const ziel = normRef(`wiki:${n.pfad}`, true);
+      if ('error' in ziel) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, ziel.error);
+      if (!sessionLimit(w))
+        return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Schreibzugriffe, bitte kurz warten.');
+      try {
+        const e = msInfo.appendWiki({ projekt: p.key, key, wiki: n, autor: w.autor });
+        const bz = deps.punkte.addBeziehung(
+          p.key,
+          {
+            von: `punkt:${key}`,
+            nach: ziel.ref,
+            art: 'bezieht_sich_auf',
+            herkunft: herkunftFuer(rolle, false),
+            quelle: 'Wiki-Auszug',
+            warum: null,
+          },
+          w.autor
+        );
+        ctx.broadcast(BOARD_UPDATED_EVENT, { meilenstein: `${p.key}/${key}` });
+        return {
+          success: true,
+          data: { id: e.id, projekt: p.key, key, pfad: n.pfad, abschnitt: n.abschnitt, beziehungNeu: bz.neu },
+        };
+      } catch (err) {
+        return storeError(err, reply);
+      }
+    });
+  }
 
   app.delete(`${base}/beziehung/:id`, async (req, reply) => {
     const e = await eigene(req, reply);

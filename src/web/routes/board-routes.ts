@@ -72,6 +72,7 @@ import { deriveFlow } from '../../board/board-flow.js';
 import { cardProjekt } from '../../board/board-projects.js';
 import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
 import { startPunkte } from '../../board/board-punkte.js';
+import type { WegStore } from '../../board/board-wege.js';
 import { deriveKarte } from '../../board/board-karte.js';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
@@ -109,6 +110,8 @@ export interface BoardRouteDeps {
   entscheide?: EntscheidStore;
   /** Points and relations per project; their routes exist only when given. */
   punkte?: PunktStore;
+  /** Paths through the project tree and "Kenne ich" (v4b); their routes exist only when given. */
+  wege?: WegStore;
   /** bezug → decisions, clicks, answers and relations per project (Block 7). */
   index?: BoardIndex;
 }

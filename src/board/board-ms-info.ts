@@ -119,6 +119,130 @@ export function normalizeFelder(
   return { felder: out };
 }
 
+/** One stretch of a level (v4b, §8): metres from the start, a kind letter, optionally a name and the topic it is about. */
+export interface MsAbschnitt {
+  von: number;
+  bis: number;
+  /** 'U' | 'B' | 'E' | 'K' or up to 12 characters of the report's own. */
+  art: string;
+  name?: string;
+  thema?: string;
+}
+
+export const MAX_ABSCHNITTE = 60;
+export const ABSCHNITT_ART_MAX = 12;
+export const ABSCHNITT_NAME_MAX = 60;
+
+/** The stretches of a level as sent, checked; `themen` (when given) are the topics a `thema` may name. */
+export function normalizeAbschnitte(
+  raw: unknown,
+  themen?: ReadonlySet<string>
+): { liste: MsAbschnitt[] } | { error: string } {
+  if (!Array.isArray(raw)) return { error: 'abschnitte: eine Liste von {von, bis, art, name?, thema?}' };
+  if (raw.length > MAX_ABSCHNITTE) return { error: `abschnitte: höchstens ${MAX_ABSCHNITTE}` };
+  const liste: MsAbschnitt[] = [];
+  for (const [i, r] of raw.entries()) {
+    const o = r && typeof r === 'object' && !Array.isArray(r) ? (r as Record<string, unknown>) : {};
+    const n = `abschnitt ${i + 1}`;
+    const von = typeof o.von === 'number' ? o.von : NaN;
+    const bis = typeof o.bis === 'number' ? o.bis : NaN;
+    if (!Number.isFinite(von) || !Number.isFinite(bis) || von < 0 || bis < von)
+      return { error: `${n}: von und bis sind Zahlen, 0 <= von <= bis` };
+    const art = typeof o.art === 'string' ? o.art.trim() : '';
+    if (!art || art.length > ABSCHNITT_ART_MAX || /[\n\r\t]/.test(art))
+      return { error: `${n}: art ist U, B, E, K oder höchstens ${ABSCHNITT_ART_MAX} Zeichen in einer Zeile` };
+    const a: MsAbschnitt = { von, bis, art };
+    if (o.name !== undefined && o.name !== null && o.name !== '') {
+      const name = typeof o.name === 'string' ? o.name.replace(/\s+/g, ' ').trim() : '';
+      if (!name || name.length > ABSCHNITT_NAME_MAX)
+        return { error: `${n}: name höchstens ${ABSCHNITT_NAME_MAX} Zeichen` };
+      a.name = name;
+    }
+    if (o.thema !== undefined && o.thema !== null && o.thema !== '') {
+      const t = typeof o.thema === 'string' ? o.thema.trim().toLowerCase() : '';
+      if (!/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(t)) return { error: `${n}: thema ist der key eines Punkts` };
+      if (themen && !themen.has(t)) return { error: `${n}: ${t} ist kein Thema im Projekt` };
+      a.thema = t;
+    }
+    liste.push(a);
+  }
+  return { liste };
+}
+
+/** A section of a wiki page the lead put on a topic (v4b, §9). The service never reads the wiki: this is what the CLI sent. */
+export interface MsWikiInput {
+  pfad: string;
+  abschnitt: string;
+  text: string;
+  sha256: string;
+  /** When the page was last changed (ISO). */
+  mtime: string;
+  seitenStatus?: string;
+}
+
+export const WIKI_TEXT_MAX = 4000;
+export const WIKI_PFAD_MAX = 300;
+export const WIKI_ABSCHNITT_MAX = 120;
+
+// eslint-disable-next-line no-control-regex -- refusing control characters is the point
+const STEUER_RE = /[\u0000-\u001f\u007f]/;
+
+export function normalizeWiki(raw: unknown): MsWikiInput | { error: string } {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const pfad = typeof o.pfad === 'string' ? o.pfad.trim() : '';
+  // eslint-disable-next-line no-control-regex -- refusing control characters is the point
+  if (!pfad || pfad.length > WIKI_PFAD_MAX || /[\u0000-\u001f\u007f]/.test(pfad))
+    return { error: `pfad: relativ zum Wiki, höchstens ${WIKI_PFAD_MAX} Zeichen` };
+  if (pfad.startsWith('/') || pfad.includes('\\') || pfad.split('/').some((x) => x === '..' || x === '.' || x === ''))
+    return { error: 'pfad: relativ, ohne .. und ohne leere Teile' };
+  const abschnitt = o.abschnitt === undefined || o.abschnitt === null ? '' : o.abschnitt;
+  // eslint-disable-next-line no-control-regex
+  if (typeof abschnitt !== 'string' || abschnitt.length > WIKI_ABSCHNITT_MAX || /[\u0000-\u001f\u007f]/.test(abschnitt))
+    return { error: `abschnitt: eine Überschrift, höchstens ${WIKI_ABSCHNITT_MAX} Zeichen` };
+  if (typeof o.text !== 'string' || !o.text.trim()) return { error: 'text: der Auszug fehlt' };
+  if (o.text.length > WIKI_TEXT_MAX) return { error: `text: höchstens ${WIKI_TEXT_MAX} Zeichen` };
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(o.text))
+    return { error: 'text: Steuerzeichen sind nicht erlaubt' };
+  if (typeof o.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(o.sha256)) return { error: 'sha256: 64 Hex-Zeichen' };
+  const t = typeof o.mtime === 'number' ? o.mtime : typeof o.mtime === 'string' ? Date.parse(o.mtime) : NaN;
+  if (!Number.isFinite(t) || t < 0) return { error: 'mtime: ISO-Zeit oder Millisekunden' };
+  const out: MsWikiInput = {
+    pfad,
+    abschnitt: abschnitt.trim(),
+    text: o.text,
+    sha256: o.sha256.toLowerCase(),
+    mtime: new Date(t).toISOString(),
+  };
+  if (o.seitenStatus !== undefined && o.seitenStatus !== null && o.seitenStatus !== '') {
+    if (typeof o.seitenStatus !== 'string' || o.seitenStatus.length > 60 || STEUER_RE.test(o.seitenStatus))
+      return { error: 'seitenStatus: höchstens 60 Zeichen in einer Zeile' };
+    out.seitenStatus = o.seitenStatus.trim();
+  }
+  return out;
+}
+
+export interface MsAbschnitteEntry {
+  v: 1;
+  art: 'abschnitte';
+  id: string;
+  ts: string;
+  projekt: string;
+  key: string;
+  liste: MsAbschnitt[];
+  autor: BoardAuthor;
+}
+
+export interface MsWikiEntry extends MsWikiInput {
+  v: 1;
+  art: 'wiki';
+  id: string;
+  ts: string;
+  projekt: string;
+  key: string;
+  autor: BoardAuthor;
+}
+
 function validKey(projekt: string, key: string): void {
   // A profile belongs to a point: its key is a point key (letters, digits, . _ -, up to 64), not an area key.
   if (!KEY_RE.test(projekt) || !PUNKT_KEY_RE.test(key)) throw new BoardInputError('projekt and milestone must be keys');
@@ -127,7 +251,12 @@ function validKey(projekt: string, key: string): void {
 interface Slot {
   size: number;
   mtimeMs: number;
+  /** The profile entries (art info): what every older reader sees. */
   entries: MsInfoEntry[];
+  abschnitte: MsAbschnitteEntry[];
+  wiki: MsWikiEntry[];
+  /** Every line of any kind (the file's entry limit counts them all). */
+  alle: number;
 }
 
 export class MsInfoStore {
@@ -223,6 +352,20 @@ export class MsInfoStore {
   }
 
   read(projekt: string, key: string): MsInfoEntry[] {
+    return this.slot(projekt, key)?.entries ?? [];
+  }
+
+  /** The level stretches lists (v4b), oldest first; the newest counts. */
+  readAbschnitte(projekt: string, key: string): MsAbschnitteEntry[] {
+    return this.slot(projekt, key)?.abschnitte ?? [];
+  }
+
+  /** The wiki extracts (v4b), oldest first. */
+  readWiki(projekt: string, key: string): MsWikiEntry[] {
+    return this.slot(projekt, key)?.wiki ?? [];
+  }
+
+  private slot(projekt: string, key: string): Slot | null {
     const file = this.fileOf(projekt, key);
     const ck = `${projekt}/${key}`;
     let st: { size: number; mtimeMs: number };
@@ -230,26 +373,74 @@ export class MsInfoStore {
       st = statSync(file);
     } catch {
       this.cache.delete(ck);
-      return [];
+      return null;
     }
-    const slot = this.cache.get(ck);
-    if (slot && slot.size === st.size && slot.mtimeMs === st.mtimeMs) return slot.entries;
-    const entries: MsInfoEntry[] = [];
+    const hit = this.cache.get(ck);
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit;
+    const slot: Slot = { size: st.size, mtimeMs: st.mtimeMs, entries: [], abschnitte: [], wiki: [], alle: 0 };
     for (const line of readFileSync(file, 'utf8').split('\n')) {
       if (!line.trim()) continue;
-      const e = parseMsLine(line, projekt, key);
-      if (e) entries.push(e);
+      const e = parseAnyLine(line, projekt, key);
+      if (!e) continue;
+      slot.alle++;
+      if (e.art === 'info') slot.entries.push(e);
+      else if (e.art === 'abschnitte') slot.abschnitte.push(e);
+      else slot.wiki.push(e);
     }
-    this.cache.set(ck, { size: st.size, mtimeMs: st.mtimeMs, entries });
-    return entries;
+    this.cache.set(ck, slot);
+    return slot;
+  }
+
+  /** Append a line of another kind; the limits are the file's own. */
+  private appendLine(projekt: string, key: string, line: MsAbschnitteEntry | MsWikiEntry): void {
+    const file = this.fileOf(projekt, key);
+    if ((this.slot(projekt, key)?.alle ?? 0) >= MAX_MS_ENTRIES)
+      throw new BoardInputError(`milestone has ${MAX_MS_ENTRIES} entries already`, 'full');
+    mkdirSync(this.dir(projekt), { recursive: true, mode: 0o700 });
+    appendFileSync(file, `${JSON.stringify(line)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
+    this.cache.delete(`${projekt}/${key}`);
+  }
+
+  appendAbschnitte(input: {
+    projekt: string;
+    key: string;
+    liste: MsAbschnitt[];
+    autor: BoardAuthor;
+  }): MsAbschnitteEntry {
+    const e: MsAbschnitteEntry = {
+      v: 1,
+      art: 'abschnitte',
+      id: randomUUID(),
+      ts: this.now().toISOString(),
+      projekt: input.projekt,
+      key: input.key,
+      liste: input.liste,
+      autor: { session: input.autor.session, name: input.autor.name.slice(0, 120) },
+    };
+    this.appendLine(input.projekt, input.key, e);
+    return e;
+  }
+
+  appendWiki(input: { projekt: string; key: string; wiki: MsWikiInput; autor: BoardAuthor }): MsWikiEntry {
+    const e: MsWikiEntry = {
+      v: 1,
+      art: 'wiki',
+      id: randomUUID(),
+      ts: this.now().toISOString(),
+      projekt: input.projekt,
+      key: input.key,
+      ...input.wiki,
+      autor: { session: input.autor.session, name: input.autor.name.slice(0, 120) },
+    };
+    this.appendLine(input.projekt, input.key, e);
+    return e;
   }
 
   append(input: MsInfoInput): MsInfoEntry {
     const file = this.fileOf(input.projekt, input.key);
     const e = buildEntry(input, randomUUID(), this.now().toISOString());
     if ('error' in e) throw new BoardInputError(e.error);
-    const existing = this.read(input.projekt, input.key);
-    if (existing.length >= MAX_MS_ENTRIES)
+    if ((this.slot(input.projekt, input.key)?.alle ?? 0) >= MAX_MS_ENTRIES)
       throw new BoardInputError(`milestone has ${MAX_MS_ENTRIES} entries already`, 'full');
     mkdirSync(this.dir(input.projekt), { recursive: true, mode: 0o700 });
     appendFileSync(file, `${JSON.stringify(e)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
@@ -303,6 +494,36 @@ function buildEntry(input: MsInfoInput, id: string, ts: string): MsInfoEntry | {
   if (teile) e.teile = teile;
   if (input.uebersteuert?.length) e.uebersteuert = input.uebersteuert.slice(0, 8).map((x) => x.slice(0, 80));
   return e;
+}
+
+/** A line of any kind of this file: a profile entry, a level stretches list, a wiki extract; null for anything else. */
+function parseAnyLine(
+  line: string,
+  projekt: string,
+  key: string
+): MsInfoEntry | MsAbschnitteEntry | MsWikiEntry | null {
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (!raw || raw.v !== 1 || raw.projekt !== projekt || raw.key !== key) return null;
+  if (raw.art === 'abschnitte' || raw.art === 'wiki') {
+    if (typeof raw.id !== 'string' || !UUID_RE.test(raw.id) || typeof raw.ts !== 'string') return null;
+    const a = raw.autor as Record<string, unknown> | undefined;
+    if (!a || typeof a.session !== 'string' || typeof a.name !== 'string') return null;
+    const autor = { session: a.session, name: a.name };
+    if (raw.art === 'abschnitte') {
+      const n = normalizeAbschnitte(raw.liste);
+      return 'error' in n
+        ? null
+        : { v: 1, art: 'abschnitte', id: raw.id, ts: raw.ts, projekt, key, liste: n.liste, autor };
+    }
+    const w = normalizeWiki(raw);
+    return 'error' in w ? null : { v: 1, art: 'wiki', id: raw.id, ts: raw.ts, projekt, key, ...w, autor };
+  }
+  return parseMsLine(line, projekt, key);
 }
 
 function parseMsLine(line: string, projekt: string, key: string): MsInfoEntry | null {

@@ -121,7 +121,7 @@ export function normRef(raw: unknown, alsZiel: boolean): { ref: string } | { err
 }
 
 /** One JSONL file, cached by size and mtime; a torn or foreign line is skipped. */
-class JsonlFile<T> {
+export class JsonlFile<T> {
   private slot: { size: number; mtimeMs: number; rows: T[] } | null = null;
   constructor(
     readonly file: string,
@@ -195,7 +195,7 @@ const isStimmtZeile = (x: unknown): x is StimmtZeile =>
   x.nutzer === 'joe';
 
 type BeziehungZeile =
-  | ({ v: 1 } & Omit<Beziehung, 'bestaetigt'>)
+  | ({ v: 1; abgelehnt?: true } & Omit<Beziehung, 'bestaetigt'>)
   | { v: 1; id: string; ts: string; loesch: string; autor: BoardAutor | null }
   | { v: 1; id: string; ts: string; bestaetigt: string; autor: BoardAutor | null };
 
@@ -521,6 +521,8 @@ export class PunktStore {
       else if ('bestaetigt' in z) {
         const b = out.get(z.bestaetigt);
         if (b) b.bestaetigt = { autor: z.autor, ts: z.ts };
+      } else if (z.abgelehnt === true) {
+        continue; // a rejected proposal (v4b): not a relation, see abgelehnt()
       } else if (z.herkunft === 'text') {
         continue; // text relations are derived when reading, never stored: a stored one is foreign
       } else
@@ -538,6 +540,34 @@ export class PunktStore {
         });
     }
     return [...out.values()];
+  }
+
+  /** The ids of the proposals a lead rejected (they are not proposed again). */
+  abgelehnt(projekt: string): Set<string> {
+    const out = new Set<string>();
+    for (const z of this.bezFile(projekt).rows()) if ('abgelehnt' in z && z.abgelehnt === true) out.add(z.id);
+    return out;
+  }
+
+  /** Write down that a proposal was rejected; it is no relation and never shows in the tree. */
+  ablehnen(
+    projekt: string,
+    v: { id: string; von: string; nach: string; art: string; quelle: string | null },
+    autor: BoardAutor | null
+  ): void {
+    this.bezFile(projekt).append({
+      v: 1,
+      id: v.id,
+      ts: this.now().toISOString(),
+      von: v.von,
+      nach: v.nach,
+      art: v.art,
+      herkunft: 'berechnet',
+      quelle: v.quelle,
+      warum: null,
+      autor,
+      abgelehnt: true,
+    });
   }
 
   /** Relations touching a reference (as von or nach). */
