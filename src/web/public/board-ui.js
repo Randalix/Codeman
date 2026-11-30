@@ -286,6 +286,7 @@ Object.assign(CodemanApp.prototype, {
       /* blocked storage: applies to this page only */
     }
     this._boardEnabledOverride = !!on;
+    this._boardVonAdresse = false;
     this.applyBoardVisibility();
   },
 
@@ -299,7 +300,13 @@ Object.assign(CodemanApp.prototype, {
       btn.onpointerenter = () => this._boardRefreshBtnTitle(btn);
     }
     const chip = document.getElementById('appSettingsShowProblemBoard');
-    if (chip) chip.checked = on;
+    if (chip) {
+      // Opened via /board…: the chip keeps showing what is saved on this device, with a hint (Review K2).
+      const adresse = !!this._boardVonAdresse && !this.isBoardEnabled();
+      chip.checked = adresse ? false : on;
+      const label = chip.closest?.('label');
+      if (label) label.title = adresse ? 'Auf dieser Seite über /board geöffnet; auf diesem Gerät ist es aus.' : '';
+    }
     if (!on) this.closeBoard();
   },
 
@@ -333,6 +340,7 @@ Object.assign(CodemanApp.prototype, {
     const a = boardPfadLesen(window.location.pathname);
     if (!a) return;
     this._boardEnabledOverride = true;
+    this._boardVonAdresse = true;
     this.applyBoardVisibility();
     this.openBoard();
     this._board.adresse = a;

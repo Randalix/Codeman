@@ -68,6 +68,26 @@ describe('board address', () => {
     expect(set).toHaveLength(1);
   });
 
+  it('the settings chip keeps the saved "off" while /board overrides it; switching it clears the hint (K2)', () => {
+    const { win } = boot('http://localhost/board');
+    const doc = win.document;
+    doc.body.innerHTML = '<label><input type="checkbox" id="appSettingsShowProblemBoard"></label>';
+    const app = Object.create(win.__App.prototype);
+    app._boardRefreshBtnTitle = () => {};
+    app.closeBoard = () => {};
+    app.openBoard = () => {
+      app._board = { open: true };
+    };
+    const chip = doc.getElementById('appSettingsShowProblemBoard') as HTMLInputElement;
+    app._boardAusAdresse();
+    expect(chip.checked).toBe(false);
+    expect(chip.closest('label')!.title).toContain('über /board geöffnet');
+    app.setBoardEnabled(true);
+    expect(chip.checked).toBe(true);
+    expect(chip.closest('label')!.title).toBe('');
+    expect(win.localStorage.getItem('codeman-board-enabled')).toBe('1');
+  });
+
   it('an unknown project in the address is ignored; / never opens the board', () => {
     const a = boot('http://localhost/board/gibtsnicht');
     const set: string[] = [];
