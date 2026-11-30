@@ -855,18 +855,24 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   }
   if (!res.json?.success) {
     await takeBack();
+    // The concept follows the profile entry: when the entry fails, it is not sent at all (and the output says so).
+    const nicht = konzept ? ' Das Konzept wurde nicht gesendet.' : '';
     if (res.status === 404)
       return failWith(
         deps,
-        `Meilenstein ${key} gibt es im Projekt ${projekt} nicht (Zielkarte prüfen)`,
+        `Meilenstein ${key} gibt es im Projekt ${projekt} nicht (Zielkarte prüfen).${nicht}`,
         BOARD_EXIT.unknown
       );
-    return failWith(deps, describeFailure(res), codeFor(res.status));
+    return failWith(deps, describeFailure(res) + nicht, codeFor(res.status));
   }
   const d = res.json.data as { id: string; projekt: string; key: string };
-  // With a profile entry AND a concept: the concept follows; the entry stays when it is refused.
+  // With a profile entry AND a concept: the concept follows; the entry stays when it is refused, and the output says
+  // which half was saved (exit code of an input error, both results in separate JSON fields).
   if (konzept) {
-    const kz = await konzeptSenden(deps, base, projekt, key, konzept, o.trotzdem === true);
+    const kz = await konzeptSenden(deps, base, projekt, key, konzept, o.trotzdem === true, {
+      id: d.id,
+      wiederholen: konzeptWiederholen(key, o),
+    });
     if (kz !== BOARD_EXIT.ok) return kz;
   }
   if (deps.json && konzept) return BOARD_EXIT.ok; // the concept's own JSON line was printed
@@ -894,6 +900,20 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   return BOARD_EXIT.ok;
 }
 
+/** The command that repeats only the concept of a call, as typed (single quotes, `'` escaped). */
+function konzeptWiederholen(
+  key: string,
+  o: { spieltyp?: string; kapitel?: string; interessant?: string[]; trotzdem?: boolean }
+): string {
+  const q = (t: string) => `'${t.replace(/'/g, `'\\''`)}'`;
+  const teile = [`codeman agent board meilenstein-info ${key}`];
+  if (o.spieltyp !== undefined) teile.push(`--spieltyp ${q(o.spieltyp)}`);
+  if (o.kapitel !== undefined) teile.push(`--kapitel ${q(o.kapitel)}`);
+  for (const i of o.interessant ?? []) teile.push(`--interessant ${q(i)}`);
+  if (o.trotzdem) teile.push('--trotzdem');
+  return teile.join(' ');
+}
+
 /** The texts of a level concept as Joe reads them (for the jargon check). */
 function konzeptTexte(k: KonzeptEingabeCli): string[] {
   return [
@@ -911,7 +931,9 @@ async function konzeptSenden(
   projekt: string,
   key: string,
   k: KonzeptEingabeCli,
-  trotzdem: boolean
+  trotzdem: boolean,
+  /** Set when the profile entry was saved first: a refusal of the concept is then a partial success. */
+  teil?: { id: string; wiederholen: string }
 ): Promise<number> {
   const res = await deps.request(deps.ctx, {
     method: 'POST',
@@ -919,13 +941,26 @@ async function konzeptSenden(
     body: { ...k, ...(trotzdem ? { trotzdem: true } : {}) },
   });
   if (!res.json?.success) {
-    if (res.status === 404)
+    const grund =
+      res.status === 404
+        ? `Meilenstein ${key} gibt es im Projekt ${projekt} nicht (Zielkarte prüfen)`
+        : describeFailure(res);
+    if (teil) {
+      if (deps.json)
+        deps.io.out(
+          JSON.stringify({
+            steckbrief: { gespeichert: true, id: teil.id, projekt, key },
+            konzept: { gespeichert: false, fehler: grund, status: res.status },
+          })
+        );
       return failWith(
         deps,
-        `Meilenstein ${key} gibt es im Projekt ${projekt} nicht (Zielkarte prüfen)`,
-        BOARD_EXIT.unknown
+        `Steckbrief gespeichert (${teil.id.slice(0, 8)}). Konzept NICHT gespeichert: ${grund}. Nur das Konzept wiederholen: ${teil.wiederholen}`,
+        BOARD_EXIT.refused
       );
-    return failWith(deps, describeFailure(res), codeFor(res.status));
+    }
+    if (res.status === 404) return failWith(deps, `${grund}`, BOARD_EXIT.unknown);
+    return failWith(deps, grund, codeFor(res.status));
   }
   const d = res.json.data as {
     id: string;
