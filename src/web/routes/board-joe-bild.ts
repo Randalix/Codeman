@@ -33,6 +33,8 @@ interface Pending {
   weg: KlickWeg;
   mime: string;
   size: number;
+  /** Where the file lies, so an expired or abandoned upload can be removed. */
+  pfad: string;
   at: number;
 }
 
@@ -48,9 +50,32 @@ export class JoeBilder {
   constructor(private readonly now: () => number = () => Date.now()) {}
 
   add(id: string, p: Omit<Pending, 'at'>): void {
+    this.sweep();
+    this.pending.set(id, { ...p, at: this.now() });
+  }
+
+  /**
+   * Uploads no entry named within the hour: forgotten and their files removed. They are this
+   * route's own files that no entry refers to, so removing them breaks no protocol; it keeps
+   * abandoned drafts from filling the card's 50 MB.
+   */
+  sweep(): void {
     const t = this.now();
-    for (const [k, v] of this.pending) if (t - v.at > TTL_MS) this.pending.delete(k);
-    this.pending.set(id, { ...p, at: t });
+    for (const [k, v] of this.pending) {
+      if (t - v.at <= TTL_MS) continue;
+      this.pending.delete(k);
+      rmSync(v.pfad, { force: true });
+    }
+  }
+
+  /** The entry failed: the pictures it would have named are removed (only still-pending ones). */
+  release(ids: readonly string[]): void {
+    for (const id of ids) {
+      const p = this.pending.get(id);
+      if (!p) continue;
+      this.pending.delete(id);
+      rmSync(p.pfad, { force: true });
+    }
   }
 
   /**
@@ -68,6 +93,7 @@ export class JoeBilder {
     if (!Array.isArray(ids) || ids.some((x) => typeof x !== 'string'))
       return { fehler: 'bilder must be an array of ids' };
     if (ids.length > MAX_JOE_BILDER) return { fehler: `at most ${MAX_JOE_BILDER} pictures` };
+    this.sweep();
     const t = this.now();
     const refs: BoardRef[] = [];
     for (const id of ids as string[]) {
@@ -184,7 +210,7 @@ export function registerJoeBildRoute(app: FastifyInstance, deps: JoeBildDeps): v
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'card limit 50 MB reached');
     }
-    deps.bilder.add(id, { task: r.task, ...origin, mime: bild.mime, size: bild.data.length });
+    deps.bilder.add(id, { task: r.task, ...origin, mime: bild.mime, size: bild.data.length, pfad: path });
     return { success: true, data: { id, mime: bild.mime, size: bild.data.length } };
   });
 }

@@ -111,3 +111,113 @@ export function pngPlain(): Buffer {
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
 }
+
+export { seg as jpegSegment };
+
+/** Exif APP1 payload with GPS text in a second IFD area and an Orientation entry in IFD0. */
+export function exifPayload(orientation: number, big = false): Buffer {
+  const w16 = (v: number) => {
+    const b = Buffer.alloc(2);
+    if (big) b.writeUInt16BE(v);
+    else b.writeUInt16LE(v);
+    return b;
+  };
+  const w32 = (v: number) => {
+    const b = Buffer.alloc(4);
+    if (big) b.writeUInt32BE(v);
+    else b.writeUInt32LE(v);
+    return b;
+  };
+  const tiff = Buffer.concat([
+    Buffer.from(big ? 'MM' : 'II', 'latin1'),
+    w16(42),
+    w32(8),
+    w16(2), // two entries: Orientation and a (fake) GPS pointer
+    w16(0x0112),
+    w16(3),
+    w32(1),
+    w16(orientation),
+    w16(0),
+    w16(0x8825),
+    w16(4),
+    w32(1),
+    w32(8 + 2 + 24 + 4),
+    w32(0),
+    Buffer.from(GPS_TEXT),
+  ]);
+  return Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+}
+
+const scan = (entropy: Buffer) =>
+  Buffer.concat([seg(0xda, Buffer.from('0101000003f00', 'hex').subarray(0, 6)), entropy]);
+
+/** A phone-style JPEG: main picture (Exif with the given Orientation and GPS), then a gain-map JPEG with its own GPS. */
+export function jpegWithGainMap(orientation = 6): Buffer {
+  const main = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    seg(0xe0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0')),
+    seg(0xe1, exifPayload(orientation)),
+    seg(0xe2, Buffer.from('MPF\0' + GPS_TEXT)),
+    seg(0xdb, Buffer.alloc(65, 1)),
+    scan(Buffer.from([0x12, 0xff, 0x00, 0x34, 0xff, 0xd0, 0x56])),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+  const second = Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    seg(0xe1, exifPayload(1)),
+    seg(0xe1, Buffer.from(`http://ns.adobe.com/xap/1.0/\0${GPS_TEXT}`)),
+    scan(Buffer.from([0x99, 0x98])),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+  return Buffer.concat([main, second]);
+}
+
+/** A progressive JPEG: SOF2, two scans with a DHT between them, RST and stuffing in the data. */
+export function jpegProgressive(): Buffer {
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    seg(0xe0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0')),
+    seg(0xdb, Buffer.alloc(65, 1)),
+    seg(0xc2, Buffer.from('08000100010111000', 'hex').subarray(0, 9)),
+    seg(0xc4, Buffer.alloc(20, 2)),
+    scan(Buffer.from([0x01, 0xff, 0x00, 0x02, 0xff, 0xd3, 0x03])),
+    seg(0xc4, Buffer.alloc(20, 3)),
+    seg(0xe1, Buffer.from(`Exif\0\0MM${GPS_TEXT}`)), // an APP1 between scans
+    scan(Buffer.from([0x04, 0x05])),
+    seg(0xdd, Buffer.from([0, 1])),
+    scan(Buffer.from([0x06, 0xff, 0xff, 0x00, 0x07])),
+    Buffer.from([0xff, 0xd9]),
+  ]);
+}
+
+/** A PNG with C2PA (caBX), a private chunk and animation chunks. */
+export const pngAnimated = (): Buffer => {
+  const p = pngPlain();
+  const iend = p.length - 12;
+  return Buffer.concat([p.subarray(0, iend), pngChunk('acTL', Buffer.alloc(8)), p.subarray(iend)]);
+};
+export const pngWithC2pa = (): Buffer => {
+  const p = pngPlain();
+  const iend = p.length - 12;
+  return Buffer.concat([
+    p.subarray(0, iend),
+    pngChunk('caBX', Buffer.from(`c2pa ${GPS_TEXT}`)),
+    pngChunk('prVt', Buffer.from(GPS_TEXT)),
+    pngChunk('gAMA', Buffer.from('0000b18f', 'hex')),
+    p.subarray(iend),
+  ]);
+};
+
+/** A still WEBP with an ICC profile chunk and an alpha chunk beside the picture. */
+export function webpWithIcc(): Buffer {
+  const vp8x = Buffer.alloc(10);
+  vp8x[0] = 0x20 | 0x10 | 0x08;
+  return riff([
+    webpChunk('VP8X', vp8x),
+    webpChunk('ICCP', Buffer.from('icc-profile-bytes')),
+    webpChunk('ALPH', Buffer.from('alpha')),
+    webpChunk('VP8 ', Buffer.from('0000000000000000', 'hex')),
+    webpChunk('EXIF', Buffer.from(`II*\0${GPS_TEXT}`)),
+    webpChunk('C2PA', Buffer.from(GPS_TEXT)),
+  ]);
+}

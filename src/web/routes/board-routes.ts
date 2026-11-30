@@ -160,6 +160,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
    * its own size (an hour), it never deletes a file.
    */
   const joeBilder = new JoeBilder();
+  const sweepTimer = setInterval(() => joeBilder.sweep(), 10 * 60_000);
+  sweepTimer.unref?.();
+  app.addHook('onClose', async () => clearInterval(sweepTimer));
   const pendingKopien = new Map<string, { task: string; from: string; mime: string; size: number; at: number }>();
   /**
    * The copies `refs` name: each one this session uploaded for this card (POST /kopie), named
@@ -1103,6 +1106,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     // must not both land.
     const now = deriveFlow(deps.service.entriesFor(card.task));
     if (!now.waitNodeId) {
+      joeBilder.release(bilder.ids);
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'already decided');
     }
@@ -1110,6 +1114,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     // request is open both clicks name it; a rework without one open needs none.
     const openId = now.waitNodeId;
     if ((body.art === 'abnahme' || openId || body.anfrage !== undefined) && (body.anfrage ?? null) !== openId) {
+      joeBilder.release(bilder.ids);
       reply.code(409);
       return createErrorResponse(
         ApiErrorCode.CONFLICT,
@@ -1187,6 +1192,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         },
       };
     } catch (err) {
+      joeBilder.release(bilder.ids); // a no-op once the entry named them
       return storeError(err, reply);
     }
   });
