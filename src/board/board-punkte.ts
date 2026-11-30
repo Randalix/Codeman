@@ -61,9 +61,15 @@ export interface Punkt {
   ts: string | null;
   /** Where the point comes from: board.json (start list) or punkte.jsonl. */
   aus: 'board.json' | 'punkte';
+  /** A topic (v4): a milestone or sub-point with its own text, aliases and Joe's words. */
+  thema: boolean;
+  /** The words a topic is known by (besides its name), in the project unique without regard to case. */
+  alias: string[];
+  /** Joe's words about a topic, as references only (`entscheid:<id>`, `kommentar:<id>`, `klick:<entry-id>`): never the wording. */
+  joe: string[];
 }
 
-export type BeziehungHerkunft = 'board' | 'joe' | 'agent' | 'berechnet' | 'vorschlag';
+export type BeziehungHerkunft = 'board' | 'joe' | 'agent' | 'berechnet' | 'vorschlag' | 'text';
 
 export interface Beziehung {
   id: string;
@@ -161,7 +167,27 @@ interface PunktZeile {
   zustand: string | null;
   autor: BoardAutor | null;
   quelle: string | null;
+  /** Topic fields (v4); older lines have none. */
+  thema?: boolean;
+  alias?: string[];
+  joe?: string[];
 }
+
+/** Joe's click "Stimmt so" on a topic's text (`stimmt.jsonl`, append-only). */
+export interface StimmtZeile {
+  v: 1;
+  ts: string;
+  knoten: string;
+  nutzer: 'joe';
+  /** The text version (ms-info entry id) the click is about. */
+  fassung: string;
+}
+const isStimmtZeile = (x: unknown): x is StimmtZeile =>
+  isObj(x) &&
+  typeof x.knoten === 'string' &&
+  typeof x.fassung === 'string' &&
+  typeof x.ts === 'string' &&
+  x.nutzer === 'joe';
 
 type BeziehungZeile =
   | ({ v: 1 } & Omit<Beziehung, 'bestaetigt'>)
@@ -187,18 +213,51 @@ export interface PunktInput {
   ort?: unknown;
   zustand?: unknown;
   quelle?: unknown;
+  /** Topic fields; absent = leave as it is, `[]` clears alias / joe, `false` takes the topic back. */
+  thema?: unknown;
+  alias?: unknown;
+  joe?: unknown;
 }
 
-export type PunktNorm = Omit<PunktZeile, 'v' | 'ts' | 'autor'>;
+export type PunktNorm = Omit<PunktZeile, 'v' | 'ts' | 'autor' | 'thema' | 'alias' | 'joe'> & {
+  thema: boolean;
+  alias: string[];
+  joe: string[];
+};
+
+export const THEMA_ARTEN: readonly PunktArt[] = ['meilenstein', 'unterpunkt'];
+export const ALIAS_MAX = 12;
+export const ALIAS_MIN_CHARS = 2;
+export const ALIAS_MAX_CHARS = 40;
+export const JOE_REFS_MAX = 20;
+const JOE_REF_RE = /^(entscheid|kommentar|klick):([0-9a-f][0-9a-f-]{7,35})$/;
+
+/** A reference to something Joe said, in its stored form, or an error in German. Existence is the caller's check. */
+export function normJoeRef(raw: unknown): { ref: string } | { error: string } {
+  const t = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const m = JOE_REF_RE.exec(t);
+  if (!m)
+    return {
+      error: `${t || '(leer)'}: so angeben: entscheid:<id>, kommentar:<id> oder klick:<eintrag-id> (mindestens 8 Zeichen)`,
+    };
+  return { ref: `${m[1]}:${m[2]}` };
+}
 
 /** A point as written, checked against the project's areas and points; or an error in German. */
 export function normalizePunkt(
   b: PunktInput,
-  ctx: { bereiche: readonly string[]; punkte: readonly Punkt[] }
+  ctx: {
+    bereiche: readonly string[];
+    punkte: readonly Punkt[];
+    /** Looks a Joe reference up in the project: its full stored form, or an error in German. */
+    joeRef?: (ref: string) => { ref: string } | { error: string };
+  }
 ): PunktNorm | { error: string } {
   const key = typeof b.key === 'string' ? b.key.trim().toLowerCase() : '';
   if (!PUNKT_KEY_RE.test(key)) return { error: 'key: a-z, 0-9, . _ -, höchstens 64 Zeichen, z.B. lv-06-hafen' };
-  const art = b.art === undefined ? 'punkt' : b.art;
+  const vorher = ctx.punkte.find((p) => p.key === key);
+  // An update that names no kind keeps the kind of a topic; for everything else the default stays `punkt`.
+  const art = b.art === undefined ? (vorher?.thema ? vorher.art : 'punkt') : b.art;
   if (!PUNKT_ARTEN.includes(art as PunktArt)) return { error: `art: ${PUNKT_ARTEN.join(', ')}` };
   const name = oneLine(b.name, NAME_MAX + 1);
   if (!name || name.length > NAME_MAX) return { error: `name: 1-${NAME_MAX} Zeichen, eine Zeile` };
@@ -242,7 +301,67 @@ export function normalizePunkt(
   const zustand = b.zustand === undefined || b.zustand === null ? null : oneLine(b.zustand, ZUSTAND_MAX + 1);
   if (zustand && zustand.length > ZUSTAND_MAX) return { error: `zustand: höchstens ${ZUSTAND_MAX} Zeichen` };
   const quelle = oneLine(b.quelle, QUELLE_MAX);
-  return { key, art: art as PunktArt, name, bereich, eltern, ort, zustand, quelle };
+  // Topic fields (v4). Unsent = as they are; a topic only on a milestone or sub-point.
+  if (b.thema !== undefined && typeof b.thema !== 'boolean') return { error: 'thema: true oder false' };
+  const thema = b.thema ?? alt?.thema ?? false;
+  if (thema && !THEMA_ARTEN.includes(art as PunktArt))
+    return { error: `thema: nur bei art ${THEMA_ARTEN.join(' oder ')}, nicht bei ${String(art)}` };
+  let alias = alt?.alias ?? [];
+  if (b.alias !== undefined) {
+    const a = normAlias(b.alias, key, ctx.punkte);
+    if ('error' in a) return a;
+    alias = a.alias;
+  }
+  let joe = alt?.joe ?? [];
+  if (b.joe !== undefined) {
+    if (!Array.isArray(b.joe)) return { error: 'joe: eine Liste von Verweisen' };
+    if (b.joe.length > JOE_REFS_MAX) return { error: `joe: höchstens ${JOE_REFS_MAX} Verweise` };
+    const out: string[] = [];
+    for (const r of b.joe) {
+      const n = normJoeRef(r);
+      if ('error' in n) return n;
+      const g = ctx.joeRef ? ctx.joeRef(n.ref) : n;
+      if ('error' in g) return g;
+      if (!out.includes(g.ref)) out.push(g.ref);
+    }
+    joe = out;
+  }
+  if (!thema && (alias.length || joe.length) && (b.alias !== undefined || b.joe !== undefined))
+    return { error: 'alias und joe gibt es nur bei einem Thema (thema: true)' };
+  return {
+    key,
+    art: art as PunktArt,
+    name,
+    bereich,
+    eltern,
+    ort,
+    zustand,
+    quelle,
+    thema,
+    alias: thema ? alias : [],
+    joe: thema ? joe : [],
+  };
+}
+
+/** The aliases of a topic: 2-40 characters on one line, at most 12, unique in the project without regard to case. */
+function normAlias(raw: unknown, key: string, punkte: readonly Punkt[]): { alias: string[] } | { error: string } {
+  if (!Array.isArray(raw)) return { error: 'alias: eine Liste von Wörtern' };
+  if (raw.length > ALIAS_MAX) return { error: `alias: höchstens ${ALIAS_MAX} Wörter` };
+  const out: string[] = [];
+  for (const r of raw) {
+    if (typeof r !== 'string' || /[\n\r\t]/.test(r)) return { error: 'alias: jedes Wort in einer Zeile' };
+    const t = r.replace(/\s+/g, ' ').trim();
+    if (t.length < ALIAS_MIN_CHARS || t.length > ALIAS_MAX_CHARS)
+      return { error: `alias „${t}“: ${ALIAS_MIN_CHARS} bis ${ALIAS_MAX_CHARS} Zeichen` };
+    if (out.some((x) => x.toLowerCase() === t.toLowerCase()))
+      return { error: `alias „${t}“ steht doppelt in der Liste` };
+    const fremd = punkte.find(
+      (p) => p.key !== key && p.thema && p.alias.some((a) => a.toLowerCase() === t.toLowerCase())
+    );
+    if (fremd) return { error: `alias „${t}“ gehört schon zum Thema „${fremd.name}“` };
+    out.push(t);
+  }
+  return { alias: out };
 }
 
 /** board.json's milestones as points (the start list). */
@@ -259,12 +378,16 @@ export function startPunkte(p: Pick<BoardProject, 'meilensteine'>): Punkt[] {
     quelle: m.quelle,
     ts: null,
     aus: 'board.json',
+    thema: false,
+    alias: [],
+    joe: [],
   }));
 }
 
 export class PunktStore {
   private readonly punkteFiles = new Map<string, JsonlFile<PunktZeile>>();
   private readonly bezFiles = new Map<string, JsonlFile<BeziehungZeile>>();
+  private readonly stimmtFiles = new Map<string, JsonlFile<StimmtZeile>>();
   private readonly now: () => Date;
 
   constructor(
@@ -294,6 +417,30 @@ export class PunktStore {
     return f;
   }
 
+  private stimmtFile(projekt: string): JsonlFile<StimmtZeile> {
+    let f = this.stimmtFiles.get(projekt);
+    if (!f)
+      this.stimmtFiles.set(
+        projekt,
+        (f = new JsonlFile(join(projektDir(this.root, projekt), 'stimmt.jsonl'), isStimmtZeile))
+      );
+    return f;
+  }
+
+  /** The `fassung` of the newest "Stimmt so" of a node, or null. */
+  stimmtFassung(projekt: string, knoten: string): string | null {
+    const rows = this.stimmtFile(projekt).rows();
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i].knoten === knoten) return rows[i].fassung;
+    return null;
+  }
+
+  /** Joe's click. Only the route that checked the browser marker calls this. */
+  setStimmt(projekt: string, knoten: string, fassung: string): StimmtZeile {
+    const z: StimmtZeile = { v: 1, ts: this.now().toISOString(), knoten, nutzer: 'joe', fassung };
+    this.stimmtFile(projekt).append(z);
+    return z;
+  }
+
   /** The project's points: board.json's start list, then punkte.jsonl (newest line per key; board.json wins). */
   punkte(projekt: string, start: readonly Punkt[]): Punkt[] {
     const out = new Map<string, Punkt>(start.map((p) => [p.key, p]));
@@ -311,6 +458,9 @@ export class PunktStore {
         quelle: z.quelle ?? null,
         ts: z.ts,
         aus: 'punkte',
+        thema: z.thema === true,
+        alias: Array.isArray(z.alias) ? z.alias.filter((a): a is string => typeof a === 'string') : [],
+        joe: Array.isArray(z.joe) ? z.joe.filter((a): a is string => typeof a === 'string') : [],
       });
     }
     return [...out.values()];
@@ -333,7 +483,10 @@ export class PunktStore {
       alt.eltern === n.eltern &&
       JSON.stringify(alt.ort) === JSON.stringify(n.ort) &&
       alt.zustand === n.zustand &&
-      alt.quelle === n.quelle;
+      alt.quelle === n.quelle &&
+      alt.thema === n.thema &&
+      JSON.stringify(alt.alias) === JSON.stringify(n.alias) &&
+      JSON.stringify(alt.joe) === JSON.stringify(n.joe);
     if (same) return { punkt: alt, neu: false };
     const z: PunktZeile = { v: 1, ts: this.now().toISOString(), ...n, autor };
     this.punkteFile(projekt).append(z);
@@ -348,6 +501,8 @@ export class PunktStore {
       else if ('bestaetigt' in z) {
         const b = out.get(z.bestaetigt);
         if (b) b.bestaetigt = { autor: z.autor, ts: z.ts };
+      } else if (z.herkunft === 'text') {
+        continue; // text relations are derived when reading, never stored: a stored one is foreign
       } else
         out.set(z.id, {
           id: z.id,

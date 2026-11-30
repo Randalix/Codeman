@@ -71,6 +71,7 @@ import type {
 import { deriveFlow } from '../../board/board-flow.js';
 import { cardProjekt } from '../../board/board-projects.js';
 import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
+import { startPunkte } from '../../board/board-punkte.js';
 import { deriveKarte } from '../../board/board-karte.js';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
@@ -683,9 +684,20 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     const card = det.card;
     const projekt = deps.service.projects().list.find((p) => p.key === card.projekt);
     if (body.meilenstein !== undefined && body.meilenstein !== null) {
-      const ok = typeof body.meilenstein === 'string' && projekt?.meilensteine.some((m) => m.key === body.meilenstein);
+      // A milestone of board.json, or one only punkte.jsonl knows (`board punkt --art meilenstein`; a
+      // sub-point is no milestone, not even a topic one).
+      const eigene = projekt && deps.punkte ? deps.punkte.punkte(projekt.key, startPunkte(projekt)) : [];
+      const punktMs = (k: unknown) => eigene.some((x) => x.key === k && x.art === 'meilenstein');
+      const ok =
+        typeof body.meilenstein === 'string' &&
+        (projekt?.meilensteine.some((m) => m.key === body.meilenstein) || punktMs(body.meilenstein));
       if (!ok) {
-        const known = (projekt?.meilensteine ?? []).filter((m) => m.status === 'offen').map((m) => m.key);
+        const known = [
+          ...(projekt?.meilensteine ?? []).filter((m) => m.status === 'offen').map((m) => m.key),
+          ...eigene
+            .filter((x) => x.art === 'meilenstein' && !projekt?.meilensteine.some((m) => m.key === x.key))
+            .map((x) => x.key),
+        ];
         reply.code(400);
         return createErrorResponse(
           ApiErrorCode.INVALID_INPUT,

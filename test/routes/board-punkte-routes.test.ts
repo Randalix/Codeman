@@ -137,7 +137,7 @@ describe('points and relations (routes)', () => {
       autor: { name: 'welt-lead' },
     });
     expect(l.bezugsarten.map((a) => a.key)).toContain('spiegelt');
-    expect(l.bezugsarten).toHaveLength(8);
+    expect(l.bezugsarten).toHaveLength(10); // 7 + verweist, verkehr (v4) + spiegelt
   });
 
   it('a changed zustand is a new line; the same point again writes nothing', async () => {

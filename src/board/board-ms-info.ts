@@ -30,12 +30,15 @@ import {
   textProblem,
 } from './board-store.js';
 import { KEY_RE } from './board-projects.js';
+import { PUNKT_KEY_RE } from './board-punkte.js';
 import { meilensteineDir } from './board-paths.js';
 
 /** A profile field: its key and the label the profile shows. Areas name theirs in board.json. */
 export interface MsFeldDef {
   key: string;
   label: string;
+  /** This field's own limit in characters (board.json `max`): 1-2000, absent = 300. */
+  max?: number;
 }
 
 /** The level set: used for an area that names no `steckbrief_felder`, and for milestones without area. */
@@ -51,6 +54,8 @@ export const MS_FELD_KEY_RE = /^[a-z_]{1,20}$/;
 export const MAX_MS_FELDER = 10;
 export const MAX_MS_FELD_LABEL = 40;
 export const MAX_MS_FELD_CHARS = 300;
+/** The longest any field may be, whatever board.json says (and what a stored line may hold). */
+export const MAX_MS_FELD_HARD = 2000;
 export const MAX_MS_ENTRIES = 200;
 export const MAX_MS_BYTES = 50 * 1024 * 1024;
 
@@ -103,7 +108,9 @@ export function normalizeFelder(
     if (typeof v !== 'string') return { error: `${k} must be a string` };
     const t = v.trim();
     if (t) {
-      const why = textProblem(t, MAX_MS_FELD_CHARS, k);
+      // The area's own limit per field; stored lines are read back with the hard ceiling only.
+      const max = allowed ? (allowed.find((f) => f.key === k)?.max ?? MAX_MS_FELD_CHARS) : MAX_MS_FELD_HARD;
+      const why = textProblem(t, Math.min(max, MAX_MS_FELD_HARD), k);
       if (why) return { error: why };
       if (/[\n\t]/.test(t)) return { error: `${k} must be one line` };
     }
@@ -113,7 +120,8 @@ export function normalizeFelder(
 }
 
 function validKey(projekt: string, key: string): void {
-  if (!KEY_RE.test(projekt) || !KEY_RE.test(key)) throw new BoardInputError('projekt and milestone must be keys');
+  // A profile belongs to a point: its key is a point key (letters, digits, . _ -, up to 64), not an area key.
+  if (!KEY_RE.test(projekt) || !PUNKT_KEY_RE.test(key)) throw new BoardInputError('projekt and milestone must be keys');
 }
 
 interface Slot {
@@ -207,7 +215,7 @@ export class MsInfoStore {
       return readdirSync(this.dir(projekt))
         .filter((n) => n.endsWith('.jsonl'))
         .map((n) => n.slice(0, -'.jsonl'.length))
-        .filter((k) => KEY_RE.test(k))
+        .filter((k) => PUNKT_KEY_RE.test(k))
         .sort();
     } catch {
       return [];

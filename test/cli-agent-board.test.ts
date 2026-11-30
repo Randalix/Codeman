@@ -1539,6 +1539,53 @@ describe('agent board punkt / beziehung / --bezug (Stufe 1, Block 6b)', () => {
     expect(y.calls).toHaveLength(0);
   });
 
+  it('punkt --thema --alias --joe-ref: lists go in the body; a lone `-` clears; unsent stays out; warnings are shown', async () => {
+    const x = deps({
+      json: {
+        success: true,
+        data: {
+          punkt: { key: 'slalom', name: 'Slalom', bereich: 'verkehr', zustand: null, thema: true },
+          neu: true,
+          warnungen: [
+            'kommentar:abc12345: stammt nicht von Joe oder ist noch unbeantwortet, es wird kein Wortlaut gezeigt.',
+          ],
+        },
+      },
+    });
+    expect(
+      await agentBoardPunkt(x.d, {
+        key: 'slalom',
+        name: 'Slalom',
+        projekt: 'neon',
+        art: 'unterpunkt',
+        thema: true,
+        alias: ['Brems-Slalom', 'Bremsen'],
+        joeRef: ['kommentar:abc12345'],
+      })
+    ).toBe(BOARD_EXIT.ok);
+    expect(x.calls[0].body).toMatchObject({
+      key: 'slalom',
+      art: 'unterpunkt',
+      thema: true,
+      alias: ['Brems-Slalom', 'Bremsen'],
+      joe: ['kommentar:abc12345'],
+    });
+    expect(x.out.join('\n')).toContain('Thema');
+    expect(x.out.join('\n')).toContain('stammt nicht von Joe');
+    const y = deps({ json: { success: true, data: { punkt: { key: 'slalom', name: 'S' }, neu: false } } });
+    await agentBoardPunkt(y.d, { key: 'slalom', name: 'S', projekt: 'neon', alias: ['-'], joeRef: ['-'] });
+    expect(y.calls[0].body).toMatchObject({ alias: [], joe: [] });
+    await agentBoardPunkt(y.d, { key: 'slalom', name: 'S', projekt: 'neon' });
+    expect(y.calls[1].body).not.toHaveProperty('alias');
+    expect(y.calls[1].body).not.toHaveProperty('joe');
+    expect(y.calls[1].body).not.toHaveProperty('thema');
+    const z = deps({ json: { success: true } });
+    expect(await agentBoardPunkt(z.d, { key: 'slalom', name: 'S', projekt: 'neon', alias: ['-', 'x'] })).toBe(
+      BOARD_EXIT.refused
+    );
+    expect(z.calls).toHaveLength(0);
+  });
+
   it('beziehung --weg: finds the relation by von/art/nach and deletes it', async () => {
     const x = seq(
       {

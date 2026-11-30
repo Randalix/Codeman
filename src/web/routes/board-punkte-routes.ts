@@ -34,7 +34,10 @@ import {
   type Punkt,
   type Rolle,
 } from '../../board/board-punkte.js';
-import { BOARD_UPDATED_EVENT, clickOrigin, storeError, type BoardRouteDeps } from './board-routes.js';
+import { fassungOf } from '../../board/board-thema.js';
+import { Themen } from '../../board/board-themen.js';
+import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
+import { BOARD_UPDATED_EVENT, clickOrigin, parentHeader, storeError, type BoardRouteDeps } from './board-routes.js';
 
 export function registerBoardPunkteRoutes(
   app: FastifyInstance,
@@ -47,6 +50,12 @@ export function registerBoardPunkteRoutes(
   }
 ): void {
   const base = '/api/board/projekt/:projekt';
+  const themen = new Themen({
+    service: deps.service,
+    punkte: deps.punkte,
+    msInfo: deps.msInfo,
+    entscheide: deps.entscheide,
+  });
   const projectOf = (projekt: string): BoardProject | null =>
     (KEY_RE.test(projekt) && deps.service.projects().list.find((p) => p.key === projekt)) || null;
   const punkteOf = (p: BoardProject): Punkt[] => deps.punkte.punkte(p.key, startPunkte(p));
@@ -137,9 +146,11 @@ export function registerBoardPunkteRoutes(
     const p = projectOf((req.params as { projekt: string }).projekt);
     if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
     const punkte = punkteOf(p);
-    const n = normalizePunkt((req.body ?? {}) as Record<string, unknown>, {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const n = normalizePunkt(body, {
       bereiche: p.bereiche.map((b) => b.key),
       punkte,
+      ...(body.joe !== undefined ? { joeRef: await themen.joeRefPruefer(p) } : {}),
     });
     if ('error' in n) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, n.error);
     // Review W3: the area of the point as it stands (and of its parent) counts too, not only the new one.
@@ -159,10 +170,75 @@ export function registerBoardPunkteRoutes(
     try {
       const r = deps.punkte.setPunkt(p.key, n, 'joe' in w ? null : w.autor, startPunkte(p));
       ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, punkt: n.key });
-      return { success: true, data: r };
+      // A reference to something that is not Joe's wording (an agent's comment, an API click, an
+      // unanswered decision) is stored as asked, but the sender hears that no wording will show.
+      const warnungen =
+        body.joe !== undefined
+          ? (await themen.joeWorte(p, n.joe))
+              .filter((x) => x.text === null)
+              .map((x) =>
+                x.ts === null
+                  ? `${x.ref}: gibt es nicht (mehr), es wird kein Wortlaut gezeigt.`
+                  : `${x.ref}: stammt nicht von Joe oder ist noch unbeantwortet, es wird kein Wortlaut gezeigt.`
+              )
+          : [];
+      return { success: true, data: { ...r, ...(warnungen.length ? { warnungen } : {}) } };
     } catch (err) {
       return storeError(err, reply);
     }
+  });
+
+  // Joe's click "Stimmt so" on a topic's text: only the browser, only for the newest version.
+  app.post(`${base}/punkt/:key/stimmt`, async (req, reply) => {
+    if (parentHeader(req) || clickOrigin(req) !== 'browser-ui')
+      return fail(reply, 403, ApiErrorCode.FORBIDDEN, 'Das „Stimmt so“ gibt nur Joe im Browser.');
+    const { projekt, key } = req.params as { projekt: string; key: string };
+    const p = projectOf(projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+    const punkt = PUNKT_KEY_RE.test(key) ? punkteOf(p).find((x) => x.key === key) : undefined;
+    if (!punkt) return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Punkt ${key} gibt es im Projekt nicht.`);
+    if (!punkt.thema) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, `${key} ist kein Thema.`);
+    const fassung = (req.body as { fassung?: unknown } | null)?.fassung;
+    if (typeof fassung !== 'string' || !fassung)
+      return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'fassung: die Id der Textfassung, die Joe gesehen hat.');
+    const neueste = fassungOf(deps.msInfo?.read(p.key, key) ?? []);
+    if (!neueste) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'Zu diesem Thema gibt es noch keinen Text.');
+    if (fassung !== neueste) return fail(reply, 409, ApiErrorCode.CONFLICT, 'Der Text hat sich inzwischen geändert.');
+    const knoten = `punkt:${key}`;
+    if (deps.punkte.stimmtFassung(p.key, knoten) !== neueste) {
+      if (!deps.take('browser'))
+        return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Klicks auf dem Board, bitte kurz warten.');
+      deps.punkte.setStimmt(p.key, knoten, neueste);
+      ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, punkt: key });
+    }
+    return { success: true, data: { knoten, fassung: neueste, textStand: 'joe_ok' } };
+  });
+
+  // Words that open a small card in the browser: one entry per alias of every topic.
+  app.get(`${base}/begriffe`, async (req, reply) => {
+    const p = projectOf((req.params as { projekt: string }).projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+    return { success: true, data: await themen.begriffe(p) };
+  });
+
+  // "Fragen dazu": the decisions and approvals of a node (point, area, card or one decision), oldest first.
+  app.get(`${base}/knoten/:id/fragen`, async (req, reply) => {
+    const { projekt, id } = req.params as { projekt: string; id: string };
+    const p = projectOf(projekt);
+    if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
+    const ref = normRef(id, true);
+    if ('error' in ref || ref.ref.startsWith('wiki:'))
+      return fail(
+        reply,
+        400,
+        ApiErrorCode.INVALID_INPUT,
+        'Der Knoten muss punkt:<key>, bereich:<key>, karte:<uuid> oder entscheid:<id> heißen.'
+      );
+    if (ref.ref.startsWith('entscheid:') && !/^entscheid:[0-9a-f-]{8,36}$/.test(ref.ref))
+      return fail(reply, 400, ApiErrorCode.INVALID_INPUT, 'Die Entscheidungs-Id braucht mindestens 8 Zeichen (hex).');
+    const liste = await themen.fragen(p, ref.ref);
+    if (!liste) return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Knoten ${ref.ref} gibt es nicht.`);
+    return { success: true, data: liste };
   });
 
   // The project tree: read only, derived from points, relations and cards. Writes nothing.
@@ -171,14 +247,20 @@ export function registerBoardPunkteRoutes(
     if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
     const quelle = await deps.service.baumQuelle(p.key);
     if (!quelle) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    // The links in topic texts are relations too (derived now, never stored); the text state comes along.
+    const lage = await themen.lage(p);
     return {
       success: true,
       data: deriveBaum({
         projekt: p,
         map: quelle.map,
         punkte: punkteOf(p),
-        beziehungen: deps.punkte.beziehungen(p.key),
+        beziehungen: [
+          ...deps.punkte.beziehungen(p.key),
+          ...(await themen.textBeziehungen(p, new Date().toISOString())),
+        ],
         karten: quelle.karten,
+        textStand: lage.stand,
       }),
     };
   });
@@ -201,6 +283,13 @@ export function registerBoardPunkteRoutes(
     const p = projectOf((req.params as { projekt: string }).projekt);
     if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
     const b = (req.body ?? {}) as Record<string, unknown>;
+    if (b.herkunft !== undefined)
+      return fail(
+        reply,
+        400,
+        ApiErrorCode.INVALID_INPUT,
+        'Die Herkunft einer Beziehung setzt der Server; „text“ entsteht nur aus Links im Text.'
+      );
     const von = normRef(b.von, false);
     if ('error' in von) return fail(reply, 400, ApiErrorCode.INVALID_INPUT, `von: ${von.error}`);
     const nach = normRef(b.nach, true);

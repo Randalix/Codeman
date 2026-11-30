@@ -222,6 +222,14 @@ export class BoardService {
     return !!b?.leitung && matchRolle(b.leitung, this.sessions())?.id === sessionId;
   }
 
+  /** The live session of an area's lead (`leitung`), or null (none configured, none running, or the name is ambiguous). */
+  leitungOf(projekt: string, bereich: string): BoardSessionView | null {
+    const b = this.projects()
+      .list.find((x) => x.key === projekt)
+      ?.bereiche.find((x) => x.key === bereich);
+    return b?.leitung ? matchRolle(b.leitung, this.sessions()) : null;
+  }
+
   /** A card's project and milestone (the newest `board meilenstein`), or null for an unknown card. */
   async karteOrt(task: string): Promise<{ projekt: string; meilenstein: string | null } | null> {
     const { cards } = await this.allCards();
@@ -624,7 +632,8 @@ export class BoardService {
     const p = this.projects().list.find((x) => x.key === projekt);
     if (!p || !this.punkte) return null;
     const alle = this.punkte.punkte(projekt, startPunkte(p));
-    const punkt = alle.find((x) => x.key === key && x.art === 'meilenstein');
+    // A milestone, or a sub-point that is a topic (v4): both carry a profile.
+    const punkt = alle.find((x) => x.key === key && (x.art === 'meilenstein' || (x.art === 'unterpunkt' && x.thema)));
     if (!punkt) return null;
     const { cards } = await this.allCards();
     return {

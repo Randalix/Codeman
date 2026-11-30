@@ -966,6 +966,12 @@ export async function agentBoardPunkt(
     zustand?: string;
     ort?: string;
     quelle?: string;
+    /** A topic (milestone or sub-point with its own text). */
+    thema?: boolean;
+    /** Words the topic is known by; `-` alone clears them, unsent leaves them. */
+    alias?: string[];
+    /** Joe's words as references (entscheid:<id>, kommentar:<id>, klick:<id>); `-` alone clears them. */
+    joeRef?: string[];
   }
 ): Promise<number> {
   const key = o.key.trim().toLowerCase();
@@ -980,6 +986,21 @@ export async function agentBoardPunkt(
       return failWith(deps, '--ort x,y,karte, z.B. -509,454.5,nk_konzept', BOARD_EXIT.refused);
     body.ort = { x: Number(x), y: Number(y), karte };
   }
+  if (o.thema) body.thema = true;
+  // A lone `-` empties the list; unsent leaves what is there.
+  for (const [opt, feld] of [
+    [o.alias, 'alias'],
+    [o.joeRef, 'joe'],
+  ] as const) {
+    if (opt === undefined) continue;
+    if (opt.includes('-') && opt.length > 1)
+      return failWith(
+        deps,
+        `--${feld === 'joe' ? 'joe-ref' : 'alias'} -: allein angeben, um die Liste zu leeren`,
+        BOARD_EXIT.refused
+      );
+    body[feld] = opt.length === 1 && opt[0] === '-' ? [] : opt;
+  }
   const pr = await projektOrStandard(deps, o.projekt);
   if ('code' in pr) return pr.code;
   const r = await deps.request(deps.ctx, {
@@ -988,12 +1009,14 @@ export async function agentBoardPunkt(
     body,
   });
   if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
-  const d = r.json.data as { punkt: Punkt; neu: boolean };
+  const d = r.json.data as { punkt: Punkt; neu: boolean; warnungen?: string[] };
   if (deps.json) deps.io.out(JSON.stringify(d));
-  else
+  else {
     deps.io.out(
-      `${GLYPH.ok} ${d.neu ? 'Punkt angelegt' : 'Punkt aktualisiert'}: ${d.punkt.key} „${d.punkt.name}“ (${pr.projekt}${d.punkt.bereich ? `, ${d.punkt.bereich}` : ''}${d.punkt.zustand ? `, ${d.punkt.zustand}` : ''})`
+      `${GLYPH.ok} ${d.neu ? 'Punkt angelegt' : 'Punkt aktualisiert'}: ${d.punkt.key} „${d.punkt.name}“ (${pr.projekt}${d.punkt.bereich ? `, ${d.punkt.bereich}` : ''}${d.punkt.zustand ? `, ${d.punkt.zustand}` : ''}${d.punkt.thema ? ', Thema' : ''})`
     );
+    for (const w of d.warnungen ?? []) deps.io.out(`${GLYPH.warn} ${w}`);
+  }
   return BOARD_EXIT.ok;
 }
 
@@ -1995,6 +2018,19 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--zustand <text>', 'Short state, at most 40 characters, e.g. behoben')
     .option('--ort <x,y,karte>', 'Place on the map, e.g. -509,454.5,nk_konzept')
     .option('--quelle <text>', 'Where it comes from (file, report)')
+    .option('--thema', "A topic: a milestone or sub-point with its own text (profile), aliases and Joe's words")
+    .option(
+      '--alias <wort>',
+      'A word the topic is known by (repeatable, at most 12; `--alias -` clears them)',
+      collect,
+      undefined
+    )
+    .option(
+      '--joe-ref <ref>',
+      "Joe's words as references: entscheid:<id>, kommentar:<id>, klick:<id> (repeatable; `-` clears them). Only references are stored, never the wording",
+      collect,
+      undefined
+    )
     .option('--json', 'Machine-readable output')
     .action(
       (
@@ -2008,6 +2044,9 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           zustand?: string;
           ort?: string;
           quelle?: string;
+          thema?: boolean;
+          alias?: string[];
+          joeRef?: string[];
           json?: boolean;
         }
       ) => run(Boolean(opts.json), (deps) => agentBoardPunkt(deps, { key, name: words.join(' '), ...opts }))
