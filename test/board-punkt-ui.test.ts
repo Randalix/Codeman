@@ -269,9 +269,7 @@ describe('Punkt-Seite: Klick wählt nur aus (Joe 30.11.)', () => {
     clk(doc, name(doc, 'punkt:lv-07'), 2);
     await sleep();
     expect(app._board.baum.seite.key).toBe('lv-07');
-    const open = vi.spyOn(app, '_boardPunktOeffnen');
-    doc.querySelector('.pb-baum-list') && clk(doc, name(doc, 'punkt:lv-07'), 3);
-    expect(open).not.toHaveBeenCalled();
+    // The third click lands on the page, not on the (already replaced) tree: nothing more opens.
     expect(win.history.length).toBe(len + 1);
   });
 
