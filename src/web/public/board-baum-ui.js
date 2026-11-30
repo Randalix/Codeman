@@ -71,7 +71,10 @@ Object.assign(CodemanApp.prototype, {
       if (!s.data) s.error = 'Der Baum konnte nicht geladen werden.';
     } else {
       const json = JSON.stringify(d);
-      if (json === s.json) return;
+      if (json === s.json) {
+        this._boardPunktNachBaum?.();
+        return;
+      }
       const first = !s.data || s.projekt !== projekt;
       s.json = json;
       s.data = d;
@@ -85,6 +88,8 @@ Object.assign(CodemanApp.prototype, {
       } else if (s.sel && !s.idx.byKey.has(s.sel)) s.sel = d.wurzeln[0]?.key ?? null;
       this._boardBaumSelected(false);
     }
+    // The point page (board-punkt-ui.js): a waiting address opens, an open page reloads its bits.
+    this._boardPunktNachBaum?.();
     if (b.view === 'baum') this._renderBoard();
   },
 
@@ -247,7 +252,12 @@ Object.assign(CodemanApp.prototype, {
       row.append(meta);
       const plus = this._boardBaumPlusKnopf?.(n);
       if (plus) row.append(plus);
-      row.onclick = () => this._boardBaumSelect(r.key, true);
+      // A point's row opens its page (board-punkt-ui.js); ▸/▾ only fold.
+      row.onclick = () => {
+        this._boardBaumSelect(r.key, true);
+        if (n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen)
+          this._boardPunktOeffnen(n.id.slice(6));
+      };
       // Folders, ↗ rows, marks, the menu, dragging (board-baum-ordner-ui.js, board-baum-ziehen-ui.js).
       this._boardOrdZeile?.(row, r);
     } else if (r.typ === 'bezug-gruppe') {
@@ -386,6 +396,10 @@ Object.assign(CodemanApp.prototype, {
       if (!s) this._boardBaumLoad();
       return true;
     }
+    // A point's page in place of the list (board-punkt-ui.js); the tree's state stays untouched.
+    if (s.seite && this._boardPunktRender) return this._boardPunktRender(box);
+    box.classList.remove('pb-ps-offen');
+    box.querySelector(':scope > .pb-baum-tb')?.removeAttribute('hidden');
     const oldList = box.querySelector('.pb-baum-list');
     const scroll = oldList?.scrollTop ?? 0;
     // The search line stays (typing keeps its focus); list and profile are rebuilt.
@@ -416,7 +430,9 @@ Object.assign(CodemanApp.prototype, {
     box.append(list, pane);
     this._boardOrdMenueEl?.(box);
     this._boardOrdWahlEl?.(box);
-    list.scrollTop = scroll;
+    // Back from a point page: where the list stood before it opened.
+    list.scrollTop = s.scrollZurueck ?? scroll;
+    s.scrollZurueck = null;
     if (s.scrollTo) {
       const el = list.querySelector(`.pb-baum-row[data-key="${boardCssEsc(s.scrollTo)}"]`);
       el?.scrollIntoView?.({ block: 'center' });
@@ -608,7 +624,12 @@ Object.assign(CodemanApp.prototype, {
         if (r.typ === 'bezug') {
           if (r.bz.zielKnoten) this._boardBaumSpringe(r.bz.zielKnoten, r.key);
         } else if (r.typ === 'bezug-gruppe') this._boardBaumBezugToggle(r.key);
-        else this._boardBaumSelect(r.key, true);
+        else {
+          this._boardBaumSelect(r.key, true);
+          const n = r.node;
+          if (n?.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen)
+            this._boardPunktOeffnen(n.id.slice(6));
+        }
         return true;
       case 'Escape':
         if (s.panelOffen) {
