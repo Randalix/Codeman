@@ -708,15 +708,22 @@ Object.assign(CodemanApp.prototype, {
     return { m, area, offen };
   },
 
-  /** The live session a board.json name or id prefix means (the area's lead), or null. */
+  /** The live session a board.json name or id prefix means (the area's lead), or null (none, or ambiguous). */
   _boardZielSession(wer) {
     const key = String(wer || '')
       .trim()
       .toLowerCase();
     if (!key) return null;
     const all = [...(this.sessions?.values?.() ?? [])];
-    const byName = all.filter((s) => (s.name || '').toLowerCase() === key);
-    if (byName.length) return { id: byName[0].id, name: byName[0].name };
+    // Like the server's matchRolle: the exact name or the name without " (…)" / ": …"; two candidates = nobody.
+    const kurz = (n) => {
+      const l = String(n || '').toLowerCase();
+      const cut = [l.indexOf(' ('), l.indexOf(':')].filter((i) => i >= 0);
+      return (cut.length ? l.slice(0, Math.min(...cut)) : l).trim();
+    };
+    const byName = all.filter((s) => (s.name || '').toLowerCase() === key || kurz(s.name) === key);
+    if (byName.length > 1) return null;
+    if (byName.length === 1) return { id: byName[0].id, name: byName[0].name };
     const byId = key.length >= 8 ? all.filter((s) => s.id.startsWith(key)) : [];
     return byId.length === 1 ? { id: byId[0].id, name: byId[0].name || byId[0].id.slice(0, 8) } : null;
   },

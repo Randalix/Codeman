@@ -16,7 +16,14 @@ import {
 } from '../src/board/board-store.js';
 import { deriveFlow, STUCK_MS } from '../src/board/board-flow.js';
 import { parseTwTask, parseWrapperAnswer, TwSource, type ExecFn } from '../src/board/tw-source.js';
-import { BoardService, matchOwner, matchRolle, type BoardSessionView } from '../src/board/board-service.js';
+import {
+  BoardService,
+  matchOwner,
+  matchRolle,
+  rolleMehrdeutig,
+  rollenName,
+  type BoardSessionView,
+} from '../src/board/board-service.js';
 
 const T1 = '3f2a91c0-1111-4111-8111-000000000001';
 const T2 = '8c41d2e7-2222-4222-8222-000000000002';
@@ -422,6 +429,57 @@ describe('BoardService', () => {
     expect(matchOwner('welt-w2', zwei)).not.toBeNull();
     expect(matchRolle('welt-w2', zwei)).toBeNull();
     expect(matchRolle('welt-w2', sessions)?.id).toBe(sessions[0].id);
+  });
+
+  it('roles match the session name without its suffix " (…)" / ": …"; ambiguity counts on the short name', () => {
+    const v = (id: string, name: string): BoardSessionView => ({ id, name, status: 'idle', suspended: false });
+    const gp = v('0aa31b5f-94ec-40fd-b7fa-92f3a07a97ce', 'gameplay-leitung (Huff)');
+    const fz = v('515274c1-1155-4f91-b23d-d514e5fa41e9', 'fahrzeuge-leitung-2 (Huff): Leitung Fahrzeuge');
+    const qa = v('0d285a82-38eb-463b-b391-a2589982101f', 'qa-leitung: QA & Release');
+    const live = [gp, fz, qa, v('11111111-2222-4333-8444-555555555555', 'gameplay-leitung-alt (Huff)')];
+    expect(rollenName('Fahrzeuge-Leitung-2 (Huff): Leitung')).toBe('fahrzeuge-leitung-2');
+    expect(matchRolle('gameplay-leitung', live)?.id).toBe(gp.id);
+    expect(matchRolle('Fahrzeuge-Leitung-2', live)?.id).toBe(fz.id);
+    expect(matchRolle('qa-leitung', live)?.id).toBe(qa.id);
+    // ids in board.json stay valid
+    expect(matchRolle('0aa31b5f-94ec-40fd-b7fa-92f3a07a97ce', live)?.id).toBe(gp.id);
+    expect(matchRolle('0aa31b5f', live)?.id).toBe(gp.id);
+    // a prefix of the name is not enough
+    expect(matchRolle('gameplay', live)).toBeNull();
+    // a second session with the same short name (or the bare name) takes the role from both
+    for (const zweit of [
+      v('ffffffff-9999-4999-8999-999999999999', 'gameplay-leitung: neu'),
+      v('ffffffff-9999-4999-8999-999999999999', 'gameplay-leitung'),
+    ]) {
+      expect(matchRolle('gameplay-leitung', [...live, zweit])).toBeNull();
+      expect(rolleMehrdeutig('gameplay-leitung', [...live, zweit])).toBe(true);
+    }
+    expect(rolleMehrdeutig('gameplay-leitung', live)).toBe(false);
+    // the lead check of the service uses the same rule
+    const svc = new BoardService(
+      store,
+      twWith([]),
+      () => live,
+      Date.now,
+      () =>
+        ({
+          standard: 'neon',
+          list: [
+            {
+              key: 'neon',
+              name: 'Neon',
+              koordinator: null,
+              gf: null,
+              twProjekt: null,
+              ordner: null,
+              abteilungen: [],
+              bereiche: [{ key: 'verkehr', name: 'Verkehr', leitung: 'gameplay-leitung' }],
+            },
+          ],
+        }) as never
+    );
+    expect(svc.istLeitung('neon', 'verkehr', gp.id)).toBe(true);
+    expect(svc.leitungOf('neon', 'verkehr')?.id).toBe(gp.id);
   });
 
   it('resolves prefixes, refuses ambiguity, allows a new full uuid only on request', async () => {

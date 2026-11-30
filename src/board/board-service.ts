@@ -179,18 +179,40 @@ export function matchOwner(owner: string, sessions: readonly BoardSessionView[])
 }
 
 /**
- * Match a role holder (coordinator, lead) by name: like matchOwner, but a name two sessions carry
- * gives nobody the role (Review W5, interim: a second session could otherwise take it by renaming
- * itself). Known gap: a unique name still counts, also when the real holder is gone.
+ * A session name up to its first " (" or ":", lower-cased and trimmed: "gameplay-leitung (Huff)" and
+ * "fahrzeuge-leitung-2 (Huff): Leitung Fahrzeuge" are "gameplay-leitung" and "fahrzeuge-leitung-2".
+ * Session names carry such suffixes; board.json names the role without them.
  */
-export function matchRolle(owner: string, sessions: readonly BoardSessionView[]): BoardSessionView | null {
-  return rolleMehrdeutig(owner, sessions) ? null : matchOwner(owner, sessions);
+export function rollenName(name: string): string {
+  const l = name.toLowerCase();
+  const cut = [l.indexOf(' ('), l.indexOf(':')].filter((i) => i >= 0);
+  return (cut.length ? l.slice(0, Math.min(...cut)) : l).trim();
 }
 
-/** Whether more than one session carries this name (case-insensitive). */
-export function rolleMehrdeutig(owner: string, sessions: readonly BoardSessionView[]): boolean {
+/** The sessions a role name in board.json can mean: the exact name, or the name without its suffix. */
+function rollenTraeger(owner: string, sessions: readonly BoardSessionView[]): BoardSessionView[] {
   const key = owner.trim().toLowerCase();
-  return !!key && sessions.filter((s) => s.name.toLowerCase() === key).length > 1;
+  if (!key) return [];
+  return sessions.filter((s) => s.name.toLowerCase() === key || rollenName(s.name) === key);
+}
+
+/**
+ * Match a role holder (coordinator, lead): by name (exact, or without the suffix " (…)" / ": …"),
+ * else by an 8+ id prefix like matchOwner. A name two sessions can carry (also via the suffix) gives
+ * nobody the role (Review W5: a second session could otherwise take it by renaming itself).
+ * Known gap: a unique name still counts, also when the real holder is gone; an id in board.json
+ * avoids that.
+ */
+export function matchRolle(owner: string, sessions: readonly BoardSessionView[]): BoardSessionView | null {
+  const t = rollenTraeger(owner, sessions);
+  if (t.length > 1) return null;
+  if (t.length === 1) return t[0];
+  return matchOwner(owner, sessions);
+}
+
+/** Whether more than one session can carry this role name (case-insensitive, suffix " (…)" / ": …" ignored). */
+export function rolleMehrdeutig(owner: string, sessions: readonly BoardSessionView[]): boolean {
+  return rollenTraeger(owner, sessions).length > 1;
 }
 
 export class BoardService {

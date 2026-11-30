@@ -141,6 +141,21 @@ describe('+ Aufgabe hier', () => {
     expect(ms).toBeTruthy();
   });
 
+  it('the lead is found by its session name with a suffix " (…)" / ": …"; two candidates = nobody', async () => {
+    const { app } = await boot();
+    const gp = { id: 'a1a1a1a1-1111-4222-8333-444455556666', name: 'gameplay-leitung (Huff)' };
+    app.sessions = new Map([
+      ['s1', gp],
+      ['s2', { id: 'b2b2b2b2-1111-4222-8333-444455556666', name: 'qa-leitung: QA' }],
+    ]);
+    expect(app._boardZielSession('gameplay-leitung')).toEqual({ id: gp.id, name: gp.name });
+    expect(app._boardZielSession('qa-leitung')?.name).toBe('qa-leitung: QA');
+    expect(app._boardZielSession('a1a1a1a1')?.id).toBe(gp.id);
+    expect(app._boardZielSession('gameplay')).toBeNull();
+    app.sessions.set('s3', { id: 'c3c3c3c3-1111-4222-8333-444455556666', name: 'gameplay-leitung: neu' });
+    expect(app._boardZielSession('gameplay-leitung')).toBeNull();
+  });
+
   it('on a plain point: a relation to it, no milestone; clearing the box drops the relation', async () => {
     const { app, doc, win } = await boot();
     app._boardBaumNeuAufgabe(byId(app, 'punkt:u1'));
