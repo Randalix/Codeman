@@ -2959,3 +2959,36 @@ button.pb-bild-tile:focus-visible {
 .pb-baum-tb-zu[hidden] {
   display: none;
 }
+
+/* "+ Aufgabe hier" / "+ Punkt darunter" in the Baum view (board-baum-neu-ui.js). */
+.pb-baum-plus {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--pb-accent);
+  font-size: 20px;
+  cursor: pointer;
+  opacity: 0;
+}
+.pb-baum-row:hover .pb-baum-plus,
+.pb-baum-row.sel .pb-baum-plus,
+.pb-baum-row:focus-within .pb-baum-plus,
+.pb-baum-plus:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .pb-baum-plus {
+    opacity: 0.8;
+  }
+}
+.pb-baum-neu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+.pb-baum-neu .pb-btn {
+  min-height: 44px;
+}

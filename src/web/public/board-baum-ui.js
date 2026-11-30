@@ -240,6 +240,8 @@ Object.assign(CodemanApp.prototype, {
         meta.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
       if (n.bezuege.length && !r.offen) meta.append(boardEl('span', 'pb-mono', `↗ ${n.bezuege.length}`));
       row.append(meta);
+      const plus = this._boardBaumPlusKnopf?.(n);
+      if (plus) row.append(plus);
       row.onclick = () => this._boardBaumSelect(r.key, true);
     } else if (r.typ === 'bezug-gruppe') {
       row.classList.add('bezug-gruppe');
@@ -451,6 +453,7 @@ Object.assign(CodemanApp.prototype, {
       pills.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
     head.append(pills);
     pane.append(head);
+    this._boardBaumNeuKnoepfe?.(pane, n);
 
     if (b.steckbrief && n.art === 'meilenstein' && this._boardSteckbriefEl) {
       const sb = this._boardSteckbriefEl();
@@ -532,6 +535,12 @@ Object.assign(CodemanApp.prototype, {
     // `/`: the search line (not from a text field: _boardKeys already stood aside for those).
     if (ev.key === '/') {
       if (!this._boardBaumSucheFokus?.()) return false;
+      ev.preventDefault?.();
+      return true;
+    }
+    // N: a task on this node, P: a point below it (the dialogs of the Zielkarte, filled from the node).
+    if (['n', 'N', 'p', 'P'].includes(ev.key)) {
+      if (!this._boardBaumNeuTaste?.(ev.key.toLowerCase())) return false;
       ev.preventDefault?.();
       return true;
     }
