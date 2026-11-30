@@ -189,6 +189,38 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   const sweepTimer = setInterval(() => joeBilder.sweep(), 10 * 60_000);
   sweepTimer.unref?.();
   app.addHook('onClose', async () => clearInterval(sweepTimer));
+  /** Refused milestone attempts on the card (BK 675aafab): at most one note per card and session in 10 min. */
+  const msAbgelehnt = new Map<string, number>();
+  const MS_ABGELEHNT_MS = 10 * 60_000;
+  const vermerkeMeilensteinAbgelehnt = (
+    card: { task: string; meilensteinEintrag?: { key: string | null } | null },
+    from: string,
+    body: { meilenstein?: unknown; folgt?: unknown }
+  ): void => {
+    const jetzt = Date.now();
+    for (const [k, t] of msAbgelehnt) if (jetzt - t >= MS_ABGELEHNT_MS) msAbgelehnt.delete(k);
+    const key = `${card.task}:${from}`;
+    if (msAbgelehnt.has(key)) return;
+    msAbgelehnt.set(key, jetzt);
+    const name = ctx.sessions.get(from)?.name ?? from.slice(0, 8);
+    const ziel = (v: unknown) => (typeof v === 'string' ? v.slice(0, 64) : v === null ? 'keiner' : '?');
+    const teile: string[] = [];
+    if (body.meilenstein !== undefined)
+      teile.push(`Meilenstein ${card.meilensteinEintrag?.key ?? 'keiner'} → ${ziel(body.meilenstein)}`);
+    if (Array.isArray(body.folgt))
+      teile.push(`folgt (${body.folgt.length} Karte${body.folgt.length === 1 ? '' : 'n'})`);
+    try {
+      deps.store.append({
+        task: card.task,
+        station: 'notiz',
+        text: `abgelehnt: ${teile.join(', ')} durch ${name}`,
+        autor: { session: from, name },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+    } catch {
+      // A full or read-only card: the server log below still has it.
+    }
+  };
   const pendingKopien = new Map<string, { task: string; from: string; mime: string; size: number; at: number }>();
   /**
    * The copies `refs` name: each one this session uploaded for this card (POST /kopie), named
@@ -1005,6 +1037,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     // Who sets a card's milestone (Joe, BK 2cff1807): its owner, the lead of its department, the
     // coordinator, or the board. Anyone else gets 409 and the attempt goes to the server log.
     if (from && !darfMeilenstein(card, from)) {
+      vermerkeMeilensteinAbgelehnt(card, from, body);
       console.warn(
         `[board] meilenstein verweigert: ${ctx.sessions.get(from)?.name ?? from.slice(0, 8)} (${from.slice(0, 8)}) auf Karte ${card.task.slice(0, 8)} (${card.projekt}, Abteilung ${card.abt ?? '–'}): ${JSON.stringify({ meilenstein: body.meilenstein, folgt: body.folgt })}`
       );

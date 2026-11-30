@@ -1424,6 +1424,24 @@ describe('board milestones (meilenstein) and the project map', () => {
       );
       expect((await setMs('3f2a', { folgt: [T2] }, fremd)).statusCode).toBe(409);
       expect(h.store.read(T1).some((e) => e.station === 'meilenstein')).toBe(false);
+      // BK 675aafab: the refusal stands on the card as a plain note, once per card and session in 10 min.
+      const notiz = () => h.store.read(T1).filter((e) => e.station === 'notiz' && e.text.startsWith('abgelehnt:'));
+      expect(notiz()).toHaveLength(1);
+      expect(notiz()[0]).toMatchObject({
+        text: 'abgelehnt: Meilenstein keiner → l6-10 durch level-w5',
+        autor: { session: 'cccccccc-3333-4333-8333-333333333333', name: 'level-w5' },
+      });
+      h.clock.t += 10 * 60_000;
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000);
+      try {
+        expect((await setMs('3f2a', { folgt: [T2] }, fremd)).statusCode).toBe(409);
+      } finally {
+        vi.mocked(Date.now).mockRestore();
+      }
+      expect(notiz().map((e) => e.text)).toEqual([
+        'abgelehnt: Meilenstein keiner → l6-10 durch level-w5',
+        'abgelehnt: folgt (1 Karte) durch level-w5',
+      ]);
     } finally {
       warn.mockRestore();
     }
