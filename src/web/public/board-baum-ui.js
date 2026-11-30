@@ -257,13 +257,15 @@ Object.assign(CodemanApp.prototype, {
       row.append(meta);
       const plus = this._boardBaumPlusKnopf?.(n);
       if (plus) row.append(plus);
-      // A click on a point's NAME opens its page (board-punkt-ui.js, §2, Review P2 K1); the rest of the row
-      // only selects (for F and the Alt keys), ▸/▾ only fold.
+      // A click only SELECTS and shows the profile at the right (Joe 30.11., replacing Review P2 K1: "a click
+      // on the name opens"). The page opens on a double click (detail === 2, never >= 2: a triple click would
+      // open twice; the row is re-rendered after the first click, so no dblclick listener), on Enter or with
+      // the profile's "Ganze Seite" button (board-punkt-ui.js, §2). Only main points, not ↗ copies.
+      const punkt = n.id.startsWith('punkt:') && n.haupt !== false;
+      if (punkt) kopf.title = 'Doppelklick oder Enter: ganze Seite';
       row.onclick = (ev) => {
         this._boardBaumSelect(r.key, true);
-        const aufName = !!ev?.target?.closest?.('.pb-baum-name');
-        if (aufName && n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen)
-          this._boardPunktOeffnen(n.id.slice(6));
+        if (punkt && ev?.detail === 2 && this._boardPunktOeffnen) this._boardPunktOeffnen(n.id.slice(6));
       };
       // Folders, ↗ rows, marks, the menu, dragging (board-baum-ordner-ui.js, board-baum-ziehen-ui.js).
       this._boardOrdZeile?.(row, r);
@@ -487,6 +489,13 @@ Object.assign(CodemanApp.prototype, {
       pills.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
     head.append(pills);
     pane.append(head);
+    // The whole page of a main point (not a ↗ copy); below 600px this is the only way in.
+    if (n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen) {
+      const seite = boardEl('button', 'pb-btn primary pb-baum-seite', 'Ganze Seite ↗');
+      seite.type = 'button';
+      seite.onclick = () => this._boardPunktOeffnen(n.id.slice(6));
+      pane.append(seite);
+    }
     // The folders a node is linked into besides its home (links never count).
     if (n.liegtAuch?.length) {
       const auch = n.liegtAuch.map((id) => s.idx.byKey.get(s.idx.byId.get(id))?.node?.name ?? id);

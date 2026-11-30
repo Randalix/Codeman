@@ -2514,6 +2514,7 @@ button.pb-bild-tile:focus-visible {
   cursor: default;
 }
 .pb-baum-name {
+  user-select: none;
   display: flex;
   flex-direction: column;
   min-width: 0;

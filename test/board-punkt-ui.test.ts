@@ -1,6 +1,7 @@
 /**
  * @fileoverview Punkt-Seite P2 (board-punkt-ui.js, board-punkt-verlauf-ui.js; vertrag-punktseite §2, §6,
- * §7, §9 Test 4): a click on a point's name opens its page, ▸ only folds; back (button, Esc, popstate)
+ * §7, §9 Test 4): a click on a point's name only selects, a double click (or Enter, or the "Ganze Seite"
+ * button of the profile) opens its page, ▸ only folds; back (button, Esc, popstate)
  * restores the tree exactly and keeps the mark; `#/p/<key>` on load; ‹ › in the tree GET's order; crumbs;
  * no merge/play/delete/acceptance button; "Stimmt so" only on a theme with text; a generic point shows
  * gaps; a board update reloads and keeps the scroll; data stays text.
@@ -19,6 +20,7 @@ const FILES = [
   'board-steckbrief-ui.js',
   'board-baum-ui.js',
   'board-baum-neu-ui.js',
+  'board-baum-ordner-ui.js',
   'board-begriffe-ui.js',
   'board-thema-ui.js',
   'board-punkt-ui.js',
@@ -153,13 +155,22 @@ async function boot(hash = '') {
   return { app, win, doc: win.document as Document, setBaum };
 }
 const sleep = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+// A real click with its detail (1, 2, 3 ...), as the browser counts them.
+const clk = (doc: Document, el: HTMLElement, detail: number, init: MouseEventInit = {}) =>
+  el.dispatchEvent(new (doc.defaultView as any).MouseEvent('click', { bubbles: true, detail, ...init }));
+const name = (doc: Document, key: string) => row(doc, key).querySelector('.pb-baum-name') as HTMLElement;
+// Double click as Joe does it: the row is re-rendered after the first click, so the second hits a new element.
+const dbl = (doc: Document, key: string) => {
+  clk(doc, name(doc, key), 1);
+  clk(doc, name(doc, key), 2);
+};
 const row = (doc: Document, key: string) => doc.querySelector(`.pb-baum-row[data-key="${key}"]`) as HTMLElement;
 const offen = async (app: any, doc: Document, key: string) => {
   // Unfold the way to a row as Joe would (▸), then click its name.
   const s = app._board.baum;
   for (let p = s.idx.byKey.get(key)?.parent; p; p = s.idx.byKey.get(p.key)?.parent) s.offen.add(p.key);
   app._renderBoard();
-  (row(doc, key).querySelector('.pb-baum-name') as HTMLElement).click();
+  dbl(doc, key);
   await sleep();
 };
 const key = (ev: Record<string, unknown>) => ({ preventDefault() {}, target: null, ...ev });
@@ -176,14 +187,14 @@ describe('Punkt-Seite: open and back', () => {
     expect(app._board.baum.sel).toBe('punkt:lv-07');
   });
 
-  it('a click on the name opens the page; ▸ only folds', async () => {
+  it('a double click on the name opens the page; ▸ only folds', async () => {
     const { app, doc, win } = await boot();
     app._board.baum.offen.add('bereich:level');
     app._renderBoard();
     (row(doc, 'punkt:lv-6-10').querySelector('.pb-baum-tg') as HTMLElement).click();
     expect(app._board.baum.seite ?? null).toBe(null);
     expect(app._board.baum.offen.has('punkt:lv-6-10')).toBe(true);
-    (row(doc, 'punkt:lv-07').querySelector('.pb-baum-name') as HTMLElement).click();
+    dbl(doc, 'punkt:lv-07');
     await sleep();
     expect(app._board.baum.seite.key).toBe('lv-07');
     expect(doc.querySelector('.pb-ps-titel')!.textContent).toBe('Level 7');
@@ -202,7 +213,7 @@ describe('Punkt-Seite: open and back', () => {
       const list = doc.querySelector('.pb-baum-list') as HTMLElement;
       list.scrollTop = 120;
       const vorher = [...s.offen].sort();
-      (row(doc, 'punkt:lv-07').querySelector('.pb-baum-name') as HTMLElement).click();
+      dbl(doc, 'punkt:lv-07');
       await sleep();
       expect(s.seite.key).toBe('lv-07');
       if (weg === 'knopf') (doc.querySelector('.pb-ps-zurueck') as HTMLElement).click();
@@ -226,6 +237,85 @@ describe('Punkt-Seite: open and back', () => {
     const input = doc.createElement('input');
     expect(app._boardKeys(key({ key: 'Escape', target: input }))).toBe(false);
     expect(app._board.baum.seite.key).toBe('lv-07');
+  });
+});
+
+describe('Punkt-Seite: Klick wählt nur aus (Joe 30.11.)', () => {
+  const prep = async () => {
+    const r = await boot();
+    r.app._board.baum.offen.add('bereich:level');
+    r.app._board.baum.offen.add('punkt:lv-6-10');
+    r.app._renderBoard();
+    return r;
+  };
+
+  it('a single click on the name selects, shows "Ganze Seite ↗", opens no page, address unchanged', async () => {
+    const { app, doc, win } = await prep();
+    clk(doc, name(doc, 'punkt:lv-07'), 1);
+    expect(app._board.baum.seite ?? null).toBe(null);
+    expect(app._board.baum.sel).toBe('punkt:lv-07');
+    expect(win.location.hash).toBe('');
+    const btn = doc.querySelector('.pb-baum-pane .pb-baum-seite') as HTMLButtonElement;
+    expect(btn.textContent).toBe('Ganze Seite ↗');
+    expect(btn.type).toBe('button');
+    expect(btn.className).toContain('pb-btn primary');
+    expect(name(doc, 'punkt:lv-07').title).toContain('Doppelklick oder Enter');
+  });
+
+  it('a triple click (detail 1, 2, 3) opens once and adds one history entry', async () => {
+    const { app, doc, win } = await prep();
+    const len = win.history.length;
+    clk(doc, name(doc, 'punkt:lv-07'), 1);
+    clk(doc, name(doc, 'punkt:lv-07'), 2);
+    await sleep();
+    expect(app._board.baum.seite.key).toBe('lv-07');
+    const open = vi.spyOn(app, '_boardPunktOeffnen');
+    doc.querySelector('.pb-baum-list') && clk(doc, name(doc, 'punkt:lv-07'), 3);
+    expect(open).not.toHaveBeenCalled();
+    expect(win.history.length).toBe(len + 1);
+  });
+
+  it('the button opens the page; a ↗ copy has no button; Enter still opens', async () => {
+    const { app, doc } = await prep();
+    clk(doc, name(doc, 'punkt:lv-07'), 1);
+    (doc.querySelector('.pb-baum-seite') as HTMLElement).click();
+    await sleep();
+    expect(app._board.baum.seite.key).toBe('lv-07');
+    app._boardPunktSchliessen();
+    app._boardBaumSelect('punkt:lv-06', true);
+    expect(app._boardKeys(key({ key: 'Enter' }))).toBe(true);
+    expect(app._board.baum.seite.key).toBe('lv-06');
+    app._boardPunktSchliessen();
+    const s = app._board.baum;
+    const k = s.idx.byKey.get('punkt:lv-08');
+    k.node.haupt = false;
+    app._boardBaumSelect('punkt:lv-08', true);
+    expect(doc.querySelector('.pb-baum-seite')).toBe(null);
+    clk(doc, name(doc, 'punkt:lv-08'), 2);
+    expect(app._board.baum.seite ?? null).toBe(null);
+  });
+
+  it('a card keeps "Karte öffnen" and gets no page button; a narrow view still has the button', async () => {
+    const { app, doc } = await prep();
+    app._board.baum.offen.add('punkt:lv-07');
+    app._renderBoard();
+    clk(doc, name(doc, `karte:${U(1)}`), 2);
+    expect(app._board.baum.seite ?? null).toBe(null);
+    expect(doc.querySelector('.pb-baum-seite')).toBe(null);
+    expect(doc.querySelector('.pb-baum-pane')!.textContent).toContain('Karte öffnen');
+    // Below 600px one click opens the panel (panelOffen) and the button is the way in.
+    clk(doc, name(doc, 'punkt:lv-07'), 1);
+    expect(app._board.baum.panelOffen).toBe(true);
+    expect(doc.querySelector('.pb-baum-pane .pb-baum-seite')).not.toBe(null);
+  });
+
+  it('Shift/Ctrl click marks via _boardOrdKlick and opens nothing, even with detail 2', async () => {
+    const { app, doc } = await prep();
+    clk(doc, name(doc, 'punkt:lv-08'), 1);
+    clk(doc, name(doc, 'punkt:lv-07'), 2, { shiftKey: true });
+    clk(doc, name(doc, 'punkt:lv-06'), 2, { ctrlKey: true });
+    expect(app._board.baum.seite ?? null).toBe(null);
+    expect(app._boardOrd().mehr.size).toBeGreaterThan(0);
   });
 });
 
