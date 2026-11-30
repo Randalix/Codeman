@@ -377,8 +377,8 @@ describe("board show: check points with Joe's last verdict and its origin (§3)"
     });
     expect(await agentBoardShow(x.d, '3f2a')).toBe(0);
     const t = x.out.join('\n');
-    expect(t).toMatch(/P1\s+ok\s+Ringe am Kegel weg\?  \(Joe · domain\)/);
-    expect(t).toMatch(/P2\s+nachbessern Kurve L6 fahrbar\? – zu eng  \(nicht Joe \(API\) · lokal\)/);
+    expect(t).toMatch(/P1\s+ok\s+Ringe am Kegel weg\? {2}\(Joe · domain\)/);
+    expect(t).toMatch(/P2\s+nachbessern Kurve L6 fahrbar\? – zu eng {2}\(nicht Joe \(API\) · lokal\)/);
     expect(t).toMatch(/P3\s+offen\s+Schilder lesbar\?$/m);
   });
 });
@@ -764,7 +764,7 @@ describe('agent board abnahme (ask Joe)', () => {
       json: { success: true, data: { ok: false, fehler: ['dieser Plan ist noch nicht angenommen'], anzeige: 'A' } },
     });
     expect(await agentBoardAbnahme(y.d, { ...base, vorschau: true, fileSize: () => 20 * 1024 * 1024 })).toBe(1);
-    expect(y.out.join('\n')).toMatch(/2 Problem\(e\):\n  - l6.png: größer als 10 MB.*\n  - dieser Plan/);
+    expect(y.out.join('\n')).toMatch(/2 Problem\(e\):\n {2}- l6.png: größer als 10 MB.*\n {2}- dieser Plan/);
   });
 
   it('a refused request takes its copies back', async () => {
