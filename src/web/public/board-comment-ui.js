@@ -56,6 +56,8 @@ Object.assign(CodemanApp.prototype, {
       );
       if (k.ref) top.append(boardEl('span', 'pb-k-ref', nodeName(k.ref)));
       item.append(top, boardEl('p', 'pb-text', k.text));
+      const pics = this._boardBildRefs?.(d.card.task, k.refs);
+      if (pics) item.append(pics);
       const meta = [];
       const unassigned = d.card.plan && !d.card.plan.angenommen && !d.card.plan.an;
       if (k.zugestellt) meta.push(`an ${k.zugestellt.an.name}${k.zugestellt.erneut ? ' (erneut)' : ''}`);
@@ -160,7 +162,10 @@ Object.assign(CodemanApp.prototype, {
     send.type = 'submit';
     const row = boardEl('div', 'pb-actions');
     row.append(about, send);
-    form.append(lab, t, row);
+    form.append(lab, t);
+    const bildKey = `${d.card.task}:kommentar`;
+    if (typeof boardBildBox === 'function') form.append(this._boardBildPicker(bildKey, t));
+    form.append(row);
     form.append(
       boardEl('p', 'pb-note', 'Eine Anmerkung ist ein Hinweis, nie eine Freigabe für Merge, Deploy oder Löschen.')
     );
@@ -168,15 +173,22 @@ Object.assign(CodemanApp.prototype, {
       ev.preventDefault();
       if (!t.value.trim()) return;
       send.disabled = true;
+      const up = (await this._boardBildSenden?.(d.card.task, bildKey)) ?? { ok: true, ids: [] };
+      if (!up.ok) {
+        send.disabled = false;
+        return;
+      }
       const r = await boardPost(`/api/board/${encodeURIComponent(d.card.task)}/kommentar`, {
         text: t.value,
         ...(about.value ? { ref: about.value } : {}),
+        ...(up.ids.length ? { bilder: up.ids } : {}),
       });
       if (!r.ok) {
         send.disabled = false;
         this._boardToast(`Nicht gespeichert: ${r.error}`);
         return;
       }
+      this._boardBildFertig?.(bildKey);
       // Clear the field itself too: the reload's re-render reads drafts back from it.
       t.value = '';
       const live = document.getElementById('pbKText');

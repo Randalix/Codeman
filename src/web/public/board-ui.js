@@ -230,6 +230,7 @@ function boardAge(iso) {
 }
 
 function boardFileKind(pfad) {
+  if (typeof pfad !== 'string') return 'datei'; // a picture from Joe has a board copy and no path
   const ext = (pfad.split('.').pop() || '').toLowerCase();
   if (['mp4', 'webm', 'mov', 'mkv'].includes(ext)) return 'video';
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif'].includes(ext)) return 'bild';
@@ -357,6 +358,7 @@ Object.assign(CodemanApp.prototype, {
     this._board.open = false;
     // A modal (the lightbox with a playing video) must not keep running behind the hidden board.
     this._boardCloseModal?.();
+    this._boardBildReleaseAll?.();
     const root = document.getElementById('problemBoard');
     if (root) root.hidden = true;
     document.getElementById('problemBoardBtn')?.setAttribute('aria-expanded', 'false');
@@ -1010,7 +1012,9 @@ Object.assign(CodemanApp.prototype, {
       }
       if (nb.childNodes.length) btn.append(nb);
       const files = (n.refs || []).filter(
-        (r) => r.art === 'datei' && !(shown && ['bild', 'video'].includes(boardFileKind(r.pfad)))
+        (r) =>
+          r.art === 'datei' &&
+          !(shown && (['bild', 'video'].includes(boardFileKind(r.pfad)) || r.kopie?.mime?.startsWith('image/')))
       );
       if (files.length) {
         const m = boardEl('span', 'pb-mini');
@@ -1130,6 +1134,12 @@ Object.assign(CodemanApp.prototype, {
           r.append(boardEl('span', 'pb-commit', `${f.repo ? `${f.repo} · ` : ''}${f.sha}`));
           continue;
         }
+        if (f.kopie?.mime?.startsWith('image/') && typeof f.pfad !== 'string') {
+          // Joe's own picture: a small preview of the board's copy, a click opens the lightbox.
+          const pic = this._boardBildRefs?.(c.task, [f]);
+          if (pic) r.append(pic);
+          continue;
+        }
         const w = boardEl('button', 'pb-file');
         w.type = 'button';
         w.append(
@@ -1187,9 +1197,21 @@ Object.assign(CodemanApp.prototype, {
       const acts = boardEl('div', 'pb-actions');
       const ok = boardEl('button', 'pb-btn primary', 'Abnehmen');
       ok.type = 'button';
-      this._boardArmConfirm(ok, () =>
-        this._boardClick('abnahme', n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)')
-      );
+      this._boardArmConfirm(ok, async () => {
+        const bildKey = `${c.task}:entscheid`;
+        const up = (await this._boardBildSenden?.(c.task, bildKey)) ?? { ok: true, ids: [] };
+        if (!up.ok) {
+          this._renderBoard();
+          return;
+        }
+        const done = await this._boardClick(
+          'abnahme',
+          n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)',
+          undefined,
+          up.ids
+        );
+        if (done) this._boardBildFertig?.(bildKey);
+      });
       acts.append(ok);
       box.append(acts);
       const lab = boardEl('label', 'pb-label', 'Nachbessern, mit Grund:');
@@ -1200,7 +1222,8 @@ Object.assign(CodemanApp.prototype, {
       ta.placeholder = 'z. B. bei 0:13 noch sichtbar, rechter Kegel';
       const send = boardEl('button', 'pb-btn danger', `Zurück an ${c.owner?.name ?? 'den Zuständigen'}`);
       send.type = 'button';
-      send.onclick = () => {
+      const bildKey = `${c.task}:entscheid`;
+      send.onclick = async () => {
         const v = ta.value.trim();
         if (!v) {
           this._boardToast('Bitte kurz sagen, was fehlt.');
@@ -1208,9 +1231,25 @@ Object.assign(CodemanApp.prototype, {
           return;
         }
         send.disabled = true;
-        this._boardClick('nachbessern', n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)', v);
+        const up = (await this._boardBildSenden?.(c.task, bildKey)) ?? { ok: true, ids: [] };
+        if (!up.ok) {
+          send.disabled = false;
+          return;
+        }
+        const ok = await this._boardClick(
+          'nachbessern',
+          n.station === 'beleg' ? 'Board (am Beleg)' : 'Board (Abnahme-Knoten)',
+          v,
+          up.ids
+        );
+        if (ok) this._boardBildFertig?.(bildKey);
       };
-      box.append(lab, ta, send, this._boardAgentJump(c.owner));
+      box.append(lab, ta);
+      if (typeof boardBildBox === 'function') {
+        box.append(this._boardBildPicker(bildKey, ta));
+        box.append(boardEl('p', 'pb-note', 'Die Bilder gehen mit, ob du abnimmst oder nachbesserst.'));
+      }
+      box.append(send, this._boardAgentJump(c.owner));
       box.append(
         boardEl(
           'p',
@@ -1303,7 +1342,7 @@ Object.assign(CodemanApp.prototype, {
     };
   },
 
-  async _boardClick(art, ort, text) {
+  async _boardClick(art, ort, text, bilder) {
     const b = this._board;
     const task = b?.task;
     if (!task) return;
@@ -1314,7 +1353,13 @@ Object.assign(CodemanApp.prototype, {
       res = await fetch(`/api/board/${encodeURIComponent(task)}/klick`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Codeman-Board-Ui': '1' },
-        body: JSON.stringify({ art, ort, ...(text ? { text } : {}), ...(anfrage ? { anfrage } : {}) }),
+        body: JSON.stringify({
+          art,
+          ort,
+          ...(text ? { text } : {}),
+          ...(anfrage ? { anfrage } : {}),
+          ...(bilder?.length ? { bilder } : {}),
+        }),
       });
     } catch {
       res = null;
