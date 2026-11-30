@@ -1,6 +1,13 @@
 /**
- * @fileoverview Plan Board "Punkt-Seite": head and numbers (vertrag-punktseite §2, §3, §7; split from
- * board-punkt-ui.js at its size limit; the history section with filters joins here in P3).
+ * @fileoverview Plan Board "Punkt-Seite": head, numbers, history and hints (vertrag-punktseite §2–§4, §7,
+ * §12; split from board-punkt-ui.js at its size limit; the history section with filters is part P3).
+ *
+ * History: GET …/knoten/punkt:<key>/verlauf (newest first, 100 per page, "Mehr" with the cursor), filter
+ * chips Alles · Joes Worte · Entscheidungen · Arbeit · Texte (the server filters, `art=`); each entry says
+ * who: Joe's click, "erfasst, nicht dein Klick", automatic, or the session; "über Karte/…" when not at the
+ * point; "abgelöst durch" only from relations of kind `ersetzt` (a proposal grey with ✓/✕).
+ * Hints "veraltet?" (§4): a field-exact one red at its field, a point-wide one once under "Jetzt wichtig"
+ * and a small "?" at the fields; never written, never clicked away. Place: `ort` from …/punkte as text.
  *
  * Head: "← Baum", crumbs (points open their page, folders and areas are text, the project goes back),
  * ‹ n/m › siblings in the order of the tree GET, name and pills, "liegt auch in" / "gehört zu", who is
@@ -12,6 +19,29 @@
  *   BAUM_STAND), board-punkt-ui.js (_boardPunktNachbarn, _boardPunktKarten, _boardPunktOeffnen, …)
  * @loadorder after board-punkt-ui.js
  */
+
+const PUNKT_VERLAUF_FILTER = [
+  ['', 'Alles'],
+  ['worte', 'Joes Worte'],
+  ['entscheidungen', 'Entscheidungen'],
+  ['arbeit', 'Arbeit'],
+  ['texte', 'Texte'],
+];
+const PUNKT_VERLAUF_ART = {
+  feld: 'Feld',
+  'joe-satz': 'Satz für Joe',
+  bilder: 'Bilder',
+  entscheid: 'Entscheidung',
+  klick: 'Klick',
+  'board-entscheidung': 'Antwort',
+  beziehung: 'Bezug',
+  bestaetigt: 'Bezug bestätigt',
+  karte: 'Karte',
+  punkt: 'Punkt',
+  stimmt: 'Stimmt so',
+  ablage: 'Ablage',
+};
+const PUNKT_VERLAUF_SEITE = 100;
 
 Object.assign(CodemanApp.prototype, {
   /** Head: back, crumbs, ‹ n/m ›, name and pills, who is in charge, the four numbers, "Verwalten". */
@@ -79,6 +109,9 @@ Object.assign(CodemanApp.prototype, {
     if (heim) auch.push(`Gehört zu ${heim}`);
     if (auch.length) kopf.append(boardEl('p', 'pb-note', auch.join(' · ')));
     kopf.append(this._boardPunktZustaendig(bereich));
+    const ort = s.seite.ort;
+    if (ort && Number.isFinite(ort.x) && Number.isFinite(ort.y))
+      kopf.append(boardEl('p', 'pb-ps-ort', `Ort: ${Math.round(ort.x)}, ${Math.round(ort.y)} (Karte ${ort.karte})`));
     kopf.append(this._boardPunktZahlen(n));
     const verw = boardEl('div', 'pb-ps-verwalten');
     // The existing buttons (+ Aufgabe hier, + Punkt darunter, + Bezug) with their rights and forms.
@@ -153,5 +186,173 @@ Object.assign(CodemanApp.prototype, {
     zahl(fragen?.laedt ? '…' : String(liste.length), 'Entscheidungen, Abnahmen');
     zahl(zuletzt ? boardTime(zuletzt, true) : '–', 'zuletzt passiert');
     return box;
+  },
+
+  // ── History, hints, place (P3) ─────────────────────────────────────────
+
+  /** Load the history (`mehr`: the next page after the cursor), the hints and the place; then render. */
+  async _boardPunktVerlaufLaden(mehr = false) {
+    const b = this._board;
+    const s = b?.baum?.seite;
+    const projekt = this._boardProjekt?.();
+    if (!s || !projekt) return;
+    const v = (s.verlauf ??= { filter: '', eintraege: [], weiter: null, gesamt: 0, veraltet: [], ersetzt: [] });
+    if (mehr && !v.weiter) return;
+    v.laedt = true;
+    const q = new URLSearchParams({ limit: String(PUNKT_VERLAUF_SEITE) });
+    if (v.filter) q.set('art', v.filter);
+    if (mehr) q.set('vor', v.weiter);
+    const base = `/api/board/projekt/${encodeURIComponent(projekt)}`;
+    const [d, pk] = await Promise.all([
+      this._apiJson(`${base}/knoten/${encodeURIComponent(`punkt:${s.key}`)}/verlauf?${q}`),
+      mehr ? null : this._apiJson(`${base}/punkte`),
+    ]);
+    if (b.baum?.seite !== s || s.verlauf !== v) return;
+    v.laedt = false;
+    if (!d) {
+      v.fehler = true;
+      this._renderBoard();
+      return;
+    }
+    v.fehler = false;
+    v.eintraege = mehr ? [...v.eintraege, ...(d.eintraege || [])] : d.eintraege || [];
+    v.weiter = d.weiter ?? null;
+    v.gesamt = d.gesamt ?? v.eintraege.length;
+    v.veraltet = d.veraltet || [];
+    v.ersetzt = d.ersetzt || [];
+    v.gekuerzt = !!d.gekuerzt;
+    if (!v.filter && !mehr) s.zuletzt = v.eintraege[0]?.ts ?? null;
+    if (pk) s.ort = (pk.punkte || []).find((x) => x.key === s.key)?.ort ?? null;
+    this._renderBoard();
+  },
+
+  /** A filter chip: the history reloads with `art=` (the hints come along unchanged). */
+  _boardPunktVerlaufFilter(f) {
+    const s = this._board?.baum?.seite;
+    if (!s?.verlauf || s.verlauf.filter === f) return;
+    s.verlauf = { ...s.verlauf, filter: f, eintraege: [], weiter: null, gesamt: 0 };
+    this._boardPunktVerlaufLaden();
+  },
+
+  _boardPunkt_verlauf(sec) {
+    const v = this._board.baum.seite?.verlauf;
+    const chips = boardEl('div', 'pb-ps-filter');
+    chips.setAttribute('role', 'group');
+    chips.setAttribute('aria-label', 'Verlauf filtern');
+    for (const [f, label] of PUNKT_VERLAUF_FILTER) {
+      const c = boardEl('button', 'pb-btn pb-ps-chip', label);
+      c.type = 'button';
+      c.dataset.filter = f;
+      c.setAttribute('aria-pressed', String((v?.filter ?? '') === f));
+      c.onclick = () => this._boardPunktVerlaufFilter(f);
+      chips.append(c);
+    }
+    sec.append(chips);
+    if (!v || (v.laedt && !v.eintraege.length)) {
+      sec.append(boardEl('p', 'pb-note', 'Lädt …'));
+      return null;
+    }
+    if (v.fehler) {
+      sec.append(boardEl('p', 'pb-note', 'Der Verlauf konnte nicht geladen werden.'));
+      return null;
+    }
+    if (!v.eintraege.length) {
+      sec.append(boardEl('p', 'pb-note', v.filter ? 'Nichts in diesem Filter.' : 'Noch nichts passiert.'));
+      return null;
+    }
+    if (v.gekuerzt) sec.append(boardEl('p', 'pb-note', 'Nur die 50 zuletzt geänderten Karten sind hier aufgenommen.'));
+    const ul = boardEl('ol', 'pb-ps-verlauf');
+    for (const e of v.eintraege) ul.append(this._boardPunktVerlaufEintrag(e, v));
+    sec.append(ul);
+    if (v.weiter) {
+      const m = boardEl('button', 'pb-btn pb-ps-mehr', `Mehr (${v.eintraege.length} von ${v.gesamt})`);
+      m.type = 'button';
+      m.disabled = !!v.laedt;
+      m.onclick = () => this._boardPunktVerlaufLaden(true);
+      sec.append(m);
+    }
+    return v.gesamt || null;
+  },
+
+  /** One history entry: time, kind, text, who (Joe's click only from the browser), over which card. */
+  _boardPunktVerlaufEintrag(e, v) {
+    const li = boardEl('li', `pb-ps-ve art-${e.art}${e.joeKlick ? ' joe' : ''}`);
+    li.dataset.id = e.id;
+    const kopf = boardEl('div', 'pb-ps-ve-kopf');
+    kopf.append(
+      boardEl('time', 'pb-mono', boardTime(e.ts, true)),
+      boardEl('span', 'pb-pill', PUNKT_VERLAUF_ART[e.art] ?? e.art)
+    );
+    if (e.feld) kopf.append(boardEl('span', 'pb-mono', e.feld));
+    const wer = e.joeKlick
+      ? ['Joe (Klick)', 'joe']
+      : e.erfasst
+        ? ['erfasst, nicht dein Klick', 'erfasst']
+        : e.automatisch
+          ? ['automatisch', 'auto']
+          : [e.wer?.name ?? 'Board', 'wer'];
+    kopf.append(boardEl('span', `pb-ps-ve-wer ${wer[1]}`, wer[0]));
+    if (e.ueber) {
+      const ueber = e.ueber.startsWith('sammel:')
+        ? `über ${this._boardPunktName(`punkt:${e.ueber.slice(7)}`)}`
+        : `über Karte ${this._boardPunktKarteName(e.ueber.slice(6))}`;
+      kopf.append(boardEl('span', 'pb-ps-ve-ueber', ueber));
+    }
+    li.append(kopf);
+    const text = e.art === 'feld' && e.text === '' ? '(geleert)' : e.text;
+    li.append(boardEl('p', 'pb-ps-ve-text', `${text}${e.unveraendert ? ' (bestätigt, unverändert)' : ''}`));
+    if (e.datum) li.append(boardEl('small', 'pb-mono', `gesagt am ${e.datum}`));
+    // "abgelöst durch" only from `ersetzt` relations (never guessed from times); a proposal grey with ✓/✕.
+    const ende = e.art === 'entscheid' ? e.id : e.art === 'board-entscheidung' ? `entscheid:${e.id.slice(6)}` : null;
+    for (const k of ende ? v.ersetzt.filter((x) => x.nach === ende) : []) {
+      const neu = v.eintraege.find((x) => x.id === k.von || `entscheid:${x.id.slice(6)}` === k.von);
+      const zeile = boardEl(
+        'p',
+        `pb-ps-abgeloest${k.gilt ? '' : ' vorschlag'}`,
+        `${k.gilt ? '' : 'Vorschlag: '}abgelöst durch ${neu ? `„${neu.text}“` : k.von}`
+      );
+      if (!k.gilt && this._boardPunktVorschlag) zeile.append(this._boardPunktVorschlag({ id: k.id }));
+      li.append(zeile);
+    }
+    return li;
+  },
+
+  /** A card's name for "über Karte …": its title in the board list, else the id's start. */
+  _boardPunktKarteName(task) {
+    const c = this._board.list?.cards?.find((x) => x.task === task);
+    const titel = c?.titelJoe?.text || c?.title;
+    return titel ? `„${titel}“` : task.slice(0, 8);
+  },
+
+  /** Point-wide "veraltet?" hints, one per decision: "Neuere Entscheidung seit dem Steckbrief-Stand: … (n Felder)". */
+  _boardPunktVeraltetPunktweit() {
+    const v = this._board.baum.seite?.verlauf;
+    const je = new Map();
+    for (const h of v?.veraltet || []) {
+      if (h.feldgenau) continue;
+      const x = je.get(h.durch.id) ?? { durch: h.durch, felder: [] };
+      x.felder.push(h.feld);
+      je.set(h.durch.id, x);
+    }
+    return [...je.values()].map((x) => ({
+      text: `Neuere Entscheidung seit dem Steckbrief-Stand: ${x.durch.text} (betrifft ${x.felder.length} ${x.felder.length === 1 ? 'Feld' : 'Felder'})`,
+    }));
+  },
+
+  /** At the fields of the embedded profile: red with text when the decision names the field, else a small "?". */
+  _boardPunktVeraltetFelder(sb) {
+    const v = this._board.baum.seite?.verlauf;
+    for (const h of v?.veraltet || []) {
+      const dd = sb.querySelector(`dd[data-feld="${boardCssEsc(h.feld)}"]`);
+      if (!dd) continue;
+      if (h.feldgenau) {
+        dd.classList.add('pb-ps-veraltet');
+        dd.append(boardEl('span', 'pb-ps-veraltet-t', `veraltet? Neuere Entscheidung: ${h.durch.text}`));
+      } else {
+        const q = boardEl('span', 'pb-ps-veraltet-q', '?');
+        q.title = `Neuere Entscheidung seit diesem Stand: ${h.durch.text}`;
+        dd.append(q);
+      }
+    }
   },
 });

@@ -204,6 +204,7 @@ Object.assign(CodemanApp.prototype, {
         f.key === 'beispiel' && d.beispielLevel?.name ? `Am Beispiel ${d.beispielLevel.name}` : f.label
       );
       const dd = boardEl('dd', f.aktuell ? null : 'offen');
+      dd.dataset.feld = f.key;
       if (f.aktuell) {
         dd.append(this._boardFeldWert ? this._boardFeldWert(f, d) : boardEl('span', 'pb-sb-wert', f.aktuell.wert));
         if (f.aktuell.uebersteuert) dd.append(boardEl('span', 'pb-sb-mark', 'Fachbegriffe übersteuert'));

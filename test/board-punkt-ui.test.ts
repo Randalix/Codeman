@@ -320,6 +320,7 @@ describe('Punkt-Seite: content and buttons', () => {
       'karten',
       'fragen',
       'bezuege',
+      'verlauf',
       'chat',
       'rechte',
     ]);
@@ -411,5 +412,123 @@ describe('Punkt-Seite: content and buttons', () => {
       app._boardKeys(key(ev));
     expect(spy).not.toHaveBeenCalled();
     expect(app._board.baum.seite.key).toBe('lv-07');
+  });
+});
+
+describe('Punkt-Seite P3: history, hints, place', () => {
+  const E = (id: string, art: string, ts: string, over: Record<string, unknown> = {}) => ({
+    id,
+    art,
+    ts,
+    text: `${art} ${id}`,
+    wer: { name: 'level-w2' },
+    joeKlick: false,
+    automatisch: false,
+    ...over,
+  });
+  const verlauf = (over: Record<string, unknown> = {}) => ({
+    knoten: 'punkt:lv-07',
+    gesamt: 4,
+    eintraege: [
+      E('karte:k1', 'board-entscheidung', '2026-11-30T09:00:00Z', {
+        joeKlick: true,
+        ueber: `karte:${U(1)}`,
+        text: '<img src=x onerror="window.__xss=2">links',
+      }),
+      E('entscheid:e1', 'entscheid', '2026-11-29T09:00:00Z', { erfasst: true, datum: '2026-11-28' }),
+      E('ms:m1#verkehr', 'feld', '2026-11-28T09:00:00Z', { feld: 'verkehr', text: '' }),
+      E('punkte:p1', 'punkt', '2026-11-27T09:00:00Z', { automatisch: true }),
+    ],
+    weiter: '2026-11-27T09:00:00Z|punkte:p1',
+    veraltet: [
+      {
+        feld: 'verkehr',
+        feldTs: '2026-11-28T09:00:00Z',
+        feldgenau: true,
+        durch: { art: 'board-entscheidung', id: 'karte:k1', ts: '2026-11-30T09:00:00Z', text: 'Verkehr nur links' },
+      },
+      {
+        feld: 'strecke',
+        feldTs: '2026-11-28T09:00:00Z',
+        feldgenau: false,
+        durch: { art: 'entscheid', id: 'entscheid:e2', ts: '2026-11-30T08:00:00Z', text: 'Level kürzer' },
+      },
+    ],
+    ersetzt: [{ id: 'bz-e', von: 'entscheid:k1', nach: 'entscheid:e1', gilt: false }],
+    gekuerzt: false,
+    ...over,
+  });
+  const boot3 = async (v = verlauf()) => {
+    const r = await boot();
+    const orig = r.app._apiJson.getMockImplementation();
+    r.app._apiJson.mockImplementation(async (u: string) => {
+      if (u.includes('/verlauf'))
+        return u.includes('vor=')
+          ? { ...v, eintraege: [E('punkte:p0', 'punkt', '2026-11-20T09:00:00Z')], weiter: null }
+          : v;
+      if (u.endsWith('/punkte')) return { punkte: [{ key: 'lv-07', ort: { x: 12.4, y: 30.6, karte: 'neon' } }] };
+      return orig(u);
+    });
+    return r;
+  };
+
+  it('the history: newest first, who (Joe click / erfasst / automatic / session), "über Karte", emptied field, text only', async () => {
+    const { app, doc, win } = await boot3();
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.querySelectorAll('.pb-ps-ve')).toHaveLength(4));
+    const wer = [...doc.querySelectorAll('.pb-ps-ve-wer')].map((x) => x.textContent);
+    expect(wer).toEqual(['Joe (Klick)', 'erfasst, nicht dein Klick', 'level-w2', 'automatisch']);
+    expect(doc.querySelector('.pb-ps-ve-ueber')!.textContent).toBe(`über Karte ${U(1).slice(0, 8)}`);
+    expect(doc.querySelectorAll('.pb-ps-ve-text')[2].textContent).toBe('(geleert)');
+    expect(doc.querySelector('.pb-ps-verlauf img')).toBe(null);
+    expect(win.__xss).toBeUndefined();
+    expect(doc.querySelector('.pb-ps-sprung[data-ps="verlauf"] .pb-ps-n')!.textContent).toBe('4');
+  });
+
+  it('filters reload with art=, "Mehr" loads the next page with the cursor', async () => {
+    const { app, doc } = await boot3();
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.querySelectorAll('.pb-ps-ve')).toHaveLength(4));
+    (doc.querySelector('.pb-ps-mehr') as HTMLElement).click();
+    await vi.waitFor(() => expect(doc.querySelectorAll('.pb-ps-ve')).toHaveLength(5));
+    expect(
+      app._apiJson.mock.calls
+        .map((c: string[]) => c[0])
+        .some((u: string) => u.includes('vor=2026-11-27T09%3A00%3A00Z%7Cpunkte%3Ap1'))
+    ).toBe(true);
+    expect(doc.querySelector('.pb-ps-mehr')).toBe(null);
+    (doc.querySelector('.pb-ps-chip[data-filter="worte"]') as HTMLElement).click();
+    await sleep();
+    expect(app._apiJson.mock.calls.at(-2)[0]).toContain('art=worte');
+    expect(doc.querySelector('.pb-ps-chip[data-filter="worte"]')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('"veraltet?": field-exact red at its field, point-wide once under "Jetzt wichtig" and a "?" at the field', async () => {
+    const { app, doc } = await boot3();
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.querySelector('.pb-ps-sb')).not.toBe(null));
+    await vi.waitFor(() => expect(doc.querySelector('.pb-ps-veraltet')).not.toBe(null));
+    const verkehr = doc.querySelector('.pb-ps-sb dd[data-feld="verkehr"]')!;
+    expect(verkehr.querySelector('.pb-ps-veraltet-t')!.textContent).toBe(
+      'veraltet? Neuere Entscheidung: Verkehr nur links'
+    );
+    const strecke = doc.querySelector('.pb-ps-sb dd[data-feld="strecke"]')!;
+    expect(strecke.classList.contains('pb-ps-veraltet')).toBe(false);
+    expect(strecke.querySelector('.pb-ps-veraltet-q')!.textContent).toBe('?');
+    const jetzt = [...doc.querySelectorAll('#pbPs-jetzt .pb-ps-veraltet-punkt')].map((x) => x.textContent);
+    expect(jetzt).toEqual(['Neuere Entscheidung seit dem Steckbrief-Stand: Level kürzer (betrifft 1 Feld)']);
+  });
+
+  it('"abgelöst durch" only from ersetzt; a proposal is grey with ✓/✕; the place shows as text', async () => {
+    const { app, doc } = await boot3();
+    await offen(app, doc, 'punkt:lv-07');
+    await vi.waitFor(() => expect(doc.querySelector('.pb-ps-abgeloest')).not.toBe(null));
+    const a = doc.querySelectorAll('.pb-ps-abgeloest');
+    expect(a).toHaveLength(1);
+    expect(a[0].classList.contains('vorschlag')).toBe(true);
+    expect(a[0].closest('.pb-ps-ve')!.getAttribute('data-id')).toBe('entscheid:e1');
+    expect(a[0].textContent).toContain('Vorschlag: abgelöst durch „<img src=x');
+    expect(a[0].querySelector('.pb-ps-v-bestaetigen')).not.toBe(null);
+    expect(doc.querySelector('.pb-ps-ort')!.textContent).toBe('Ort: 12, 31 (Karte neon)');
   });
 });

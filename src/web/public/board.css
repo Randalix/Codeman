@@ -3567,3 +3567,92 @@ button.pb-bild-tile:focus-visible {
     min-height: 44px;
   }
 }
+
+/* Punkt-Seite P3: history with filters, hints "veraltet?", place (vertrag-punktseite §3, §4, §7) */
+.pb-ps-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.pb-ps-chip[aria-pressed='true'] {
+  background: var(--pb-accent);
+  color: var(--pb-sheet);
+}
+.pb-ps-verlauf {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pb-ps-ve {
+  border-top: 1px solid var(--pb-rule);
+  padding: 6px 0;
+}
+.pb-ps-ve-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--pb-ink-2);
+  font-size: 12px;
+}
+.pb-ps-ve-text {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.pb-ps-ve-wer.joe {
+  color: var(--pb-ok);
+  font-weight: 600;
+}
+.pb-ps-ve-wer.erfasst,
+.pb-ps-ve-wer.auto {
+  font-style: italic;
+}
+.pb-ps-ve-ueber {
+  font-style: italic;
+}
+.pb-ps-abgeloest {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.pb-ps-abgeloest.vorschlag {
+  color: var(--pb-ink-2);
+}
+.pb-ps-veraltet {
+  border-left: 3px solid var(--pb-bad);
+  padding-left: 6px;
+}
+.pb-ps-veraltet-t {
+  display: block;
+  color: var(--pb-bad);
+  font-size: 12px;
+}
+.pb-ps-veraltet-q {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--pb-warn);
+  border-radius: 8px;
+  color: var(--pb-warn);
+  font-size: 11px;
+  cursor: help;
+}
+.pb-ps-veraltet-punkt {
+  border-color: var(--pb-warn);
+}
+.pb-ps-ort {
+  margin: 2px 0 0;
+  color: var(--pb-ink-2);
+  font-size: 12px;
+}
+@media (max-width: 699px) {
+  .pb-ps-filter {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .pb-ps-chip,
+  .pb-ps-mehr {
+    min-height: 44px;
+    flex: 0 0 auto;
+  }
+}

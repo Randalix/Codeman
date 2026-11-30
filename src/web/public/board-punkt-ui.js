@@ -32,6 +32,7 @@ const PUNKT_SEITE_ABSCHNITTE = [
   ['karten', 'Karten'],
   ['fragen', 'Fragen und Entscheidungen'],
   ['bezuege', 'Bezüge und Wege'],
+  ['verlauf', 'Verlauf'],
   ['chat', 'Chat'],
   ['rechte', 'Wer darf was'],
 ];
@@ -90,7 +91,12 @@ Object.assign(CodemanApp.prototype, {
     s.focus = hit.node.key;
     s.mark = hit.node.key;
     const gleich = s.seite?.key === key;
-    s.seite = { key, abschnitt: opt.abschnitt ?? null, zuletzt: gleich ? s.seite.zuletzt : undefined };
+    s.seite = {
+      key,
+      abschnitt: opt.abschnitt ?? null,
+      zuletzt: gleich ? s.seite.zuletzt : undefined,
+      verlauf: gleich ? s.seite.verlauf : undefined,
+    };
     this._boardBaumSelected(false);
     this._boardPunktAdresse(key, opt.weg ?? 'push', opt.abschnitt);
     this._boardPunktLaden();
@@ -167,20 +173,9 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
-  /** What the page reads besides the tree: the last history entry (number "zuletzt passiert"). */
-  async _boardPunktLaden() {
-    const b = this._board;
-    const s = b?.baum?.seite;
-    const projekt = this._boardProjekt?.();
-    if (!s || !projekt) return;
-    const d = await this._apiJson(
-      `/api/board/projekt/${encodeURIComponent(projekt)}/knoten/${encodeURIComponent(`punkt:${s.key}`)}/verlauf?limit=1`
-    );
-    if (b.baum?.seite !== s) return;
-    const ts = d?.eintraege?.[0]?.ts ?? null;
-    if (s.zuletzt === ts) return;
-    s.zuletzt = ts;
-    this._renderBoard();
+  /** What the page reads besides the tree: its history, the hints and the place (board-punkt-verlauf-ui.js). */
+  _boardPunktLaden() {
+    return this._boardPunktVerlaufLaden?.();
   },
 
   // ── Keys ───────────────────────────────────────────────────────────────
@@ -352,14 +347,17 @@ Object.assign(CodemanApp.prototype, {
       if (c?.category === 'wait') punkte.push({ text: `Karte „${k.name}“ wartet auf dich`, task: c.task });
       if (c?.category === 'stuck') punkte.push({ text: `Karte „${k.name}“ hängt`, task: c.task });
     }
+    // "veraltet?" about the whole point: one hint here, the fields get a small "?" (§4).
+    for (const h of this._boardPunktVeraltetPunktweit?.() ?? []) punkte.push({ ...h, hinweis: true });
     if (!punkte.length) {
       sec.append(boardEl('p', 'pb-note', 'Nichts wartet auf dich.'));
       return null;
     }
     for (const p of punkte) {
-      const row = boardEl('button', 'pb-ps-wichtig', p.text);
+      const row = boardEl('button', `pb-ps-wichtig${p.hinweis ? ' pb-ps-veraltet-punkt' : ''}`, p.text);
       row.type = 'button';
       if (p.task) row.onclick = () => this._boardPunktZurKarte(p.task);
+      else if (p.hinweis) row.onclick = () => this._boardPunktSpringe('steckbrief');
       else row.disabled = true;
       sec.append(row);
     }
@@ -380,6 +378,7 @@ Object.assign(CodemanApp.prototype, {
     sb.removeAttribute('role');
     sb.removeAttribute('aria-modal');
     sb.classList.add('pb-ps-sb');
+    this._boardPunktVeraltetFelder?.(sb);
     sec.append(sb);
     return null;
   },
