@@ -26,6 +26,45 @@
  */
 
 const BOARD_ENABLED_KEY = 'codeman-board-enabled';
+/** The board's own light/dark choice (G1 C): "auto" (the system and the app skin, as always), "hell" or "dunkel". */
+const BOARD_THEMA_KEY = 'codeman-board-thema';
+const BOARD_THEMEN = [
+  ['auto', 'Auto'],
+  ['hell', 'Hell'],
+  ['dunkel', 'Dunkel'],
+];
+
+/** The stored choice; no value, an unknown value or a blocked store (private window) all mean auto (L2-4). */
+function boardThemaLesen() {
+  try {
+    const v = localStorage.getItem(BOARD_THEMA_KEY);
+    return v === 'hell' || v === 'dunkel' ? v : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function boardThemaSchreiben(v) {
+  try {
+    if (v === 'hell' || v === 'dunkel') localStorage.setItem(BOARD_THEMA_KEY, v);
+    else localStorage.removeItem(BOARD_THEMA_KEY);
+  } catch {
+    /* storage blocked: the choice holds until the page is left */
+  }
+}
+
+/**
+ * Puts the choice on the board's root ONLY (`data-pb-thema`, none for auto). The app's own theme (`data-theme`,
+ * `body.skin-light`) is never touched: this is the board's switch, not the app's.
+ */
+function boardThemaAnwenden(v) {
+  const root = document.getElementById('problemBoard') ?? document.querySelector('.pb-root');
+  if (!root) return;
+  if (v === 'hell' || v === 'dunkel') root.setAttribute('data-pb-thema', v);
+  else root.removeAttribute('data-pb-thema');
+  for (const b of document.querySelectorAll('.pb-thema-schalter button'))
+    b.setAttribute('aria-pressed', String(b.dataset.thema === (v === 'hell' || v === 'dunkel' ? v : 'auto')));
+}
 /** The selected project, per device (board.json `projekte`; default: the server's standard). */
 const BOARD_PROJEKT_KEY = 'codeman-board-projekt';
 const BOARD_SSE_DEBOUNCE_MS = 400;
@@ -303,6 +342,27 @@ function boardBasis() {
 }
 
 Object.assign(CodemanApp.prototype, {
+  /** "◐ Auto · Hell · Dunkel": one switch, shown in the board's head and in the head of a level page; they stay in step. */
+  _boardThemaSchalterEl() {
+    const box = boardEl('div', 'pb-thema-schalter');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', 'Darstellung: Auto, Hell oder Dunkel');
+    box.append(boardEl('span', 'pb-thema-zeichen', '◐'));
+    const jetzt = boardThemaLesen();
+    for (const [wert, text] of BOARD_THEMEN) {
+      const b = boardEl('button', 'pb-chip pb-thema-knopf', text);
+      b.type = 'button';
+      b.dataset.thema = wert;
+      b.setAttribute('aria-pressed', String(wert === jetzt));
+      b.onclick = () => {
+        boardThemaSchreiben(wert);
+        boardThemaAnwenden(wert);
+      };
+      box.append(b);
+    }
+    return box;
+  },
+
   isBoardEnabled() {
     try {
       return localStorage.getItem(BOARD_ENABLED_KEY) === '1';
@@ -505,6 +565,9 @@ Object.assign(CodemanApp.prototype, {
   _buildBoardShell() {
     const root = boardEl('div', 'pb-root');
     root.id = 'problemBoard';
+    // The board's own light/dark choice (G1 C), read once for this root.
+    const thema = boardThemaLesen();
+    if (thema !== 'auto') root.setAttribute('data-pb-thema', thema);
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', 'Plan Board');
     root.hidden = true;
@@ -543,7 +606,15 @@ Object.assign(CodemanApp.prototype, {
     const btns = boardEl('div', 'pb-top-btns');
     const mediaToggle = this._boardMediaToggle?.();
     const melder = this._boardMelderKnopf?.();
-    btns.append(neu, find, ...(mediaToggle ? [mediaToggle] : []), ...(melder ? [melder] : []), reload, close);
+    btns.append(
+      neu,
+      find,
+      ...(mediaToggle ? [mediaToggle] : []),
+      ...(melder ? [melder] : []),
+      this._boardThemaSchalterEl(),
+      reload,
+      close
+    );
     const views = boardEl('div', 'pb-views');
     views.id = 'pbViews';
     views.setAttribute('role', 'group');
