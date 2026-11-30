@@ -45,20 +45,22 @@ Object.assign(CodemanApp.prototype, {
     }
     const sid = n.autor?.session && this.sessions?.has?.(n.autor.session) ? n.autor.session : null;
     for (const f of n.refs || []) {
-      if (f.art !== 'datei' || typeof f.pfad !== 'string') continue;
+      if (f.art !== 'datei') continue;
+      // Joe's pictures have a board copy and no path: only the copy branch below can show them.
+      if (typeof f.pfad !== 'string' && !f.kopie?.id) continue;
       // The board's own copy first: the file as it was at entry time, served without the session.
       if (f.kopie?.id && typeof f.kopie.mime === 'string') {
         const kind = f.kopie.mime.startsWith('image/') ? 'bild' : f.kopie.mime.startsWith('video/') ? 'video' : null;
         if (kind) {
           out.push({
             kind,
-            name: f.pfad.split('/').pop() || f.pfad,
+            name: typeof f.pfad === 'string' ? f.pfad.split('/').pop() || f.pfad : 'Bild von Joe',
             src: boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(f.kopie.id)}`),
           });
           continue;
         }
       }
-      if (sid) {
+      if (sid && typeof f.pfad === 'string') {
         const kind = boardFileKind(f.pfad);
         if (kind !== 'bild' && kind !== 'video') continue;
         // Outside the session workspace (or `~/…`): file-raw cannot serve it, it stays a file chip.

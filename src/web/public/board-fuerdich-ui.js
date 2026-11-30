@@ -403,8 +403,14 @@ Object.assign(CodemanApp.prototype, {
     body.append(acts);
     if (b.fuerOpen === 'grund')
       body.append(
-        this._boardFuerText(c, 'grund', 'Was soll anders werden?', 'Zurückgeben', async (text) =>
-          this._boardFuerAnswered(() => this._boardClick('nachbessern', 'Board (Für dich)', text), c.task)
+        this._boardFuerText(
+          c,
+          'grund',
+          'Was soll anders werden?',
+          'Zurückgeben',
+          async (text, ids) =>
+            this._boardFuerAnswered(() => this._boardClick('nachbessern', 'Board (Für dich)', text, ids), c.task),
+          true
         )
       );
     if (b.fuerOpen === 'anm') body.append(this._boardFuerAnmerkung(c));
@@ -468,7 +474,7 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** A text field with one send button; its draft survives re-renders. */
-  _boardFuerText(c, kind, label, sendLabel, onSend) {
+  _boardFuerText(c, kind, label, sendLabel, onSend, mitBildern = false) {
     const b = this._board;
     const f = boardEl('form', 'pb-fuer-text');
     const lab = boardEl('label', 'pb-field');
@@ -483,7 +489,10 @@ Object.assign(CodemanApp.prototype, {
     ta.value = (b.fuerDrafts || {})[`${c.task}:${kind}`] || '';
     const send = boardEl('button', 'pb-btn primary', sendLabel);
     send.type = 'submit';
-    f.append(lab, ta, send);
+    const bildKey = `${c.task}:fuer-${kind}`;
+    f.append(lab, ta);
+    if (mitBildern && typeof boardBildBox === 'function') f.append(this._boardBildPicker(bildKey, ta));
+    f.append(send);
     ta.onkeydown = (ev) => {
       if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) f.requestSubmit();
     };
@@ -495,7 +504,15 @@ Object.assign(CodemanApp.prototype, {
       // The draft stays until the server saved it: a refused answer keeps the text.
       const key = `${c.task}:${kind}`;
       b.fuerDrafts = { ...(b.fuerDrafts || {}), [key]: text };
-      const ok = await onSend(text);
+      const up = mitBildern
+        ? ((await this._boardBildSenden?.(c.task, bildKey)) ?? { ok: true, ids: [] })
+        : { ok: true, ids: [] };
+      if (!up.ok) {
+        send.disabled = false;
+        return;
+      }
+      const ok = await onSend(text, up.ids);
+      if (ok !== false) this._boardBildFertig?.(bildKey);
       if (ok !== false && b.fuerDrafts) delete b.fuerDrafts[key];
       send.disabled = false;
     };
@@ -503,21 +520,31 @@ Object.assign(CodemanApp.prototype, {
   },
 
   _boardFuerAnmerkung(c) {
-    return this._boardFuerText(c, 'anm', 'Anmerkung (geht an den Zuständigen)', 'Anmerkung senden', async (text) => {
-      const r = await boardPost(`/api/board/${encodeURIComponent(c.task)}/kommentar`, { text });
-      if (!r.ok) {
-        this._boardToast(`Nicht gespeichert: ${r.error}`);
-        return false;
-      }
-      this._board.fuerOpen = null;
-      this._boardToast(
-        r.data.an
-          ? `Anmerkung gespeichert, geht an ${r.data.an}.`
-          : `Anmerkung gespeichert, keine Post: ${r.data.hinweis}.`
-      );
-      await this.loadBoard();
-      return true;
-    });
+    return this._boardFuerText(
+      c,
+      'anm',
+      'Anmerkung (geht an den Zuständigen)',
+      'Anmerkung senden',
+      async (text, ids) => {
+        const r = await boardPost(`/api/board/${encodeURIComponent(c.task)}/kommentar`, {
+          text,
+          ...(ids?.length ? { bilder: ids } : {}),
+        });
+        if (!r.ok) {
+          this._boardToast(`Nicht gespeichert: ${r.error}`);
+          return false;
+        }
+        this._board.fuerOpen = null;
+        this._boardToast(
+          r.data.an
+            ? `Anmerkung gespeichert, geht an ${r.data.an}.`
+            : `Anmerkung gespeichert, keine Post: ${r.data.hinweis}.`
+        );
+        await this.loadBoard();
+        return true;
+      },
+      true
+    );
   },
 
   /** "Im Projekt: ● ● ● Bereich ◆ Meilenstein → … → Release · im Projekt zeigen →". */
