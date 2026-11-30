@@ -68,6 +68,19 @@ function boardVerlaufFrage(app, e, name) {
   return el;
 }
 
+/** What stands where Joe's wording is missing: a question still open, a source that is not a click of his, or gone. */
+function boardOhneWortlaut(w) {
+  if (w.offen === true) return 'Noch nicht beantwortet.';
+  return w.quelle ? 'Nicht von Joe bestätigt.' : 'Die Quelle gibt es nicht mehr.';
+}
+
+const BOARD_ERFASST_HERKUNFT = { session: 'Agent', import: 'Import', extraktor: 'Extraktor' };
+
+/** "Erfasst von <wer|unbekannt> (<Agent|Import|Extraktor>)": who recorded it, never Joe. */
+function boardErfasstLabel(e) {
+  return `Erfasst von ${e.von || 'unbekannt'} (${BOARD_ERFASST_HERKUNFT[e.herkunft] ?? 'unbekannt'})`;
+}
+
 /** The node id a link or a field part points at (a string id, or an object with `id`/`knoten`). */
 function boardZielId(z) {
   if (typeof z === 'string') return z;
@@ -178,25 +191,34 @@ Object.assign(CodemanApp.prototype, {
   /** Below the fields of a theme: Joe's words, how it came about, the questions about it. */
   _boardThemaFuss(body, d) {
     if (!d.thema) return;
-    const worte = d.joeWorte || [];
+    const alle = d.joeWorte || [];
+    // An entry somebody else recorded (`erfasst`) is never Joe's word: it has its own section.
+    const erfasst = alle.filter((w) => w.text == null && w.erfasst);
+    const worte = alle.filter((w) => !(w.text == null && w.erfasst));
     if (worte.length) {
       const sec = boardEl('div', 'pb-thema-joe');
       sec.append(boardEl('h3', null, 'Joes Wort'));
       for (const w of worte) {
         const q = boardEl('blockquote', 'pb-thema-wort');
-        if (w.text == null)
-          q.append(
-            boardEl(
-              'em',
-              null,
-              w.quelle ? 'Nicht von dir selbst geklickt, darum ohne Wortlaut.' : 'Die Quelle gibt es nicht mehr.'
-            )
-          );
+        if (w.text == null) q.append(boardEl('em', null, boardOhneWortlaut(w)));
         else q.append(this._boardBText('span', null, `„${w.text}“`, { ohne: `punkt:${d.key}` }));
         q.append(
           boardEl('small', null, ` ${[w.quelle, w.ts ? boardTime(w.ts, true) : null].filter(Boolean).join(' · ')}`)
         );
         sec.append(q);
+      }
+      body.append(sec);
+    }
+    if (erfasst.length) {
+      // Under Joe's words, but apart: no quotation marks, so it never reads as his quote.
+      const sec = boardEl('div', 'pb-thema-erfasst');
+      sec.append(boardEl('h3', null, 'Erfasst von anderen'));
+      for (const w of erfasst) {
+        const e = boardEl('div', 'pb-thema-erfasst-e');
+        e.append(boardEl('small', null, boardErfasstLabel(w.erfasst)));
+        e.append(boardEl('p', null, w.erfasst.text ?? ''));
+        if (w.ts) e.append(boardEl('small', null, boardTime(w.ts, true)));
+        sec.append(e);
       }
       body.append(sec);
     }
@@ -223,7 +245,7 @@ Object.assign(CodemanApp.prototype, {
     const knoten = `punkt:${d.key}`;
     const fragen = this._boardFragen(knoten);
     const zeit = [
-      ...worte.map((w) => ({ ts: w.ts ?? '', typ: 'joe', w })),
+      ...alle.map((w) => ({ ts: w.ts ?? '', typ: w.text == null && w.erfasst ? 'erfasst' : 'joe', w })),
       ...(fragen?.liste || []).map((e) => ({ ts: e.ts ?? '', typ: 'frage', e })),
     ].sort((a, b) => a.ts.localeCompare(b.ts));
     if (zeit.length) {
@@ -233,19 +255,12 @@ Object.assign(CodemanApp.prototype, {
       for (const z of zeit) {
         const li = boardEl('li', `pb-zeit-${z.typ}`);
         const wann = z.ts ? boardTime(z.ts, true) : '';
-        if (z.typ === 'joe') {
+        if (z.typ === 'erfasst') {
+          li.append(boardEl('small', null, `${wann} · ${boardErfasstLabel(z.w.erfasst)}`));
+          li.append(boardEl('p', null, z.w.erfasst.text ?? ''));
+        } else if (z.typ === 'joe') {
           li.append(boardEl('small', null, `${wann}${z.w.quelle ? ` · ${z.w.quelle}` : ''}`));
-          li.append(
-            boardEl(
-              'p',
-              null,
-              z.w.text == null
-                ? z.w.quelle
-                  ? 'ohne Wortlaut (nicht von dir selbst geklickt)'
-                  : 'Quelle fehlt'
-                : `„${z.w.text}“`
-            )
-          );
+          li.append(boardEl('p', null, z.w.text == null ? boardOhneWortlaut(z.w) : `„${z.w.text}“`));
         } else {
           li.append(
             boardEl(

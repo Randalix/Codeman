@@ -69,6 +69,21 @@ const steckbrief = (over: Record<string, unknown> = {}) => ({
     },
     { ref: 'kommentar:xx', ts: '2026-11-30T07:00:00Z', text: null, quelle: 'Kommentar' },
     { ref: 'kommentar:weg', ts: null, text: null, quelle: null },
+    { ref: 'entscheid:offen1', ts: '2026-11-30T07:05:00Z', text: null, quelle: 'Entscheidung offen1', offen: true },
+    {
+      ref: 'entscheid:agent1',
+      ts: '2026-11-30T07:10:00Z',
+      text: null,
+      quelle: 'Entscheidung agent1',
+      erfasst: { text: 'Gegenverkehr nur im Slalom', von: 'welt-w2', herkunft: 'session' },
+    },
+    {
+      ref: 'entscheid:imp',
+      ts: '2026-11-30T07:20:00Z',
+      text: null,
+      quelle: null,
+      erfasst: { text: 'aus dem Import', von: null, herkunft: 'import' },
+    },
   ],
   beispielLevel: { key: 'lv-07', name: 'Level 7' },
   links: [
@@ -246,24 +261,72 @@ describe('theme profile', () => {
     expect(t.textContent).toBe('Überholzonen');
   });
 
-  it("Joe's words come from their source; a missing source says so; the timeline mixes words and questions", () => {
+  it("Joe's words come only from his clicks; without wording the text says why", () => {
     const { wrap } = boot(steckbrief());
     const worte = [...wrap.querySelectorAll('.pb-thema-wort')];
+    expect(worte.length).toBe(4);
     expect(worte[0].textContent).toContain('„zeig das mit einem Beispiel“');
-    expect(worte[1].textContent).toContain('Nicht von dir selbst geklickt, darum ohne Wortlaut.');
+    expect(worte[1].textContent).toContain('Nicht von Joe bestätigt.');
     expect(worte[2].textContent).toContain('Die Quelle gibt es nicht mehr.');
-    const zeit = [...wrap.querySelectorAll('.pb-thema-zeitleiste li')];
-    expect(zeit.map((li) => li.className)).toEqual([
-      'pb-zeit-joe',
-      'pb-zeit-joe',
-      'pb-zeit-joe',
-      'pb-zeit-frage',
-      'pb-zeit-frage',
-      'pb-zeit-frage',
+    // an open question is neither "not confirmed" nor a missing source
+    expect(worte[3].textContent).toContain('Noch nicht beantwortet.');
+    expect(worte[3].textContent).not.toContain('Nicht von Joe bestätigt.');
+    expect(wrap.querySelector('.pb-thema-joe')!.textContent).not.toContain('Gegenverkehr nur im Slalom');
+    expect(wrap.querySelector('.pb-thema-joe')!.textContent).not.toContain('aus dem Import');
+  });
+
+  it("what others recorded has its own section: who and how, no quotation marks, never under Joe's words", () => {
+    const { wrap } = boot(steckbrief());
+    const sec = wrap.querySelector('.pb-thema-erfasst')!;
+    expect(sec.querySelector('h3')!.textContent).toBe('Erfasst von anderen');
+    const e = [...sec.querySelectorAll('.pb-thema-erfasst-e')];
+    expect(e.map((x) => x.querySelector('small')!.textContent)).toEqual([
+      'Erfasst von welt-w2 (Agent)',
+      'Erfasst von unbekannt (Import)',
     ]);
-    const joeZeilen = zeit.slice(0, 3).map((li) => li.textContent);
-    expect(joeZeilen.some((t) => t?.includes('ohne Wortlaut (nicht von dir selbst geklickt)'))).toBe(true);
-    expect(joeZeilen.some((t) => t?.includes('Quelle fehlt'))).toBe(true);
+    expect(e[0].querySelector('p')!.textContent).toBe('Gegenverkehr nur im Slalom');
+    expect(sec.textContent).not.toMatch(/[„“"]/);
+    // the section follows Joe's words
+    const h = [...wrap.querySelectorAll('h3')].map((x) => x.textContent);
+    expect(h.indexOf('Erfasst von anderen')).toBe(h.indexOf('Joes Wort') + 1);
+  });
+
+  it('only recorded-by-others entries: no "Joes Wort" section at all; text stays text', () => {
+    const sb = steckbrief({
+      joeWorte: [
+        {
+          ref: 'entscheid:a',
+          ts: '2026-11-30T07:10:00Z',
+          text: null,
+          quelle: 'E',
+          erfasst: { text: '<b>x</b>', von: 'a', herkunft: 'extraktor' },
+        },
+      ],
+    });
+    const { wrap } = boot(sb);
+    expect(wrap.querySelector('.pb-thema-joe')).toBeNull();
+    const p = wrap.querySelector('.pb-thema-erfasst-e p')!;
+    expect(p.textContent).toBe('<b>x</b>');
+    expect(p.querySelector('b')).toBeNull();
+    expect(wrap.querySelector('.pb-thema-erfasst-e small')!.textContent).toBe('Erfasst von a (Extraktor)');
+  });
+
+  it('the timeline marks recorded-by-others apart and uses the same words without wording', () => {
+    const { wrap } = boot(steckbrief());
+    const zeit = [...wrap.querySelectorAll('.pb-thema-zeitleiste li')];
+    const klassen = zeit.map((li) => li.className);
+    expect(klassen.filter((k) => k === 'pb-zeit-erfasst').length).toBe(2);
+    const erf = zeit.filter((li) => li.className === 'pb-zeit-erfasst').map((li) => li.textContent);
+    expect(erf[0]).toContain('Erfasst von welt-w2 (Agent)');
+    expect(erf[0]).toContain('Gegenverkehr nur im Slalom');
+    expect(erf.join('')).not.toMatch(/[„“]/);
+    const joe = zeit.filter((li) => li.className === 'pb-zeit-joe').map((li) => li.textContent);
+    expect(joe.some((t) => t?.includes('Nicht von Joe bestätigt.'))).toBe(true);
+    expect(joe.some((t) => t?.includes('Die Quelle gibt es nicht mehr.'))).toBe(true);
+    const offen = joe.filter((t) => t?.includes('Noch nicht beantwortet.'));
+    expect(offen.length).toBe(1);
+    expect(offen[0]).not.toContain('Nicht von Joe bestätigt.');
+    expect(joe.some((t) => t?.includes('„zeig das mit einem Beispiel“'))).toBe(true);
   });
 
   it('"Fragen dazu": one entry type per art, unknown art as a line, answers marked Joe only from the browser, no HTML', () => {
