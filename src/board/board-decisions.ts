@@ -2,7 +2,8 @@
  * @fileoverview Decisions an agent asks Joe on a card (`board entscheidung`): a question, two or
  * more options (one may be recommended), optional pictures. Joe answers with one click (an option,
  * or "Anderes …" with his own words). Several may be open per card; they live beside the flow
- * like annotations and never change it. Pure: derived from the card's entries.
+ * like annotations and never change it. The owner or coordinator may withdraw an open one
+ * (`board zurueckziehen`): it stays, marked, and no longer waits. Pure: derived from the card's entries.
  */
 
 import type { BoardEntry, BoardRef, BoardTeil } from './board-store.js';
@@ -23,6 +24,8 @@ export interface BoardEntscheidung {
   autor: BoardEntry['autor'];
   /** Joe's answer: an option key, or his own words ("Anderes"). */
   antwort: { option?: string; text: string; ts: string; quelle?: 'browser-ui' | 'api' } | null;
+  /** Withdrawn before Joe answered (BK 30.11.): stays in the list, no longer open. */
+  zurueckgezogen?: { grund: string; von: string | null; ts: string };
 }
 
 export function deriveDecisions(entries: readonly BoardEntry[]): BoardEntscheidung[] {
@@ -50,16 +53,21 @@ export function deriveDecisions(entries: readonly BoardEntry[]): BoardEntscheidu
     } else if (e.station === 'entschieden' && e.ref && e.wahl) {
       const d = byId.get(e.ref);
       // The first answer counts: a decision is answered once.
-      if (!d || d.antwort) continue;
+      if (!d || d.antwort || d.zurueckgezogen) continue;
       d.antwort = {
         text: e.wahl.text,
         ts: e.ts,
         ...(e.wahl.option ? { option: e.wahl.option } : {}),
         ...(e.klick ? { quelle: e.klick.quelle } : {}),
       };
+    } else if (e.station === 'zurueckgezogen' && e.ref) {
+      const d = byId.get(e.ref);
+      if (d && !d.antwort && !d.zurueckgezogen)
+        d.zurueckgezogen = { grund: e.text, von: e.autor?.name ?? null, ts: e.ts };
     }
   }
   return out;
 }
 
-export const openDecisions = (list: readonly BoardEntscheidung[]) => list.filter((d) => !d.antwort);
+export const openDecisions = (list: readonly BoardEntscheidung[]) =>
+  list.filter((d) => !d.antwort && !d.zurueckgezogen);

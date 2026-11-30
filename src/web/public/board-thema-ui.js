@@ -64,7 +64,11 @@ function boardVerlaufFrage(app, e, name) {
       )
     );
     el.append(a);
-  } else el.append(boardEl('p', 'pb-note', 'Noch keine Antwort.'));
+  } else if (e.zurueckgezogen)
+    el.append(
+      boardEl('p', 'pb-note', `Zurückgezogen von ${e.zurueckgezogen.von ?? 'einer Session'}: ${e.zurueckgezogen.grund}`)
+    );
+  else el.append(boardEl('p', 'pb-note', 'Noch keine Antwort.'));
   return el;
 }
 

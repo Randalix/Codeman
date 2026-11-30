@@ -521,6 +521,70 @@ describe('board routes', () => {
       expect((await zurueck('3f2a91c0')).json().error).toMatch(/keine offene Abnahme-Anfrage/);
       expect(h.store.read(T1).some((e) => e.station === 'zurueckgezogen')).toBe(false);
     });
+
+    const frage = async (text: string) =>
+      (
+        await h.app.inject({
+          method: 'POST',
+          url: '/api/board/3f2a/entscheidung',
+          headers: asAgent,
+          payload: {
+            frage: text,
+            optionen: [
+              { key: 'a', text: 'Blau' },
+              { key: 'b', text: 'Rot' },
+            ],
+          },
+        })
+      ).json().data.id as string;
+    const antworte = (id: string) =>
+      h.app.inject({
+        method: 'POST',
+        url: `/api/board/entscheidung/${id}/antwort`,
+        headers: asUi,
+        payload: { option: 'a' },
+      });
+
+    it('an open decision question (BK 4f0389e7): by id, marked, no longer waits, Joe cannot answer it', async () => {
+      const f1 = await frage('Welche Farbe?');
+      const f2 = await frage('Welche Form?');
+      expect((await detail()).card.wartet).toMatchObject({ art: 'entscheidung', id: f1 });
+      // By card: two open questions → name the id.
+      const amb = await zurueck('3f2a91c0');
+      expect(amb.statusCode).toBe(409);
+      expect(amb.json().error).toContain(`2 offene Fragen: ${f1.slice(0, 8)}, ${f2.slice(0, 8)}`);
+      const r = await zurueck(f1, 'Frage hat sich erledigt', sessionAs(KOORD, 'gf'));
+      expect(r.statusCode).toBe(200);
+      expect(r.json().data).toMatchObject({ anfrage: f1, art: 'entscheidung', posted: [{ to: AGENT, ok: true }] });
+      const line = agentInbox.unseen(AGENT).at(-1)!.text;
+      expect(line).toMatch(
+        /^\[Board-Zurückgezogen\] Frage [0-9a-f]{8} auf Task 3f2a91c0 .*Frage hat sich erledigt \| Herkunft: Session gf$/
+      );
+      const d = await detail();
+      expect(d.card.wartet).toMatchObject({ art: 'entscheidung', id: f2 });
+      expect(d.entscheidungen.find((e: { id: string }) => e.id === f1)).toMatchObject({
+        antwort: null,
+        zurueckgezogen: { grund: 'Frage hat sich erledigt', von: 'gf' },
+      });
+      const no = await antworte(f1);
+      expect(no.statusCode).toBe(409);
+      expect(no.json().error).toMatch(/zurückgezogen/);
+      expect((await zurueck(f1, 'nochmal', sessionAs(KOORD, 'gf'))).json().error).toMatch(/schon zurückgezogen/);
+      // Now the card has one open question: the card id finds it.
+      const r2 = await zurueck('3f2a91c0', 'auch erledigt');
+      expect(r2.json().data).toMatchObject({ anfrage: f2, art: 'entscheidung' });
+      expect((await detail()).card.wartet).toBe(null);
+    });
+
+    it('an answered question is a conflict; someone else may not withdraw a question', async () => {
+      const f = await frage('Welche Farbe?');
+      expect((await zurueck(f, 'x', sessionAs(OTHER, 'fremd-w9'))).statusCode).toBe(403);
+      expect((await antworte(f)).statusCode).toBe(200);
+      const r = await zurueck(f);
+      expect(r.statusCode).toBe(409);
+      expect(r.json().error).toMatch(/schon beantwortet/);
+      expect(h.store.read(T1).some((e) => e.station === 'zurueckgezogen')).toBe(false);
+    });
   });
 
   it('click: rework needs a reason and posts it to the owner mailbox, marked as board click', async () => {

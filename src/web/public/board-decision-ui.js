@@ -57,13 +57,13 @@ Object.assign(CodemanApp.prototype, {
     box.hidden = !list.length;
     if (!list.length) return;
     // Open ones first, newest answered after them.
-    const open = list.filter((x) => !x.antwort);
-    const done = list.filter((x) => x.antwort).reverse();
+    const open = list.filter((x) => !x.antwort && !x.zurueckgezogen);
+    const done = list.filter((x) => x.antwort || x.zurueckgezogen).reverse();
     for (const e of [...open, ...done]) box.append(this._boardDecisionEl(d, e));
   },
 
   _boardDecisionEl(d, e) {
-    const el = boardEl('div', `pb-ent${e.antwort ? ' done' : ' wait'}`);
+    const el = boardEl('div', `pb-ent${e.antwort || e.zurueckgezogen ? ' done' : ' wait'}`);
     const top = boardEl('div', 'pb-st');
     top.append(boardEl('span', null, 'Entscheidung'));
     if (e.ts) top.append(boardEl('span', 'pb-mono', boardTime(e.ts, false)));
@@ -112,6 +112,18 @@ Object.assign(CodemanApp.prototype, {
           'p',
           'pb-ent-a',
           `Deine Antwort: ${o ? o.text : `Anderes: ${e.antwort.text}`} · ${boardTime(e.antwort.ts, true)}`
+        )
+      );
+      return el;
+    }
+    // Withdrawn by its owner or coordinator (BK 30.11.): shown, nothing left to click.
+    if (e.zurueckgezogen) {
+      el.append(
+        boardEl('span', 'pb-pill', 'zurückgezogen'),
+        boardEl(
+          'p',
+          'pb-ent-a',
+          `Zurückgezogen von ${e.zurueckgezogen.von ?? 'einer Session'}: ${e.zurueckgezogen.grund}. Hier ist nichts mehr zu tun.`
         )
       );
       return el;

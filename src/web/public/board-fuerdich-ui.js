@@ -300,7 +300,8 @@ Object.assign(CodemanApp.prototype, {
     const node = c.wartet.art === 'abnahme' ? d.flow.nodes.find((n) => n.id === d.flow.waitNodeId) : null;
     const ent =
       c.wartet.art === 'entscheidung'
-        ? (d.entscheidungen || []).find((e) => e.id === c.wartet.id) || (d.entscheidungen || []).find((e) => !e.antwort)
+        ? (d.entscheidungen || []).find((e) => e.id === c.wartet.id) ||
+          (d.entscheidungen || []).find((e) => !e.antwort && !e.zurueckgezogen)
         : null;
     // Pictures: the request's (or the decision's), parts as tiles, else the card's thumbnail.
     const media = boardEl('div', 'pb-fuer-media');

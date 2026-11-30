@@ -151,6 +151,8 @@ export interface Frage {
   frage: string;
   optionen?: { key: string; text: string }[];
   antwort?: { text: string; option?: string; ts: string; quelle: 'browser-ui' | 'api' | null };
+  /** Withdrawn by the owner or coordinator before Joe answered. */
+  zurueckgezogen?: { grund: string; von: string | null; ts: string };
 }
 
 export const BEISPIEL_LEVEL_STANDARD = 'lv-07';
@@ -367,7 +369,7 @@ export class Themen {
             ts: d.antwort?.ts ?? d.ts,
             text: joe ? (d.antwort?.text ?? null) : null,
             quelle: `Entscheidung „${kurzText(d.frage, 60)}“ (Karte ${kurzText(k.title, 40)})`,
-            ...(d.antwort ? {} : { offen: true as const }),
+            ...(d.antwort || d.zurueckgezogen ? {} : { offen: true as const }),
           };
         }
         // A recorded decision is written by an agent or the import, never by Joe's click: no wording.
@@ -723,6 +725,7 @@ export class Themen {
                 },
               }
             : {}),
+          ...(d.zurueckgezogen ? { zurueckgezogen: d.zurueckgezogen } : {}),
         });
       }
       for (const e of k.entries) {
@@ -730,6 +733,7 @@ export class Themen {
         const a = k.entries.find(
           (x) => (x.station === 'abnahme' || x.station === 'nachbessern') && x.anfrageId === e.id
         );
+        const z = a ? undefined : k.entries.find((x) => x.station === 'zurueckgezogen' && x.ref === e.id);
         out.push({
           art: 'abnahme',
           id: e.id,
@@ -737,6 +741,7 @@ export class Themen {
           ts: e.ts,
           frage: e.anfrage.frage,
           ...(a ? { antwort: { text: a.text, option: a.station, ts: a.ts, quelle: a.klick?.quelle ?? null } } : {}),
+          ...(z ? { zurueckgezogen: { grund: z.text, von: z.autor?.name ?? null, ts: z.ts } } : {}),
         });
       }
       return out;

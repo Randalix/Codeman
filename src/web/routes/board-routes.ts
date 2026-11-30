@@ -61,7 +61,7 @@ import {
 } from '../../board/board-store.js';
 import { sendFileBody } from './file-routes.js';
 import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS } from '../../board/joe-text.js';
-import { deriveDecisions } from '../../board/board-decisions.js';
+import { deriveDecisions, openDecisions } from '../../board/board-decisions.js';
 import type {
   BoardCard,
   BoardDetail,
@@ -456,10 +456,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
   });
 
-  // Withdraw an approval request (`board zurueckziehen <karte|anfrage> --grund`, BK 30.11.): by the
-  // card's owner or the project's coordinator, never by a board click. The request stays in the log,
-  // marked; an open one stops waiting for Joe. The target is a request id (any card), else a card
-  // (its open request). A decided or already withdrawn request is a conflict.
+  // Withdraw an approval request or an open decision question (`board zurueckziehen <karte|id>
+  // --grund`, BK 30.11.): by the card's owner or the project's coordinator, never by a board click.
+  // It stays in the log, marked; an open one stops waiting for Joe. The target is a request or
+  // decision id (any card), else a card (its open request, else its only open question). A decided,
+  // answered or already withdrawn one is a conflict.
   app.post('/api/board/zurueckziehen', async (req, reply) => {
     const from = caller(req);
     if (!from) {
@@ -484,7 +485,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     await deps.service.snapshot();
     const all = deps.service.cardsNow();
     const perAnfrage = all.flatMap(({ card, entries }) =>
-      entries.filter((e) => e.station === 'anfrage' && e.id.startsWith(key)).map((e) => ({ card, entries, id: e.id }))
+      entries
+        .filter((e) => (e.station === 'anfrage' || e.station === 'entscheidung') && e.id.startsWith(key))
+        .map((e) => ({ card, entries, id: e.id }))
     );
     const perKarte = all.filter(({ card }) => card.task.startsWith(key));
     if (perAnfrage.length + perKarte.length !== 1) {
@@ -494,7 +497,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         many ? ApiErrorCode.CONFLICT : ApiErrorCode.NOT_FOUND,
         many
           ? 'mehrdeutig: die Id passt auf mehrere Karten oder Anfragen'
-          : 'keine Karte und keine Anfrage mit dieser Id'
+          : 'keine Karte, keine Anfrage und keine Frage mit dieser Id'
       );
     }
     let hit: { card: BoardCard; entries: BoardEntry[]; id: string };
@@ -502,11 +505,17 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     else {
       const { card, entries } = perKarte[0];
       const open = deriveFlow(entries.filter((e) => !NO_FLOW_STATION_SET.has(e.station))).waitNodeId;
-      if (!open) {
+      const fragen = open ? [] : openDecisions(deriveDecisions(entries));
+      if (!open && fragen.length !== 1) {
         reply.code(409);
-        return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Karte hat keine offene Abnahme-Anfrage');
+        return createErrorResponse(
+          ApiErrorCode.CONFLICT,
+          fragen.length
+            ? `diese Karte hat ${fragen.length} offene Fragen: ${fragen.map((f) => f.id.slice(0, 8)).join(', ')} (die Id angeben)`
+            : 'diese Karte hat keine offene Abnahme-Anfrage und keine offene Frage'
+        );
       }
-      hit = { card, entries, id: open };
+      hit = { card, entries, id: open ?? fragen[0].id };
     }
     const { card, id } = hit;
     // Only the owner or the project's coordinator withdraws.
@@ -526,13 +535,21 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     // Re-check on the stored lines without an await before the append.
     const now = deps.store.read(card.task);
     const anfrage = now.find((e) => e.id === id);
+    const istFrage = anfrage?.station === 'entscheidung';
     if (now.some((e) => (e.station === 'abnahme' || e.station === 'nachbessern') && e.anfrageId === id)) {
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Anfrage ist schon entschieden');
     }
+    if (istFrage && now.some((e) => e.station === 'entschieden' && e.ref === id)) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Frage ist schon beantwortet');
+    }
     if (now.some((e) => e.station === 'zurueckgezogen' && e.ref === id)) {
       reply.code(409);
-      return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Anfrage ist schon zurückgezogen');
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        istFrage ? 'diese Frage ist schon zurückgezogen' : 'diese Anfrage ist schon zurückgezogen'
+      );
     }
     const session = ctx.sessions.get(from);
     const autor = {
@@ -551,7 +568,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       // The owner and the asker hear it (not the caller itself); nobody else left → the coordinator.
       const titel = card.twMissing ? '' : ` „${card.title}“`;
       const line =
-        `[Board-Zurückgezogen] Anfrage ${id.slice(0, 8)} auf Task ${card.task.slice(0, 8)}${titel} ` +
+        `[Board-Zurückgezogen] ${istFrage ? 'Frage' : 'Anfrage'} ${id.slice(0, 8)} auf Task ${card.task.slice(0, 8)}${titel} ` +
         `(Ereignis ${entry.id.slice(0, 8)}): ${oneLineText(grund as string, 300)} | ${herkunft(entry)}`;
       const an = new Set<string>();
       if (owner && owner.status !== 'gone') an.add(owner.id);
@@ -560,7 +577,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       if (!an.size && koord && koord.id !== from) an.add(koord.id);
       const posted = [...an].map((to) => postTo(to, line, deps));
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
-      return { success: true, data: { id: entry.id, task: card.task, anfrage: id, posted } };
+      return {
+        success: true,
+        data: { id: entry.id, task: card.task, anfrage: id, art: istFrage ? 'entscheidung' : 'abnahme', posted },
+      };
     } catch (err) {
       return storeError(err, reply);
     }
@@ -719,14 +739,22 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'already answered');
     }
+    if (d.zurueckgezogen) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Frage ist zurückgezogen, hier ist nichts mehr zu tun');
+    }
     if (!limiter.take(klickSchluessel(clickOrigin(req), klickWeg(req.raw.socket.remoteAddress, req.headers.host)))) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
     }
     // Re-check without an await before the append: two answers racing must not both land.
-    if (deriveDecisions(deps.store.read(d.task)).find((x) => x.id === d.id)?.antwort) {
+    const jetzt = deriveDecisions(deps.store.read(d.task)).find((x) => x.id === d.id);
+    if (jetzt?.antwort || jetzt?.zurueckgezogen) {
       reply.code(409);
-      return createErrorResponse(ApiErrorCode.CONFLICT, 'already answered');
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        jetzt.antwort ? 'already answered' : 'diese Frage ist zurückgezogen'
+      );
     }
     const ua = req.headers['user-agent'];
     try {

@@ -1543,13 +1543,19 @@ export async function agentBoardZurueckziehen(
     body: { ziel: id, grund: g },
   });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
-  const d = res.json.data as { id: string; task: string; anfrage: string; posted: { to: string; ok: boolean }[] };
+  const d = res.json.data as {
+    id: string;
+    task: string;
+    anfrage: string;
+    art?: 'abnahme' | 'entscheidung';
+    posted: { to: string; ok: boolean }[];
+  };
   if (deps.json) deps.io.out(JSON.stringify(d));
   else {
     const n = d.posted.filter((p) => p.ok).length;
     out(
       deps,
-      `ok Anfrage ${d.anfrage.slice(0, 8)} auf Karte ${d.task.slice(0, 8)} zurückgezogen (Ereignis ${d.id.slice(0, 8)}); ${n ? `${n} Mailbox-Post${n === 1 ? '' : 's'}` : 'kein Mailbox-Post'}`
+      `ok ${d.art === 'entscheidung' ? 'Frage' : 'Anfrage'} ${d.anfrage.slice(0, 8)} auf Karte ${d.task.slice(0, 8)} zurückgezogen (Ereignis ${d.id.slice(0, 8)}); ${n ? `${n} Mailbox-Post${n === 1 ? '' : 's'}` : 'kein Mailbox-Post'}`
     );
   }
   return BOARD_EXIT.ok;
@@ -2624,7 +2630,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('zurueckziehen <ziel>')
     .description(
-      "Withdraw an approval request: <ziel> is a request id (any card) or a card (its open request). Only the card's owner or the project's coordinator. It stays in the log, marked; Joe no longer sees it waiting. The owner and the asker get one mailbox line"
+      "Withdraw an approval request or an open decision question: <ziel> is its id (best the full id from 'board show'; a short prefix may match several, then nothing happens) or a card (its open request, else its only open question). Only the card's owner or the project's coordinator. It stays in the log, marked; Joe no longer sees it waiting. The owner and the asker get one mailbox line"
     )
     .requiredOption('--grund <text>', 'Why (one sentence, ≤ 500)')
     .option('--json', 'Machine-readable output')
