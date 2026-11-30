@@ -81,6 +81,33 @@ interface FlowNodeRow {
     text: string;
     urteil?: { wert: string; text?: string; quelle?: string; weg?: string };
   }[];
+  anfrage?: unknown;
+  ersetzt?: boolean;
+  zurueckgezogen?: { grund: string; von: string | null; ts: string };
+  anfrageId?: string;
+}
+
+/**
+ * Every version of the approval request, oldest first (notizen-w1 1, Welt): its full id (what
+ * `board zurueckziehen` takes) and what became of it: offen, ersetzt, zurückgezogen, abgenommen, nachbessern.
+ */
+function anfrageLines(nodes: FlowNodeRow[]): string[] {
+  const reqs = nodes.filter((n) => n.station === 'abnahme' && n.anfrage && n.id);
+  return reqs.map((n, i) => {
+    const antwort = nodes.find((x) => x.anfrageId === n.id);
+    const stand = n.zurueckgezogen
+      ? `zurückgezogen${n.zurueckgezogen.von ? ` von ${n.zurueckgezogen.von}` : ''}: ${n.zurueckgezogen.grund}`
+      : n.ersetzt
+        ? 'ersetzt'
+        : antwort
+          ? antwort.state === 'ok'
+            ? 'abgenommen'
+            : 'nachbessern'
+          : n.state === 'wait'
+            ? 'offen'
+            : 'beantwortet';
+    return `  F${i + 1} ${n.id} ${stand}${n.ts ? ` · ${n.ts.slice(0, 16).replace('T', ' ')}` : ''} · ${n.title}`;
+  });
 }
 
 /** The check points of the newest request that has any: one line each, with Joe's last verdict and its origin. */
@@ -199,6 +226,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
     // Two lines plus the open annotations: what an agent needs after a [Board] post.
     out(deps, `  ${stationMarks(c.dots)}  ${offen.length} Anmerkung(en) offen`);
     for (const l of pruefLines(data.flow.nodes)) out(deps, l);
+    for (const l of anfrageLines(data.flow.nodes).filter((x) => / offen · /.test(x))) out(deps, l);
     for (const k of offen.slice(0, 5)) out(deps, kommentarLine(k));
     return BOARD_EXIT.ok;
   }
@@ -228,6 +256,11 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   if (pl.length) {
     out(deps, '  prüfpunkte (Joes Urteil je Punkt; abnehmen geht erst, wenn alle ok sind):');
     for (const l of pl) out(deps, l);
+  }
+  const al = anfrageLines(data.flow.nodes);
+  if (al.length) {
+    out(deps, '  anfragen (je Fassung, volle Id für codeman agent board zurueckziehen):');
+    for (const l of al) out(deps, l);
   }
   if (data.flow.notes.length) out(deps, `  notizen  ${data.flow.notes.length}`);
   if (offen.length) out(deps, `  anmerk.  ${offen.length} offen (codeman agent board anmerkungen)`);
@@ -1200,7 +1233,9 @@ export async function agentBoardEntscheid(deps: AgentDeps, o: BoardEntscheidOpti
     deps.io.out(
       `${GLYPH.ok} entscheid:${d.entscheid.id} ${d.neu ? 'erfasst' : 'gab es schon'} (${pr.projekt}, ${d.entscheid.art}, ${d.entscheid.quelle}): „${d.entscheid.wortlaut.slice(0, 80)}“`
     );
-    deps.io.out(`  Ersetzt sie eine ältere: board beziehung entscheid:${d.entscheid.id} ersetzt entscheid:<alt>`);
+    deps.io.out(
+      `  Ersetzt sie eine ältere: codeman agent board beziehung entscheid:${d.entscheid.id} ersetzt entscheid:<alt>`
+    );
   }
   return BOARD_EXIT.ok;
 }

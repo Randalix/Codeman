@@ -1641,7 +1641,9 @@ describe('agent board entscheid (Stufe 1, Block 6)', () => {
       },
     });
     expect(x.out[0]).toContain(`entscheid:${ENT.id} erfasst`);
-    expect(x.out[1]).toBe(`  Ersetzt sie eine ältere: board beziehung entscheid:${ENT.id} ersetzt entscheid:<alt>`);
+    expect(x.out[1]).toBe(
+      `  Ersetzt sie eine ältere: codeman agent board beziehung entscheid:${ENT.id} ersetzt entscheid:<alt>`
+    );
   });
 
   it('refuses before any request: no source, an approval as art, a bad date, a bulk real run', async () => {
