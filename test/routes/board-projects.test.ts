@@ -43,6 +43,17 @@ describe('loadProjects', () => {
     expect(loadProjects(null).list[0]).toMatchObject({ key: 'neon', koordinator: null });
   });
 
+  it('koordinator as a list (Joe 30.11.): the first gets the mail, all have the rights; a string still reads', () => {
+    const ps = loadProjects({ projekte: { neon: { koordinator: ['gf-x', ' ', 'bk', 'gf-x', 7] } } } as BoardConfig);
+    expect(ps.list[0]).toMatchObject({ koordinator: 'gf-x', koordinatoren: ['gf-x', 'bk'] });
+    expect(loadProjects({ projekte: { neon: { koordinator: 'gf-x' } } }).list[0].koordinatoren).toEqual(['gf-x']);
+    expect(loadProjects({ projekte: { neon: { koordinator: [] } } }).list[0]).toMatchObject({
+      koordinator: null,
+      koordinatoren: [],
+    });
+    expect(loadProjects({ koordinator: ['a', 'b'] }).list[0].koordinatoren).toEqual(['a', 'b']);
+  });
+
   it('reads projects; standard falls back to the first; the longest Taskwarrior prefix wins', () => {
     const cfg: BoardConfig = {
       projekte: {
@@ -277,6 +288,17 @@ describe('board projects (routes)', () => {
     expect(service.koordinatorOf(null)).toBeNull();
     expect(service.gfOf('gibtsnicht')).toBeNull();
     expect(service.koordinatorOf('neon')).toMatchObject({ id: NEONK });
+  });
+
+  it('a second coordinator (list): both have the rights, the first one stays the coordinator for mail', () => {
+    (cfg.projekte!.neon as Record<string, unknown>).koordinator = [NEONK, LPK];
+    expect(service.koordinatorOf('neon')).toMatchObject({ id: NEONK });
+    expect(service.koordinatorenOf('neon').map((s) => s.id)).toEqual([NEONK, LPK]);
+    expect(service.istKoordinator('neon', LPK)).toBe(true);
+    expect(service.istKoordinator('neon', NEONK)).toBe(true);
+    expect(service.istKoordinator('landingpage', NEONK)).toBe(false);
+    expect(service.istKoordinator('neon', null)).toBe(false);
+    expect(service.istKoordinator('gibtsnicht', LPK)).toBe(false);
   });
 
   it('the old single format looks exactly as before: nothing unclear, departments as before', async () => {

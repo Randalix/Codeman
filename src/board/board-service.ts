@@ -241,6 +241,23 @@ export class BoardService {
     return p?.koordinator ? matchRolle(p.koordinator, this.sessions()) : null;
   }
 
+  /** All of a project's coordinators that run now (each name matched on its own), first one first. */
+  koordinatorenOf(projekt: string | null | undefined): BoardSessionView[] {
+    const p = this.projects().list.find((x) => x.key === projekt);
+    if (!p) return [];
+    const out: BoardSessionView[] = [];
+    for (const n of p.koordinatoren) {
+      const s = matchRolle(n, this.sessions());
+      if (s && !out.some((x) => x.id === s.id)) out.push(s);
+    }
+    return out;
+  }
+
+  /** Whether a session is one of a project's coordinators (the rights; mail goes to koordinatorOf). */
+  istKoordinator(projekt: string | null | undefined, sessionId: string | null | undefined): boolean {
+    return !!sessionId && this.koordinatorenOf(projekt).some((s) => s.id === sessionId);
+  }
+
   /** Whether a session is the lead (`leitung`) of an area of a project. */
   istLeitung(projekt: string, bereich: string | null, sessionId: string): boolean {
     if (!bereich) return false;
@@ -281,7 +298,7 @@ export class BoardService {
     return this.projects().list.map((p) => {
       const k = this.koordinatorOf(p.key);
       const sessions = this.sessions();
-      const namen = [p.koordinator, p.gf, ...p.bereiche.map((b) => b.leitung)].filter((n): n is string => !!n);
+      const namen = [...p.koordinatoren, p.gf, ...p.bereiche.map((b) => b.leitung)].filter((n): n is string => !!n);
       return {
         rollenMehrdeutig: [...new Set(namen.filter((n) => rolleMehrdeutig(n, sessions)))],
         koordinatorMehrdeutig: !!p.koordinator && rolleMehrdeutig(p.koordinator, sessions),

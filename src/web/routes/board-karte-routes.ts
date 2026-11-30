@@ -76,7 +76,7 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     const p = deps.service.projects().list.find((x) => x.key === projekt);
     return p ? abteilungOf(p, { id: from, name: ctx.sessions.get(from)?.name ?? '' }) : null;
   };
-  const isKoord = (projekt: string, from: string) => deps.service.koordinatorOf(projekt)?.id === from;
+  const isKoord = (projekt: string, from: string) => deps.service.istKoordinator(projekt, from);
 
   /**
    * Status, needs and tags (plan §4): the board, the owner, a session of the card's department, the

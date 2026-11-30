@@ -25,6 +25,8 @@ import { createMockRouteContext, createMockSession, type MockRouteContext } from
 
 const AGENT = 'aaaaaaaa-1111-4111-8111-111111111111';
 const KOORD = 'dddddddd-4444-4444-8444-444444444444';
+/** The second coordinator (board.json koordinator as a list): rights, no mail. */
+const KOORD2 = 'eeeeeeee-5555-4555-8555-555555555555';
 const T1 = '3f2a91c0-1111-4111-8111-000000000001';
 const T2 = '8c41d2e7-2222-4222-8222-000000000002';
 
@@ -83,6 +85,10 @@ async function createHarness(limiter?: BoardRateLimiter, projects?: () => BoardP
     limiter,
     nudger: { schedule: (id: string) => void nudges.push(id) } as never,
     koordinator: () => ({ id: KOORD, name: 'gf', status: 'idle', suspended: false }),
+    koordinatoren: () => [
+      { id: KOORD, name: 'gf', status: 'idle', suspended: false },
+      { id: KOORD2, name: 'bk', status: 'idle', suspended: false },
+    ],
   });
   app.addHook('preSerialization', (req, reply, payload: unknown, done) => {
     const p = payload as { success?: unknown; errorCode?: unknown } | null;
@@ -489,6 +495,14 @@ describe('board routes', () => {
       });
       expect(k.statusCode).toBe(409);
       expect((await zurueck(a)).statusCode).toBe(409);
+    });
+
+    it('the second coordinator of a list may withdraw; mail for the coordinator still goes to the first', async () => {
+      const a = await fill();
+      const r = await zurueck(a, 'doppelt', sessionAs(KOORD2, 'bk'));
+      expect(r.statusCode).toBe(200);
+      expect(r.json().data.posted).toEqual([{ to: AGENT, ok: true }]);
+      expect(agentInbox.unseen(KOORD2)).toHaveLength(0);
     });
 
     it('by request id: an older, replaced request is marked without touching the open newer one', async () => {

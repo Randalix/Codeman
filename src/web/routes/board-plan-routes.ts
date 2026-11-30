@@ -50,6 +50,7 @@ import {
   postTo,
   resolveError,
   storeError,
+  istKoordinator,
   type BoardRouteDeps,
   type PostResult,
 } from './board-routes.js';
@@ -472,7 +473,7 @@ export function registerBoardPlanRoutes(
     }
     const projekt = cardProjekt(d.card) as string;
     const k = deps.koordinator?.(projekt) ?? null;
-    if (k?.id !== from && plan?.an?.session !== from) {
+    if (!istKoordinator(deps, projekt, from) && plan?.an?.session !== from) {
       reply.code(403);
       return createErrorResponse(
         ApiErrorCode.FORBIDDEN,
@@ -493,7 +494,7 @@ export function registerBoardPlanRoutes(
           : `${wer}: no running session (or the name is ambiguous)`
       );
     }
-    if (to.id !== k?.id && !leads.some((s) => s.id === to.id)) {
+    if (!istKoordinator(deps, projekt, to.id) && !leads.some((s) => s.id === to.id)) {
       reply.code(409);
       return createErrorResponse(
         ApiErrorCode.CONFLICT,
@@ -564,8 +565,7 @@ export function registerBoardPlanRoutes(
     }
     // The assignee accepts; so may the coordinator (it hands drafts on). Nobody else, and an
     // unassigned draft only the coordinator.
-    const k = deps.koordinator?.(cardProjekt(d.card));
-    if (k?.id !== from) {
+    if (!istKoordinator(deps, cardProjekt(d.card), from)) {
       if (!plan?.an) {
         reply.code(409);
         return createErrorResponse(

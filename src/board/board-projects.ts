@@ -10,6 +10,8 @@
  *       "landingpage": { "name": "Landing Page", "koordinator": "…" } },
  *     "standard": "neon" }
  *
+ * `koordinator` is one session id/name or a list of them (Joe 30.11.: BK beside the GF). Every one
+ * of the list has the coordinator's rights; mail meant for "the coordinator" goes to the first.
  * The old single format (`koordinator`/`gf` at the top) still reads: it is project `neon`.
  * A Taskwarrior task belongs to the project whose `tw_projekt` prefixes its TW project
  * (`neon.welt` → neon); a task no project claims falls to the standard project, marked unclear.
@@ -25,7 +27,10 @@ import type { MsFeldDef } from './board-ms-info.js';
 export interface BoardProject {
   key: string;
   name: string;
+  /** The first coordinator: gets the coordinator's mail. */
   koordinator: string | null;
+  /** All coordinators (the first included): each has the rights. */
+  koordinatoren: string[];
   gf: string | null;
   /** Taskwarrior project prefix (`neon` covers `neon.*`), or null while Taskwarrior has none. */
   twProjekt: string | null;
@@ -321,6 +326,12 @@ export const NEON_DEFAULTS = {
 };
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+/** `koordinator`: a string or a list of strings (empty and duplicate entries dropped, at most 8). */
+export function koordinatorFeld(v: unknown): { koordinator: string | null; koordinatoren: string[] } {
+  const raw = Array.isArray(v) ? v : [v];
+  const list = [...new Set(raw.map(str).filter((x): x is string => !!x))].slice(0, 8);
+  return { koordinator: list[0] ?? null, koordinatoren: list };
+}
 const strList = (v: unknown): string[] =>
   Array.isArray(v)
     ? v
@@ -342,7 +353,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
       list.push({
         key,
         name: str(p.name) ?? (neon ? NEON_DEFAULTS.name : key),
-        koordinator: str(p.koordinator),
+        ...koordinatorFeld(p.koordinator),
         gf: str(p.gf),
         twProjekt: str(p.tw_projekt) ?? (neon && !('tw_projekt' in p) ? NEON_DEFAULTS.twProjekt : null),
         ordner: ordner.length ? ordner : neon ? NEON_DEFAULTS.ordner : [],
@@ -362,7 +373,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
     list.push({
       key: 'neon',
       name: NEON_DEFAULTS.name,
-      koordinator: str(cfg?.koordinator),
+      ...koordinatorFeld(cfg?.koordinator),
       gf: str(cfg?.gf),
       twProjekt: NEON_DEFAULTS.twProjekt,
       ordner: NEON_DEFAULTS.ordner,

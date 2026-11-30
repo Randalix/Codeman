@@ -62,7 +62,7 @@ export interface BoardConfig {
   /** `"aus"`: Taskwarrior is switched off (the board's store is the only source). */
   taskwarrior?: { argv?: string[]; limit?: number } | 'aus';
   /** Session (name or 8+ id prefix) that gets a copy of a rework when the owner sleeps or is gone. */
-  koordinator?: string;
+  koordinator?: string | string[];
   /** cc for board assignments (a session name); falls back to the coordinator. */
   gf?: string;
   /** Projects (board-projects.ts); without it the top-level koordinator/gf are project `neon`. */

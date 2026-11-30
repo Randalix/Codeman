@@ -106,6 +106,8 @@ export interface BoardRouteDeps {
   nudger?: Pick<InboxNudger, 'schedule'>;
   /** Copy target for a rework whose owner sleeps, is gone or has no session (board.json `koordinator`). */
   koordinator?: (projekt?: string | null) => BoardSessionView | null;
+  /** All coordinators of a project (board.json `koordinator` as a list): each has the rights. Default: the first. */
+  koordinatoren?: (projekt?: string | null) => BoardSessionView[];
   /** cc target for an assignment (board.json `gf`); falls back to the coordinator. */
   gf?: (projekt?: string | null) => BoardSessionView | null;
   /** Milestone profiles (Steckbrief); their routes exist only when given. */
@@ -120,6 +122,17 @@ export interface BoardRouteDeps {
   ordnung?: OrdnungStore;
   /** bezug → decisions, clicks, answers and relations per project (Block 7). */
   index?: BoardIndex;
+}
+
+/** Whether a session is one of a project's coordinators (the rights; mail still goes to `koordinator`). */
+export function istKoordinator(
+  deps: Pick<BoardRouteDeps, 'koordinator' | 'koordinatoren'>,
+  projekt: string | null | undefined,
+  from: string | null | undefined
+): boolean {
+  if (!from) return false;
+  const list = deps.koordinatoren ? deps.koordinatoren(projekt) : [deps.koordinator?.(projekt) ?? null];
+  return list.some((s) => s?.id === from);
 }
 
 export function resolveError(r: Exclude<ResolveResult, { task: string }>): { code: number; body: ApiResponse<never> } {
@@ -521,7 +534,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     // Only the owner or the project's coordinator withdraws.
     const owner = card.owner?.session ?? null;
     const koord = deps.koordinator?.(cardProjekt(card)) ?? null;
-    if (from !== owner?.id && from !== koord?.id) {
+    if (from !== owner?.id && !istKoordinator(deps, cardProjekt(card), from)) {
       reply.code(403);
       return createErrorResponse(
         ApiErrorCode.FORBIDDEN,
@@ -1016,9 +1029,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     const d = deps.service.cardNow(r.task);
     const von = deps.store.projektOf(r.task) ?? (d && !d.card.projektUnklar ? d.card.projekt : OHNE);
     if (from) {
-      const koordTarget = nach === OHNE ? null : (deps.koordinator?.(nach) ?? null);
-      const koordSource = nach === OHNE && von !== OHNE ? (deps.koordinator?.(von) ?? null) : null;
-      if (from !== koordTarget?.id && from !== koordSource?.id) {
+      if (
+        !(nach !== OHNE && istKoordinator(deps, nach, from)) &&
+        !(nach === OHNE && von !== OHNE && istKoordinator(deps, von, from))
+      ) {
         reply.code(403);
         return createErrorResponse(
           ApiErrorCode.FORBIDDEN,

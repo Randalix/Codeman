@@ -38,6 +38,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
   ordnung: OrdnungStore;
   index: BoardIndex;
   koordinator: (projekt?: string | null) => BoardSessionView | null;
+  koordinatoren: (projekt?: string | null) => BoardSessionView[];
   gf: (projekt?: string | null) => BoardSessionView | null;
 } {
   const store = new BoardStore();
@@ -68,6 +69,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
     ordnung,
     index,
     koordinator: (projekt?: string | null) => service.koordinatorOf(projekt),
+    koordinatoren: (projekt?: string | null) => service.koordinatorenOf(projekt),
     gf: (projekt?: string | null) => service.gfOf(projekt),
   };
 }

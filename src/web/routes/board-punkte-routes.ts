@@ -97,7 +97,7 @@ export function registerBoardPunkteRoutes(
     bereiche: (string | null | undefined)[]
   ): Rolle => {
     if ('joe' in w) return 'joe';
-    if (deps.service.koordinatorOf(p.key)?.id === w.session) return 'koordinator';
+    if (deps.service.istKoordinator(p.key, w.session)) return 'koordinator';
     if (bereiche.length && bereiche.every((b) => !!b && deps.service.istLeitung(p.key, b, w.session))) return 'leitung';
     return 'agent';
   };
