@@ -188,6 +188,36 @@ describe('pictures from Joe: Nachbessern panel', () => {
 });
 
 describe('pictures from Joe: comment composer and display', () => {
+  it('a comment with kopien (server form) shows the preview tiles', () => {
+    const { app, doc } = boot(async () => ok({}));
+    const card = app._boardCurrent().card;
+    const flow = app._boardCurrent().flow;
+    app._boardCurrent = () => ({
+      card,
+      flow,
+      kommentare: [
+        {
+          id: 'k9',
+          task: T,
+          ts: '2026-11-30T08:00:00Z',
+          text: 'Hier',
+          ref: null,
+          autor: null,
+          status: 'offen',
+          erledigt: null,
+          antworten: [],
+          zugestellt: null,
+          bilder: ['/x'],
+          kopien: [KOPIE],
+        },
+      ],
+    });
+    app._boardRenderComments();
+    expect((doc.querySelector('.pb-k .pb-bild-refs img') as HTMLImageElement).getAttribute('src')).toBe(
+      `/api/board/${T}/kopie/${KOPIE.id}`
+    );
+  });
+
   it('a comment uploads first and carries bilder', async () => {
     const { app, win, doc } = boot(async (url) =>
       url.endsWith('/joe-bild') ? ok({ id: 'k1' }) : ok({ an: 'welt-w2' })
@@ -219,6 +249,26 @@ describe('pictures from Joe: comment composer and display', () => {
     app._renderBoardDetail();
     const img = doc.querySelector('#pbDetail .pb-bild-refs img') as HTMLImageElement;
     expect(img.getAttribute('src')).toBe(`/api/board/${T}/kopie/${KOPIE.id}`);
+    expect(doc.querySelector('#pbDetail .pb-file')).toBeNull();
+  });
+
+  it('a click entry whose ref also carries the store path (server form) still shows the preview tile', () => {
+    const joe = {
+      id: 'j2',
+      station: 'abnahme',
+      lane: 0,
+      parents: [],
+      title: 'Nachbessern',
+      autor: null,
+      refs: [{ art: 'datei', host: 'albus', pfad: `/data/board/projekte/neon/dateien/${T}/${KOPIE.id}`, kopie: KOPIE }],
+      state: 'bad',
+    };
+    const { app, doc } = boot(async () => ok({}), [joe]);
+    app._board.nid = 'j2';
+    app._renderBoardDetail();
+    expect((doc.querySelector('#pbDetail .pb-bild-refs img') as HTMLImageElement).getAttribute('src')).toBe(
+      `/api/board/${T}/kopie/${KOPIE.id}`
+    );
     expect(doc.querySelector('#pbDetail .pb-file')).toBeNull();
   });
 });

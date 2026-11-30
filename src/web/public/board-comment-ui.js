@@ -56,7 +56,10 @@ Object.assign(CodemanApp.prototype, {
       );
       if (k.ref) top.append(boardEl('span', 'pb-k-ref', nodeName(k.ref)));
       item.append(top, boardEl('p', 'pb-text', k.text));
-      const pics = this._boardBildRefs?.(d.card.task, k.refs);
+      const pics = this._boardBildRefs?.(
+        d.card.task,
+        (k.kopien || []).map((kopie) => ({ art: 'datei', kopie }))
+      );
       if (pics) item.append(pics);
       const meta = [];
       const unassigned = d.card.plan && !d.card.plan.angenommen && !d.card.plan.an;

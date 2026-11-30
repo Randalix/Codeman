@@ -1134,8 +1134,9 @@ Object.assign(CodemanApp.prototype, {
           r.append(boardEl('span', 'pb-commit', `${f.repo ? `${f.repo} · ` : ''}${f.sha}`));
           continue;
         }
-        if (f.kopie?.mime?.startsWith('image/') && typeof f.pfad !== 'string') {
-          // Joe's own picture: a small preview of the board's copy, a click opens the lightbox.
+        if (f.kopie?.mime?.startsWith('image/') && (typeof f.pfad !== 'string' || !n.autor)) {
+          // Joe's own picture (a click entry has no agent author; the server keeps its store path for
+          // the agent): a small preview of the board's copy, a click opens the lightbox.
           const pic = this._boardBildRefs?.(c.task, [f]);
           if (pic) r.append(pic);
           continue;

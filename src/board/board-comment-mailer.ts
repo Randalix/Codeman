@@ -316,7 +316,8 @@ export function lineFor(
     const label = nodeLabel(entries, k.ref);
     return (
       `[Board] ${card.task.slice(0, 8)}${label ? ` ${label}` : ''}: ${oneLine(k.text)} ` +
-      `(${wer(k)}, Anmerkung, keine Freigabe) | antworten: codeman agent board antwort ${k.id.slice(0, 8)} "…"`
+      `(${wer(k)}, Anmerkung, keine Freigabe) | antworten: codeman agent board antwort ${k.id.slice(0, 8)} "…"` +
+      (k.bilder?.length ? ` | Bilder: ${k.bilder.join(', ')}` : '')
     );
   }
   const cards = new Set(items.map((i) => i.card.task)).size;

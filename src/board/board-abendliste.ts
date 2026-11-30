@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import type { BoardEntry, BoardStore } from './board-store.js';
 import type { BoardConfig } from './tw-source.js';
 import type { KlickWeg } from './board-leitplanke.js';
+import { bilderPfade } from './board-comments.js';
 
 /** The push event key (a key of the server's PUSH_EVENT_MAP). */
 export const ABENDLISTE_EVENT = 'board:abendliste';
@@ -70,6 +71,8 @@ export interface KlickEintrag {
   quelle: 'browser-ui' | 'api';
   /** Absent on clicks stored before the Leitplanke. */
   weg?: KlickWeg;
+  /** Pictures Joe attached to the click. */
+  bilder?: number;
   projekt: string | null;
 }
 
@@ -94,6 +97,7 @@ export function sammleKlicks(store: BoardStore, von: Date, bis: Date): KlickEint
         ts: e.ts,
         quelle: e.klick.quelle,
         ...(e.klick.weg ? { weg: e.klick.weg } : {}),
+        ...(bilderPfade(e.refs).length ? { bilder: bilderPfade(e.refs).length } : {}),
         projekt: store.projektOf(task),
       });
     }
@@ -127,7 +131,9 @@ export function formatListe(
     const t = (titel(k.task) || k.task.slice(0, 8)).replace(/\s+/g, ' ').trim();
     const kurz = t.length > MAX_TITEL ? `${t.slice(0, MAX_TITEL - 1)}…` : t;
     const h = herkunftKurz(k);
-    return h ? `${kurz} (${h})` : kurz;
+    const b = k.bilder ? `${k.bilder} ${k.bilder === 1 ? 'Bild' : 'Bilder'}` : null;
+    const in_ = [h, b].filter(Boolean).join(', ');
+    return in_ ? `${kurz} (${in_})` : kurz;
   };
   const wann = seit ? `Seit ${seit}` : 'Heute';
   const teile: string[] = [];

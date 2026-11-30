@@ -329,6 +329,76 @@ describe('agent board ls/show', () => {
   });
 });
 
+describe('board show: Joe pictures', () => {
+  const card = {
+    task: T1,
+    title: 'Kegel-Ringe',
+    abt: 'welt',
+    category: 'wait',
+    dots: ['', 'on', 'on', 'on', 'on', 'wait'],
+    owner: { name: 'welt-w2', session: null },
+    lastActivity: '2026-11-29T09:00:00Z',
+    joeOk: false,
+  };
+  it("lists the stored paths of pictures Joe attached, never an agent's own copies", async () => {
+    const x = deps({
+      json: {
+        success: true,
+        data: {
+          card,
+          flow: {
+            nodes: [
+              {
+                station: 'beleg',
+                title: 'E',
+                autor: { name: 'w2' },
+                refs: [{ art: 'datei', pfad: '/a/agent.png', kopie: { id: 'x' } }],
+              },
+              {
+                station: 'abnahme',
+                title: 'Nachbessern',
+                autor: null,
+                refs: [
+                  { art: 'datei', pfad: '/board/dateien/t/u1', kopie: { id: 'u1' } },
+                  { art: 'datei', pfad: '/board/dateien/t/u2', kopie: { id: 'u2' } },
+                ],
+              },
+            ],
+            notes: [],
+          },
+          kommentare: [
+            {
+              id: 'k'.repeat(8),
+              text: 'da',
+              status: 'offen',
+              autor: null,
+              antworten: [],
+              bilder: ['/board/dateien/t/u3'],
+            },
+          ],
+        },
+      },
+    });
+    expect(await agentBoardShow(x.d, '3f2a')).toBe(0);
+    expect(x.out.join('\n')).toContain('bilder   abnahme: /board/dateien/t/u1, /board/dateien/t/u2');
+    expect(x.out.join('\n')).not.toContain('/a/agent.png');
+    const k = deps({
+      json: {
+        success: true,
+        data: {
+          card,
+          flow: { nodes: [], notes: [] },
+          kommentare: [
+            { id: 'k'.repeat(8), text: 'da', status: 'offen', autor: null, antworten: [], bilder: ['/p/u3'] },
+          ],
+        },
+      },
+    });
+    expect(await agentBoardShow(k.d, '3f2a', { kurz: true })).toBe(0);
+    expect(k.out.join('\n')).toContain('| Bilder: /p/u3');
+  });
+});
+
 describe('agent board commands', () => {
   it('has no verb that approves; "board abnehmen"/"nachbessern" are refused with exit 4 (abnahme only asks)', async () => {
     const program = new Command().exitOverride();

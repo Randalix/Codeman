@@ -32,6 +32,10 @@ export interface BoardKommentar {
   /** The agent session that wrote it; null = a board click (Joe, by the UI's own marking). */
   autor: BoardAuthor | null;
   quelle?: 'browser-ui' | 'api';
+  /** Paths of the pictures attached to it (Joe's, kept in the board's own store). */
+  bilder?: string[];
+  /** The stored copies behind them (GET /api/board/:task/kopie/:id serves each). */
+  kopien?: { id: string; mime: string; size: number }[];
   status: KommentarStatus;
   erledigt: { ts: string; von: string } | null;
   antworten: BoardAntwort[];
@@ -43,6 +47,11 @@ export interface BoardKommentar {
 
 /** The import's author session (IMPORT_AUTOR in board-import.ts; a test keeps both equal). */
 export const IMPORT_SESSION = 'tw-import';
+
+/** The paths of the pictures an entry carries (refs with a stored copy). */
+export function bilderPfade(refs: BoardEntry['refs'] | undefined): string[] {
+  return (refs ?? []).flatMap((r) => (r.art === 'datei' && r.kopie ? [r.pfad] : []));
+}
 
 /** A name for who wrote an entry: the session's name, or "Joe" for a board click. */
 export function wer(e: { autor: BoardAuthor | null }): string {
@@ -64,6 +73,12 @@ export function deriveComments(entries: readonly BoardEntry[]): BoardKommentar[]
         ref: e.ref ?? null,
         autor: e.autor,
         ...(e.klick ? { quelle: e.klick.quelle } : {}),
+        ...(bilderPfade(e.refs).length
+          ? {
+              bilder: bilderPfade(e.refs),
+              kopien: e.refs.flatMap((r) => (r.art === 'datei' && r.kopie ? [r.kopie] : [])),
+            }
+          : {}),
         status: 'offen',
         erledigt: null,
         antworten: [],
