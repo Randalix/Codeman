@@ -372,6 +372,35 @@ describe('Projektbaum v4a (server)', () => {
         ]);
         expect(w[0]).toMatchObject({ ts: expect.any(String), quelle: expect.stringContaining('Gegenverkehr') });
       });
+
+      it('a recorded decision (entscheide.jsonl) never shows its wording as Joe’s word: agents and the import write it', async () => {
+        await themen();
+        const rec = new EntscheidStore(dir).append('neon', {
+          datum: '2026-11-28',
+          wortlaut: 'Joe will Gegenverkehr in L6',
+          art: 'entscheidung',
+          quelle: 'mailbox:abc',
+          bezug: [],
+          belegt: false,
+          herkunft: 'session',
+          erfasstVon: 'gameplay-leitung',
+        }).entscheid;
+        expect(
+          (
+            await punkt({
+              key: 'gegenverkehr',
+              name: 'Gegenverkehr',
+              art: 'meilenstein',
+              bereich: 'verkehr',
+              thema: true,
+              joe: [`entscheid:${rec.id}`],
+            })
+          ).statusCode
+        ).toBe(200);
+        await info('gegenverkehr', { kurz: 'Gegenverkehr' });
+        const w = (await steckbrief('gegenverkehr')).joeWorte;
+        expect(w).toEqual([{ ref: `entscheid:${rec.id}`, ts: rec.ts, text: null, quelle: 'mailbox:abc' }]);
+      });
     });
   });
 

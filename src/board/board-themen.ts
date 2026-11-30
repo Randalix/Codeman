@@ -312,7 +312,7 @@ export class Themen {
           const d = deriveDecisions(k.entries).find((x) => x.id === id);
           if (!d) continue;
           // Joe's click only: an answer an API caller wrote is not shown as his wording.
-          const joe = d.antwort && d.antwort.quelle !== 'api';
+          const joe = d.antwort?.quelle === 'browser-ui';
           return {
             ref,
             ts: d.antwort?.ts ?? d.ts,
@@ -320,8 +320,9 @@ export class Themen {
             quelle: `Entscheidung „${kurzText(d.frage, 60)}“ (Karte ${kurzText(k.title, 40)})`,
           };
         }
+        // A recorded decision is written by an agent or the import, never by Joe's click: no wording.
         const e = rec.find((x) => x.id === id);
-        return e ? { ref, ts: e.ts, text: e.wortlaut, quelle: e.quelle } : leer;
+        return e ? { ref, ts: e.ts, text: null, quelle: e.quelle } : leer;
       }
       if (art === 'kommentar') {
         for (const k of karten) {
@@ -336,7 +337,7 @@ export class Themen {
         for (const k of karten) {
           const e = k.entries.find((x) => x.id === id && (x.station === 'abnahme' || x.station === 'nachbessern'));
           if (!e) continue;
-          const joe = e.autor === null && e.klick?.quelle !== 'api';
+          const joe = e.autor === null && e.klick?.quelle === 'browser-ui';
           return {
             ref,
             ts: e.ts,

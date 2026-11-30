@@ -184,7 +184,14 @@ Object.assign(CodemanApp.prototype, {
       sec.append(boardEl('h3', null, 'Joes Wort'));
       for (const w of worte) {
         const q = boardEl('blockquote', 'pb-thema-wort');
-        if (w.text == null) q.append(boardEl('em', null, 'Die Quelle gibt es nicht mehr.'));
+        if (w.text == null)
+          q.append(
+            boardEl(
+              'em',
+              null,
+              w.quelle ? 'Nicht von dir selbst geklickt, darum ohne Wortlaut.' : 'Die Quelle gibt es nicht mehr.'
+            )
+          );
         else q.append(this._boardBText('span', null, `„${w.text}“`, { ohne: `punkt:${d.key}` }));
         q.append(
           boardEl('small', null, ` ${[w.quelle, w.ts ? boardTime(w.ts, true) : null].filter(Boolean).join(' · ')}`)
@@ -228,7 +235,17 @@ Object.assign(CodemanApp.prototype, {
         const wann = z.ts ? boardTime(z.ts, true) : '';
         if (z.typ === 'joe') {
           li.append(boardEl('small', null, `${wann}${z.w.quelle ? ` · ${z.w.quelle}` : ''}`));
-          li.append(boardEl('p', null, z.w.text == null ? 'Quelle fehlt' : `„${z.w.text}“`));
+          li.append(
+            boardEl(
+              'p',
+              null,
+              z.w.text == null
+                ? z.w.quelle
+                  ? 'ohne Wortlaut (nicht von dir selbst geklickt)'
+                  : 'Quelle fehlt'
+                : `„${z.w.text}“`
+            )
+          );
         } else {
           li.append(
             boardEl(

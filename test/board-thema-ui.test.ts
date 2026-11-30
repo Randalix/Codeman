@@ -68,6 +68,7 @@ const steckbrief = (over: Record<string, unknown> = {}) => ({
       quelle: 'Entscheidung 480f3feb',
     },
     { ref: 'kommentar:xx', ts: '2026-11-30T07:00:00Z', text: null, quelle: 'Kommentar' },
+    { ref: 'kommentar:weg', ts: null, text: null, quelle: null },
   ],
   beispielLevel: { key: 'lv-07', name: 'Level 7' },
   links: [
@@ -249,16 +250,20 @@ describe('theme profile', () => {
     const { wrap } = boot(steckbrief());
     const worte = [...wrap.querySelectorAll('.pb-thema-wort')];
     expect(worte[0].textContent).toContain('„zeig das mit einem Beispiel“');
-    expect(worte[1].textContent).toContain('Die Quelle gibt es nicht mehr.');
+    expect(worte[1].textContent).toContain('Nicht von dir selbst geklickt, darum ohne Wortlaut.');
+    expect(worte[2].textContent).toContain('Die Quelle gibt es nicht mehr.');
     const zeit = [...wrap.querySelectorAll('.pb-thema-zeitleiste li')];
     expect(zeit.map((li) => li.className)).toEqual([
+      'pb-zeit-joe',
       'pb-zeit-joe',
       'pb-zeit-joe',
       'pb-zeit-frage',
       'pb-zeit-frage',
       'pb-zeit-frage',
     ]);
-    expect(zeit[1].textContent).toContain('Quelle fehlt');
+    const joeZeilen = zeit.slice(0, 3).map((li) => li.textContent);
+    expect(joeZeilen.some((t) => t?.includes('ohne Wortlaut (nicht von dir selbst geklickt)'))).toBe(true);
+    expect(joeZeilen.some((t) => t?.includes('Quelle fehlt'))).toBe(true);
   });
 
   it('"Fragen dazu": one entry type per art, unknown art as a line, answers marked Joe only from the browser, no HTML', () => {
