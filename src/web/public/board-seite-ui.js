@@ -39,6 +39,40 @@ const BOARD_SEITE_STANDARD = [
   { id: 'mehr', baustein: 'mehr', inhalt: BOARD_SEITE_MEHR_STANDARD },
 ];
 
+/**
+ * The level page (template `level` of src/board/board-seite.ts `SEITE_VORLAGEN`, resolved): one column, the map, the
+ * pictures by metre, the concept, the key data, the old sections folded into "Mehr". A test holds it to the server's.
+ */
+const BOARD_SEITE_LEVEL = [
+  { id: 'kopf', baustein: 'kopf', leiste: false },
+  { id: 'karte', baustein: 'karte' },
+  { id: 'bilder', baustein: 'bilder', sortiert: 'm' },
+  { id: 'konzept', baustein: 'konzept' },
+  { id: 'eckdaten', baustein: 'eckdaten' },
+  { id: 'mehr', baustein: 'mehr', inhalt: ['karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'] },
+];
+const BOARD_SEITE_LEVEL_RE = /^lv-\d{2}$/;
+
+/** The level number of a point (`L07` for `lv-07`) when it is a level milestone, else null (no level files needed). */
+function boardSeiteLevelNr(n) {
+  if (!n || n.art !== 'meilenstein' || n.haupt === false || !n.id?.startsWith('punkt:')) return null;
+  const m = /^lv-(\d{2})$/.exec(n.id.slice(6));
+  return m ? `L${m[1]}` : null;
+}
+const BOARD_SEITE_SAMMEL_RE = /^lv-\d{1,2}-\d{1,2}$/;
+
+/**
+ * THE rule which page a point gets, the twin of `seiteFuer` in src/board/board-seite.ts (a test holds them together): a
+ * collection point always the standard page; else the area's valid list; else, as a TRANSITION (remove only after talking
+ * to the owner), a level point `lv-NN` the level page; else the standard page.
+ */
+function boardSeiteFuer(key, seite) {
+  if (BOARD_SEITE_SAMMEL_RE.test(key)) return BOARD_SEITE_STANDARD;
+  if (Array.isArray(seite) && seite.length) return seite;
+  if (BOARD_SEITE_LEVEL_RE.test(key)) return BOARD_SEITE_LEVEL; // TRANSITION (G1)
+  return BOARD_SEITE_STANDARD;
+}
+
 /** An old section as a block: the existing `_boardPunkt_<name>(sec, n)` fills the section, its return value is the number. */
 function boardSeiteAlt(name, titel, opt) {
   return {
@@ -168,6 +202,8 @@ const BOARD_BAUSTEINE = {
   bilder: {
     titel: 'Bilder',
     bau(ctx, cfg) {
+      // On the level page (`sortiert: 'm'` and a level context): the pictures along the route, numbered for the map.
+      if (cfg.sortiert === 'm' && ctx.level) return ctx.app._boardSeiteLevelBilder(ctx);
       if (!ctx.d) {
         if (ctx.fehler) return null;
         const sec = ctx.sec(cfg, this.titel);
@@ -228,8 +264,7 @@ const BOARD_BAUSTEINE = {
         if (x.text) cap.append(boardEl('p', 'pb-seite-satz', x.text));
         // Comment and change request (G0b): the level page's dialog and drawing view, the picture's name as its place.
         const akt = boardEl('div', 'pb-seite-akt');
-        ctx.app._boardKmBildKnoepfe?.(akt, fig, item[i]);
-        ctx.app._boardZeBildKnoepfe?.(akt, fig, item[i]);
+        ctx.app._boardSeiteBildKnoepfe(akt, fig, item[i]);
         if (akt.children.length) {
           cap.append(akt);
           const wunsch = ctx.app._boardKmWunschZeile?.((k) => k.anker?.teil === 'bild' && k.anker.bild === x.id);
@@ -340,6 +375,9 @@ const BOARD_BAUSTEINE = {
     titel: 'Mehr',
     bau(ctx, cfg) {
       const inhalt = (cfg.inhalt || []).filter((x) => BOARD_BAUSTEINE[x]);
+      // The one-column layout (the level page): "Mehr" as the point page always built it.
+      if (ctx.einspaltig && ctx.level && ctx.app._boardLevelMehrEl)
+        return ctx.app._boardLevelMehrEl(ctx.n, null, inhalt);
       if (!inhalt.length && !ctx.weitere.length) return null;
       const det = boardEl('details', 'pb-ps-sec pb-seite-mehr');
       det.id = `pbPs-${cfg.id}`;
@@ -368,10 +406,16 @@ Object.assign(CodemanApp.prototype, {
     return b?.id?.startsWith('bereich:') ? b.id.slice(8) : null;
   },
 
-  /** The sections of an area's page: its valid `seite`, else the standard page. */
-  _boardSeiteListe(bereichKey) {
+  /** The sections of a point's page: `boardSeiteFuer` (the area's valid `seite`, the level transition, the standard page). */
+  _boardSeiteListe(key, bereichKey) {
     const b = (this._board?.karte?.bereiche || []).find((x) => x.key === bereichKey);
-    return Array.isArray(b?.seite) && b.seite.length ? b.seite : BOARD_SEITE_STANDARD;
+    return boardSeiteFuer(key, b?.seite ?? null);
+  },
+
+  /** The same buttons at every picture of every page: "Kommentar" (the dialog) and "✎ Änderung wünschen" (the drawing view). */
+  _boardSeiteBildKnoepfe(akt, fig, item) {
+    this._boardKmBildKnoepfe?.(akt, fig, item);
+    this._boardZeBildKnoepfe?.(akt, fig, item);
   },
 
   /**
@@ -423,8 +467,11 @@ Object.assign(CodemanApp.prototype, {
    */
   _boardSeiteBau(n, hit, abschnitt) {
     const bereichKey = this._boardSeiteBereichKey(n, hit);
-    if (!bereichKey) return null;
-    const seite = this._boardSeiteListe(bereichKey);
+    const key = n?.id?.startsWith('punkt:') ? n.id.slice(6) : '';
+    // A level point shows its page without an area too (today's rule, a transition); anything else needs an area.
+    if (!bereichKey && !boardSeiteLevelNr(n)) return null;
+    const seite = this._boardSeiteListe(key, bereichKey);
+    const einspaltig = seite.some((a) => a.baustein === 'kopf' && a.leiste === false);
     // The pictures are kept over redraws of ONE page; another page (or opening it again) starts afresh.
     if (this._boardSeiteBilderFuer !== n.id) {
       this._boardSeiteBilder?.clear();
@@ -440,6 +487,9 @@ Object.assign(CodemanApp.prototype, {
       fehler,
       bereich,
       seite,
+      einspaltig,
+      main: null,
+      level: null,
       // What the blocks showed (pictures, fields), and the comments none of them shows.
       gezeigt: { bilder: new Set(), felder: new Set() },
       weitere: [],
@@ -451,8 +501,16 @@ Object.assign(CodemanApp.prototype, {
         return sec;
       },
     };
-    const main = boardEl('div', 'pb-ps-main pb-seite');
-    main.dataset.bereich = bereichKey;
+    // The level page keeps its own shape (a one-column `pb-lv`), every other page the builder's.
+    const lvNr = boardSeiteLevelNr(n);
+    const hatLevelBausteine = seite.some(
+      (a) => a.baustein === 'karte' || a.baustein === 'konzept' || a.baustein === 'eckdaten' || a.sortiert === 'm'
+    );
+    const main = boardEl('div', lvNr && hatLevelBausteine ? 'pb-ps-main pb-lv' : 'pb-ps-main pb-seite');
+    if (lvNr && hatLevelBausteine) main.dataset.lv = lvNr;
+    else main.dataset.bereich = bereichKey ?? '';
+    ctx.main = main;
+    if (lvNr && hatLevelBausteine && this._boardSeiteLevelKontext) ctx.level = this._boardSeiteLevelKontext(ctx);
     // The profile did not come (no answer twice, or an error): the line with "Neu laden", never "Lädt …" for good.
     if (fehler && this._boardSteckbriefFehlerEl) main.append(this._boardSteckbriefFehlerEl());
     const nav = boardEl('nav', 'pb-ps-nav');
@@ -468,8 +526,15 @@ Object.assign(CodemanApp.prototype, {
         return null;
       }
     };
-    const fertig = seite.map((cfg) => ({ cfg, sec: cfg.baustein === 'mehr' ? null : baue(cfg) }));
-    ctx.weitere = this._boardSeiteWaisen(ctx);
+    // The map first: the blocks that hang on it (pictures, concept) find its element, whatever the order of the list.
+    const karteZuerst = new Map();
+    for (const cfg of seite) if (cfg.baustein === 'karte') karteZuerst.set(cfg, baue(cfg));
+    const fertig = seite.map((cfg) => ({
+      cfg,
+      sec: cfg.baustein === 'mehr' ? null : karteZuerst.has(cfg) ? karteZuerst.get(cfg) : baue(cfg),
+    }));
+    // The level page shows every comment in its own parts; elsewhere what no block shows goes to "Weitere Kommentare".
+    ctx.weitere = ctx.level?.karte ? [] : this._boardSeiteWaisen(ctx);
     for (const e of fertig) if (e.cfg.baustein === 'mehr') e.sec = baue(e.cfg);
     // No `mehr` on the page: the comments no block shows still must not vanish.
     if (ctx.weitere.length && !fertig.some((e) => e.sec && e.cfg.baustein === 'mehr')) {
@@ -482,16 +547,20 @@ Object.assign(CodemanApp.prototype, {
     for (const { cfg, sec, ohneChip } of fertig) {
       if (!sec) continue;
       main.append(sec);
-      if (ohneChip) continue;
+      if (ohneChip || einspaltig) continue;
       const titel = cfg.titel || BOARD_BAUSTEINE[cfg.baustein].titel;
+      // The section's own id (a level block keeps the ids of the old level page, `lv-karte`).
+      const ps = sec.dataset.ps || cfg.id;
       const a = boardEl('button', 'pb-ps-sprung', titel);
       a.type = 'button';
-      a.dataset.ps = cfg.id;
+      a.dataset.ps = ps;
       if (sec.dataset.zahl) a.append(boardEl('span', 'pb-ps-n', sec.dataset.zahl));
-      if (abschnitt === cfg.id) a.classList.add('aktiv');
-      a.onclick = () => this._boardPunktSpringe(cfg.id);
+      if (abschnitt === ps) a.classList.add('aktiv');
+      a.onclick = () => this._boardPunktSpringe(ps);
       nav.append(a);
     }
+    // One column (`kopf { leiste: false }`): no jump bar and no chips, the sections only.
+    if (einspaltig) return { leib: main, main, nav: null };
     const leib = boardEl('div', 'pb-ps-leib');
     leib.append(nav, main);
     return { leib, main, nav };

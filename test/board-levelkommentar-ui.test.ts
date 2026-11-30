@@ -27,10 +27,12 @@ const FILES = [
   'board-thema-ui.js',
   'board-punkt-ui.js',
   'board-punkt-verlauf-ui.js',
+  'board-seite-ui.js',
   'board-levelkarte-ui.js',
   'board-levelkommentar-ui.js',
   'board-levelseite-ui.js',
   'board-levelkonzept-ui.js',
+  'board-seite-level-ui.js',
 ];
 const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4222-8333-444455556666`;
 const node = (key: string, art: string, name: string) => ({

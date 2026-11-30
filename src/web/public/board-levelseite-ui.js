@@ -196,125 +196,24 @@ Object.assign(CodemanApp.prototype, {
     return pills;
   },
 
-  /** The body of the level page: parts 1, 2, 5 and "Mehr". Returns the element with the parts. */
-  _boardLevelseiteBau(n, hit, lv, offen) {
-    const d = this._boardLevelDaten(n);
-    const e = this._boardLevelkarte(lv);
-    const main = boardEl('div', 'pb-ps-main pb-lv');
-    main.dataset.lv = lv;
-    const teil = (id, titel) => {
-      const sec = boardEl('section', 'pb-ps-sec pb-lv-teil');
-      sec.id = `pbPs-${id}`;
-      sec.dataset.ps = id;
-      sec.append(boardEl('h2', null, titel));
-      main.append(sec);
-      return sec;
-    };
-    const bilder = d ? boardLvBilder(d, e.k?.route_length_m, (id) => this._boardLevelBildSrc(d, id)) : null;
-    // Level concept (L3, board-levelkonzept-ui.js): its highlights with a metre are marks in the layer "Konzept".
-    const hoehe = this._boardLevelKonzeptHoehepunkte(d, e.k?.route_length_m);
-    const konzeptEbene = this._boardLevelKonzeptEbene(hoehe, {
-      onHover: (i) => this._boardLevelKonzeptHover(main, karte, i),
-      onKlick: (i) => this._boardLevelKonzeptZuZeile(main, karte, i),
-    });
-    // The picture numbers on this page, for comments that name a picture (board-levelkommentar-ui.js).
-    this._boardLvNr = new Map((bilder?.mit || []).map((x) => [x.id, x.nr]));
-
-    // 1 Karte
-    const sk = teil('lv-karte', 'Karte');
-    let karte = null;
-    const verknuepfe = { nr: null };
-    if (e.z === 'laedt') sk.append(boardEl('p', 'pb-note', 'Lädt …'));
-    else if (e.z === 'ok') {
-      const marken = (bilder?.mit || []).map((x) => ({ nr: x.nr, m: x.m, m_bis: x.m_bis, name: x.name }));
-      const ebenen = [];
-      if (marken.length)
-        ebenen.push(
-          boardLkMarkenEbene(marken, {
-            onHover: (nr) => this._boardLevelHover(main, karte, nr),
-            onKlick: (nr) => this._boardLevelZuBild(main, karte, nr),
-          })
-        );
-      if (konzeptEbene) ebenen.push(konzeptEbene);
-      // Comments (L1b): the layer with the pins, and a click on the map opens the field at that spot.
-      if (d && this._boardKmEbene) ebenen.push(this._boardKmEbene(() => karte));
-      karte = boardLevelkarteEl({
-        karte: e.k,
-        bildUrl: e.bildUrl,
-        ebenen,
-        onKlick: d && this._boardKmKarteKlick ? (p) => this._boardKmKarteKlick(karte, p) : undefined,
-      });
-      this._boardKmEbeneMerken?.(karte);
-      sk.append(karte);
-      const km = d ? (this._boardKmListeEl?.() ?? null) : null;
-      if (km) sk.append(km);
-    } else if (e.z === 'unlesbar') sk.append(boardEl('p', 'pb-note pb-lv-keine', 'Karte gerade nicht lesbar'));
-    else if (e.z === 'fehler') sk.append(boardEl('p', 'pb-note pb-lv-keine', 'Karte konnte nicht geladen werden'));
-    else {
-      sk.append(boardEl('p', 'pb-note pb-lv-keine', `Karte fehlt (${lv})`));
-      sk.append(boardEl('p', 'pb-note pb-lv-nachreichen', 'Die Welt-Leitung liefert sie nach.'));
-    }
-    void verknuepfe;
-
-    // 2 Bilder entlang der Strecke (only when there are pictures)
-    if (bilder && (bilder.mit.length || bilder.ohne.length)) {
-      const sb = teil('lv-bilder', 'Bilder entlang der Strecke');
-      const alle = [...bilder.mit, ...bilder.ohne];
-      const lightbox = alle.map((x) => ({
-        kind: x.kind,
-        src: x.src,
-        name: x.name,
-        title: x.m !== null ? boardLvMeter(x) : '',
-        ...(x.text ? { hinweis: x.text } : {}),
-        ...(x.id && this._boardKmBildDialog
-          ? {
-              aktionen: [
-                { text: 'Kommentar', onClick: () => this._boardKmBildDialog(main, x) },
-                ...(this._boardZeichnen
-                  ? [{ text: '✎ Änderung wünschen', onClick: () => this._boardZeichnen(x) }]
-                  : []),
-              ],
-            }
-          : {}),
-      }));
-      const kartenlos = !karte;
-      // Without a map the list stays sorted by metre, without numbers.
-      const liste = kartenlos ? [...alle].sort((a, b) => (a.m ?? Infinity) - (b.m ?? Infinity)) : bilder.mit;
-      if (liste.length) sb.append(this._boardLevelRaster(liste, alle, lightbox, main, karte, kartenlos));
-      if (!kartenlos && bilder.ohne.length) {
-        sb.append(boardEl('h3', 'pb-lv-ohne', 'ohne Stelle'));
-        sb.append(this._boardLevelRaster(bilder.ohne, alle, lightbox, main, karte, false));
-      }
-    }
-
-    // 3 Level-Konzept (board-levelkonzept-ui.js)
-    this._boardLevelKonzeptTeil(teil('lv-konzept', 'Level-Konzept'), main, n, d, e, karte, hoehe);
-
-    // 5 Eckdaten with Details
-    const se = teil('lv-eckdaten', 'Eckdaten');
-    const dl = boardEl('dl', 'pb-baum-kv pb-lv-eck');
-    const zeile = (k, v) => {
-      if (!v) return;
-      dl.append(boardEl('dt', null, k), boardEl('dd', null, v));
-    };
-    zeile('Länge', boardLvLaenge(e.k?.route_length_m) || this._boardLevelFeld(d, 'laenge'));
-    zeile('Ziel', this._boardLevelFeld(d, 'ziel'));
-    zeile('Stand', this._boardLevelFeld(d, 'stand'));
-    if (dl.children.length) se.append(dl);
-    else if (!d) se.append(boardEl('p', 'pb-note', 'Lädt …'));
-    se.append(this._boardLevelDetails(d, e, offen));
-
-    // Mehr: the rest of the point page, unchanged
-    main.append(this._boardLevelMehrEl(n, offen));
-    return main;
+  /**
+   * The body of the level page. Since G1 the page is built from blocks like every page of the builder
+   * (board-seite-ui.js `_boardSeiteBau`, the blocks in board-seite-level-ui.js); this stays as a thin facade for callers that
+   * ask for the level page's element, and builds nothing of its own. Returns the element with the parts, or null.
+   */
+  _boardLevelseiteBau(n, hit) {
+    return this._boardSeiteBau?.(n, hit, null)?.main ?? null;
   },
 
-  /** "Mehr" (closed): cards, questions, relations, history, chat, rights; the rest of the point page, unchanged. */
-  _boardLevelMehrEl(n) {
+  /**
+   * "Mehr" (closed): cards, questions, relations, history, chat, rights; the rest of the point page, unchanged.
+   * `inhalt`: which sections, in this order (the collection page passes nothing: the standard six).
+   */
+  _boardLevelMehrEl(n, _offen, inhalt = BOARD_LV_MEHR) {
     const mehr = boardEl('details', 'pb-lv-mehr');
     mehr.dataset.ps = 'lv-mehr';
     mehr.append(boardEl('summary', null, 'Mehr'));
-    for (const id of BOARD_LV_MEHR) {
+    for (const id of inhalt) {
       const sec = boardEl('section', 'pb-ps-sec');
       sec.id = `pbPs-${id}`;
       sec.dataset.ps = id;
@@ -398,8 +297,8 @@ Object.assign(CodemanApp.prototype, {
       // The row of the picture's buttons: comment (L1b), later the drawing.
       const akt = boardEl('div', 'pb-lv-bild-akt');
       if (x.id) {
-        this._boardKmBildKnoepfe?.(akt, fig, x);
-        this._boardZeBildKnoepfe?.(akt, fig, x);
+        // The same buttons as on a block page's pictures (one place: board-seite-ui.js).
+        this._boardSeiteBildKnoepfe(akt, fig, x);
       }
       if (nr && karte) {
         const zk = boardEl('button', 'pb-link pb-lv-zur-karte', 'auf der Karte');

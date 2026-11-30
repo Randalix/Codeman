@@ -30,6 +30,7 @@ const FILES = [
   'board-levelzeichnung-ui.js',
   'board-levelseite-ui.js',
   'board-levelkonzept-ui.js',
+  'board-seite-level-ui.js',
 ];
 const BILD = 'aaaaaaaa-1111-4111-8111-111111111111';
 const BILD2 = 'bbbbbbbb-2222-4222-8222-222222222222';
