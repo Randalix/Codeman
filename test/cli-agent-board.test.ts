@@ -1116,12 +1116,41 @@ describe('agent board meilenstein-info', () => {
     );
   });
 
+  it('a long field (over 300, up to 2000) goes to the server, which sets the limit; its refusal is shown', async () => {
+    const lang = 'a'.repeat(1200);
+    const ok = routed();
+    expect(
+      await agentBoardMeilensteinInfo(ok.d, {
+        meilenstein: 'verkehr-kurve',
+        projekt: 'neon',
+        felder: [`genauer=${lang}`],
+      })
+    ).toBe(0);
+    expect(ok.calls.at(-1)?.body).toMatchObject({ felder: { genauer: lang } });
+    const nein = routed({
+      status: 400,
+      json: {
+        success: false,
+        error: 'Feld genauer: genauer is longer than 600 characters',
+        errorCode: 'INVALID_INPUT',
+      },
+    });
+    expect(
+      await agentBoardMeilensteinInfo(nein.d, {
+        meilenstein: 'lv-06',
+        projekt: 'neon',
+        felder: [`beispiel=${'b'.repeat(700)}`],
+      })
+    ).not.toBe(0);
+    expect(nein.err.join(' ')).toContain('longer than 600');
+  });
+
   it('refused before any request: bad field, nothing to save, too long, jargon; --trotzdem sends', async () => {
     for (const felder of [
       ['Strecke=x'],
       ['strecke'],
       ['ziel=a', 'ziel=b'],
-      [`ziel=${'a'.repeat(301)}`],
+      [`ziel=${'a'.repeat(2001)}`],
       ['ziel=Siehe level_starts.json'],
     ]) {
       const y = routed();

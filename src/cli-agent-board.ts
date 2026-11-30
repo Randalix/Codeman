@@ -41,6 +41,7 @@ import {
 } from './board/joe-text.js';
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
 import { normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
+import { MAX_MS_FELD_HARD } from './board/board-ms-info.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
 export const BOARD_EXIT = { ok: 0, error: 1, unknown: 3, refused: 4, rateLimited: 5 } as const;
@@ -448,7 +449,9 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     if (!MS_FELD_RE.test(k))
       return failWith(deps, `--feld ${f}: so angeben: strecke="Hafen bis Brücke"`, BOARD_EXIT.refused);
     if (k in felder) return failWith(deps, `--feld ${k} doppelt`, BOARD_EXIT.refused);
-    if (v.length > 300) return failWith(deps, `--feld ${k}: höchstens 300 Zeichen`, BOARD_EXIT.refused);
+    // Only the hard cap here: the field's own limit (board.json `max`, default 300) is the server's (its 400 is shown).
+    if (v.length > MAX_MS_FELD_HARD)
+      return failWith(deps, `--feld ${k}: höchstens ${MAX_MS_FELD_HARD} Zeichen`, BOARD_EXIT.refused);
     if (/[\n\t]/.test(v)) return failWith(deps, `--feld ${k}: eine Zeile`, BOARD_EXIT.refused);
     felder[k] = v;
   }
@@ -2098,7 +2101,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--projekt <key>', "Project key (default: the board's standard project)")
     .option(
       '--feld <key=wert>',
-      'A field, e.g. strecke="Hafen bis Brücke", at most 300 characters, one line (repeat)',
+      'A field, e.g. strecke="Hafen bis Brücke", one line (repeat); the area sets its limit (default 300, at most 2000)',
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option('--joe <satz>', 'One sentence for Joe, at most 160 characters')
