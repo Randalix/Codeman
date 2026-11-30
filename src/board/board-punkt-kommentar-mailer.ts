@@ -12,6 +12,7 @@
 import { oneLine } from './board-comments.js';
 import { ankerText, bildNummer, zeichnungText, type MsKommentar, type MsKommentarStore } from './board-ms-kommentar.js';
 import type { MsInfoEntry } from './board-ms-info.js';
+import type { KonzeptGueltig } from './board-ms-konzept.js';
 
 export const PUNKT_DEBOUNCE_MS = 2 * 60_000;
 export const PUNKT_TICK_MS = 30_000;
@@ -41,6 +42,8 @@ export interface PunktMailerDeps {
   punkte?: (projekt: string) => string[];
   bereichVon?: (projekt: string, key: string) => Promise<string | null | undefined>;
   warnen?: (projekt: string, text: string) => void;
+  /** The level concept in force, for the letter of a highlight in the line. */
+  konzept?: (projekt: string, key: string) => KonzeptGueltig | null;
 }
 
 /** How many comments one start catches up at most; more are only counted. */
@@ -170,7 +173,7 @@ export class PunktKommentarMailer {
 
   private ort(k: Pick<MsKommentar, 'anker' | 'projekt' | 'key'>): string {
     const nr = k.anker.bild ? bildNummer(this.deps.eintraege(k.projekt, k.key), k.anker.bild) : null;
-    return ankerText(k.anker, nr);
+    return ankerText(k.anker, nr, k.anker.teil === 'konzept' ? (this.deps.konzept?.(k.projekt, k.key) ?? null) : null);
   }
 
   /** One pass: send what is due. `flush` skips the wait (shutdown). */

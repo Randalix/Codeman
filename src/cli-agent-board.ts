@@ -1739,6 +1739,7 @@ export async function agentBoardPunktKommentar(
       status: string;
       text: string;
       anker: KommentarAnker;
+      ort?: string;
       autor: { name: string };
       antwort?: string;
       zeichnung?: unknown;
@@ -1749,7 +1750,7 @@ export async function agentBoardPunktKommentar(
     else
       for (const k of liste)
         deps.io.out(
-          `${k.id.slice(0, 8)} ${k.typ} ${ankerText(k.anker, null)} [${k.status}] ${k.autor.name}: ${k.text.replace(/\s+/g, ' ')}` +
+          `${k.id.slice(0, 8)} ${k.typ} ${k.ort ?? ankerText(k.anker, null)} [${k.status}] ${k.autor.name}: ${k.text.replace(/\s+/g, ' ')}` +
             (k.zeichnungInfo
               ? ` (mit Zeichnung: ${k.zeichnungInfo.striche} ${k.zeichnungInfo.striche === 1 ? 'Strich' : 'Striche'}, Bereich x ${k.zeichnungInfo.x[0]}–${k.zeichnungInfo.x[1]} %, y ${k.zeichnungInfo.y[0]}–${k.zeichnungInfo.y[1]} %)`
               : '') +

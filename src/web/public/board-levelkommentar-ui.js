@@ -22,8 +22,20 @@ const BOARD_KM_TYP = { kommentar: 'Kommentar', aenderung: 'Änderungswunsch', hi
 const BOARD_KM_GLYPH = { kommentar: '📍', aenderung: '✎', hinweis: 'i' };
 
 /** "an der Strecke bei m 412", "neben der Strecke", "Bild 3 (m 640)". `nr`: the picture's number on the page. */
-function boardKmOrt(anker, nr) {
+function boardKmOrt(anker, nr, konzept) {
   if (!anker) return '';
+  if (anker.teil === 'konzept') {
+    if (anker.ref === 'spieltyp') return 'Konzept, Spieltyp';
+    if (anker.ref === 'kapitel') return 'Konzept, Kapitel';
+    // The letter A to F is only a display: it is worked out from the version in force; a highlight that is gone
+    // shows the text stored with the comment and "(ältere Fassung)".
+    const hid = String(anker.ref || '').replace(/^interessant-/, '');
+    const liste = Array.isArray(konzept?.interessant) ? konzept.interessant : null;
+    const i = liste ? liste.findIndex((h) => h.hid === hid) : -1;
+    const text = anker.refText ? ` „${anker.refText}“` : '';
+    if (i >= 0) return `Konzept, Höhepunkt ${'ABCDEF'[i] ?? i + 1}${text}`;
+    return `Konzept, Höhepunkt${text}${liste ? ' (ältere Fassung)' : ''}`;
+  }
   if (anker.teil === 'karte') return anker.m != null ? `an der Strecke bei m ${anker.m}` : 'neben der Strecke';
   const stelle = anker.m != null ? `m ${anker.m}${anker.m_bis != null ? `–${anker.m_bis}` : ''}` : null;
   if (stelle) return nr ? `Bild ${nr} (${stelle})` : `Bild (${stelle})`;
@@ -148,7 +160,7 @@ Object.assign(CodemanApp.prototype, {
       r.type = 'radio';
       r.name = name;
       r.value = wert;
-      r.checked = wert === 'kommentar';
+      r.checked = wert === (o.typ || 'kommentar');
       lab.append(r, boardEl('span', null, text));
       wahl.append(lab);
     }
@@ -251,7 +263,15 @@ Object.assign(CodemanApp.prototype, {
     const kopf = boardEl('div', 'pb-km-kopf');
     kopf.append(
       boardEl('span', `pb-pill pb-km-art ${k.typ}`, `${BOARD_KM_GLYPH[k.typ] ?? ''} ${BOARD_KM_TYP[k.typ] ?? k.typ}`),
-      boardEl('span', 'pb-mono pb-km-wo', boardKmOrt(k.anker, nr ?? this._boardLvNr?.get(k.anker?.bild) ?? null))
+      boardEl(
+        'span',
+        'pb-mono pb-km-wo',
+        boardKmOrt(
+          k.anker,
+          nr ?? this._boardLvNr?.get(k.anker?.bild) ?? null,
+          this._boardLevelKonzept?.(this._board?.steckbrief?.data)
+        )
+      )
     );
     li.append(kopf, boardEl('p', 'pb-km-satz', k.text));
     const stand = k.status === 'offen' ? 'offen' : k.status === 'gesehen' ? 'gesehen' : 'erledigt';
@@ -318,6 +338,41 @@ Object.assign(CodemanApp.prototype, {
     host.append(pop);
     zu.focus();
     return pop;
+  },
+
+  /**
+   * Comment and change-request buttons and the counter of one row of the level concept (`ref`: `spieltyp`,
+   * `kapitel` or `interessant-<hid>`). The field is the map's: same dialog, same rules; no drawing here.
+   */
+  _boardKmKonzeptKnoepfe(akt, host, ref, ortWort) {
+    const n = boardKmSichtbar(this._boardKmListe()).filter((k) => k.anker?.teil === 'konzept' && k.anker.ref === ref);
+    const auf = (typ) => {
+      host.scrollIntoView?.({ block: 'center' });
+      this._boardKmDialog({
+        host,
+        typ,
+        anker: { teil: 'konzept', ref },
+        ort: `Neuer ${typ === 'aenderung' ? 'Änderungswunsch' : 'Kommentar'} zu ${ortWort}`,
+      });
+    };
+    const k = boardEl('button', 'pb-link pb-kz-komm', 'Kommentar');
+    k.type = 'button';
+    k.onclick = () => auf('kommentar');
+    const a = boardEl('button', 'pb-link pb-kz-aend', 'Änderung wünschen');
+    a.type = 'button';
+    a.onclick = () => auf('aenderung');
+    akt.append(k, a);
+    if (n.length) {
+      const z = boardEl(
+        'button',
+        'pb-link pb-km-zahl',
+        `${n.some((x) => x.typ === 'aenderung') ? '✎' : '💬'} ${n.length}`
+      );
+      z.type = 'button';
+      z.title = `${n.length} ${n.length === 1 ? 'Kommentar' : 'Kommentare'} zu dieser Zeile`;
+      z.onclick = () => this._boardKmKarte(host, n, {});
+      akt.append(z);
+    }
   },
 
   /** The comment button and the counter in a picture's button row. */

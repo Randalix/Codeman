@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { MAX_ANHANG_BYTES, UUID_RE, textProblem } from '../../board/board-store.js';
 import { bildPruefen } from '../../board/board-bild.js';
 import { klickWeg } from '../../board/board-leitplanke.js';
+import { geltendesKonzept } from '../../board/board-ms-konzept.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { KEY_RE } from '../../board/board-projects.js';
 import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
@@ -32,6 +33,8 @@ import { MAX_MS_BYTES, namedKopie, type MsInfoStore } from '../../board/board-ms
 import {
   KOMMENTAR_TYPEN,
   MAX_KOMMENTAR_CHARS,
+  ankerText,
+  bildNummer,
   STATUS_DURCH_LEITUNG,
   pruefeAnker,
   pruefeZeichnung,
@@ -89,6 +92,7 @@ export function registerBoardPunktKommentarRoutes(
   const mailer = new PunktKommentarMailer({
     kommentare: kk,
     eintraege: (p, k) => ms.read(p, k),
+    konzept: (p, k) => geltendesKonzept(ms.readKonzept(p, k)),
     empfaenger: (projekt, bereich): PunktEmpfaenger | { keiner: string } => {
       const lead = bereich ? deps.service.leitungOf(projekt, bereich) : null;
       if (lead)
@@ -201,6 +205,7 @@ export function registerBoardPunktKommentarRoutes(
       laenge,
       kopieBekannt: (id) => !!namedKopie(entries, id),
       teile: teileNeuesteZuerst(entries),
+      konzept: geltendesKonzept(ms.readKonzept(p.projekt, p.key)),
     });
     if ('fehler' in a)
       return {
@@ -595,7 +600,14 @@ export function registerBoardPunktKommentarRoutes(
       return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'projekt and milestone must be keys');
     const alle = (req.query as { alle?: string }).alle === '1';
     const liste = kk.fuerSeite(projekt, key).filter((k) => alle || k.status === 'offen' || k.status === 'gesehen');
-    return { success: true, data: { projekt, key, kommentare: liste } };
+    // "ort": where a comment points, in words as the report says it (letter of a concept highlight, picture number).
+    const konzept = geltendesKonzept(ms.readKonzept(projekt, key));
+    const eintraege = ms.read(projekt, key);
+    const mitOrt = liste.map((k) => ({
+      ...k,
+      ort: ankerText(k.anker, k.anker.bild ? bildNummer(eintraege, k.anker.bild) : null, konzept),
+    }));
+    return { success: true, data: { projekt, key, kommentare: mitOrt } };
   });
 
   // Catch-up after a start (A2): only now, with the routes and the mailer registered, and without holding the start up.

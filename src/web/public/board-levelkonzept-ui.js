@@ -153,6 +153,11 @@ Object.assign(CodemanApp.prototype, {
     if (k.spieltyp && hinweis && hinweis !== k.spieltyp)
       wert.append(boardEl('small', 'pb-kz-hinweis', ` (Karte: ${hinweis})`));
     typ.append(wert);
+    if (k.spieltyp) {
+      const akt = boardEl('span', 'pb-kz-akt');
+      this._boardKmKonzeptKnoepfe?.(akt, typ, 'spieltyp', 'Spieltyp');
+      if (akt.children.length) typ.append(akt);
+    }
     kopf.append(typ);
     if (k.kapitel?.name) {
       const kap = boardEl('div', 'pb-kz-kapitel');
@@ -175,6 +180,9 @@ Object.assign(CodemanApp.prototype, {
           kap.append(mehr);
         }
       }
+      const kakt = boardEl('span', 'pb-kz-akt');
+      this._boardKmKonzeptKnoepfe?.(kakt, kap, 'kapitel', 'Kapitel');
+      if (kakt.children.length) kap.append(kakt);
       kopf.append(kap);
     }
     sec.append(kopf);
@@ -234,8 +242,10 @@ Object.assign(CodemanApp.prototype, {
         li.addEventListener('focusin', an);
         li.addEventListener('focusout', aus);
       }
-      // Room for the comment button of the next step (it appends to this row).
-      li.append(boardEl('span', 'pb-kz-akt'));
+      // The comment buttons and counter of this row (board-levelkommentar-ui.js); a row needs its hid for that.
+      const akt = boardEl('span', 'pb-kz-akt');
+      if (x.hid) this._boardKmKonzeptKnoepfe?.(akt, li, `interessant-${x.hid}`, `Höhepunkt ${x.buchstabe}`);
+      li.append(akt);
       ol.append(li);
     }
     sec.append(ol);

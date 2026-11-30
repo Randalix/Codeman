@@ -19,15 +19,20 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { BoardInputError, UUID_RE, textProblem, type BoardAuthor, type BoardTeil } from './board-store.js';
 import type { MsInfoEntry } from './board-ms-info.js';
+import { HID_RE, type KonzeptGueltig } from './board-ms-konzept.js';
 
 export const KOMMENTAR_TYPEN = ['kommentar', 'aenderung', 'hinweis'] as const;
 export type KommentarTyp = (typeof KOMMENTAR_TYPEN)[number];
-export const ANKER_TEILE = ['karte', 'bild'] as const;
+export const ANKER_TEILE = ['karte', 'bild', 'konzept'] as const;
 /** Every status a line may carry. */
 export const KOMMENTAR_STATUS = ['gesehen', 'erledigt', 'zurueckgezogen'] as const;
 export type KommentarStatus = (typeof KOMMENTAR_STATUS)[number];
 /** The only two a lead, the GF or a coordinator may set (the CLI never sets `zurueckgezogen`: that is Joe's undo). */
 export const STATUS_DURCH_LEITUNG = ['gesehen', 'erledigt'] as const;
+
+/** The only refs a concept comment may carry (C2): the hid is 8 hex characters. */
+export const KONZEPT_REF_RE = /^(spieltyp|kapitel|interessant-[0-9a-f]{8})$/;
+const REF_TEXT_MAX = 200;
 
 export const MAX_KOMMENTAR_CHARS = 500;
 export const MAX_KOMMENTAR_ZEILEN = 1000;
@@ -44,6 +49,10 @@ export interface KommentarAnker {
   xz?: [number, number];
   /** The copy id of the picture (`bild`). */
   bild?: string;
+  /** `konzept`: the part of the level concept: `spieltyp`, `kapitel` or `interessant-<hid>` (the hid, never the letter). */
+  ref?: string;
+  /** `konzept`: the part's text as it was when the comment was made (the server's, cut to 200): shown when the part is gone. */
+  refText?: string;
   /** With a drawing: the original picture's copy as the server found it (Z2), so the wish keeps its picture. */
   bildRef?: KommentarAnsicht;
 }
@@ -213,6 +222,14 @@ function ankerOf(raw: unknown): KommentarAnker | null {
     if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild)) return null;
     a.bild = raw.bild;
   }
+  if (raw.ref !== undefined) {
+    if (typeof raw.ref !== 'string' || !KONZEPT_REF_RE.test(raw.ref)) return null;
+    a.ref = raw.ref;
+  }
+  if (raw.refText !== undefined) {
+    if (typeof raw.refText !== 'string' || raw.refText.length > 200) return null;
+    a.refText = raw.refText;
+  }
   if (raw.bildRef !== undefined) {
     const r = ansichtOf(raw.bildRef);
     if (!r) return null;
@@ -368,6 +385,8 @@ export interface AnkerKontext {
   kopieBekannt: (id: string) => boolean;
   /** Parts of the milestone, newest entry first. */
   teile: readonly BoardTeil[];
+  /** The level concept in force (a concept comment is checked against it); null: none written. */
+  konzept?: KonzeptGueltig | null;
 }
 
 export type AnkerErgebnis = { anker: KommentarAnker } | { fehler: string; status: 400 | 409 };
@@ -380,6 +399,7 @@ export function pruefeAnker(raw: unknown, ctx: AnkerKontext): AnkerErgebnis {
   if (!isObj(raw)) return { fehler: 'anker: ein Objekt {teil, …}', status: 400 };
   if (!(ANKER_TEILE as readonly unknown[]).includes(raw.teil))
     return { fehler: `anker.teil: ${ANKER_TEILE.join(' oder ')}`, status: 400 };
+  if (raw.teil === 'konzept') return pruefeKonzeptAnker(raw, ctx.konzept ?? null);
   if (raw.teil === 'karte') {
     const hatM = raw.m !== undefined && raw.m !== null;
     const hatXz = raw.xz !== undefined && raw.xz !== null;
@@ -418,6 +438,44 @@ export function pruefeAnker(raw: unknown, ctx: AnkerKontext): AnkerErgebnis {
     if (teil.m_bis !== undefined) a.m_bis = teil.m_bis;
   }
   return { anker: a };
+}
+
+const kuerzen = (t: string): string => (t.length > REF_TEXT_MAX ? `${t.slice(0, REF_TEXT_MAX - 1)}…` : t);
+
+/** "Kapitel 2 · Stadtrand" (without a number "Kapitel · Stadtrand"). */
+export function kapitelText(k: { nr?: number; name: string }): string {
+  return `Kapitel${Number.isFinite(k.nr) ? ` ${k.nr}` : ''} · ${k.name}`;
+}
+
+/**
+ * A concept comment (C1, C2): `ref` strictly `spieltyp`, `kapitel` or `interessant-<hid>`; the part must exist in the
+ * version in force (an emptied part or an unknown hid is 400). The server takes the part's text (`refText`) and, for a
+ * highlight with a metre, `m` from the concept, never from the browser. The letter A to F is only a display.
+ */
+function pruefeKonzeptAnker(raw: Record<string, unknown>, k: KonzeptGueltig | null): AnkerErgebnis {
+  if (typeof raw.ref !== 'string' || !KONZEPT_REF_RE.test(raw.ref))
+    return { fehler: 'anker.ref: spieltyp, kapitel oder interessant-<hid>', status: 400 };
+  if (!k) return { fehler: 'anker.ref: für diesen Punkt ist kein Level-Konzept geschrieben', status: 400 };
+  if (raw.ref === 'spieltyp') {
+    if (!k.spieltyp) return { fehler: 'anker.ref: der Spieltyp ist leer', status: 400 };
+    return { anker: { teil: 'konzept', ref: 'spieltyp', refText: kuerzen(k.spieltyp) } };
+  }
+  if (raw.ref === 'kapitel') {
+    if (!k.kapitel?.name) return { fehler: 'anker.ref: das Kapitel ist leer', status: 400 };
+    return { anker: { teil: 'konzept', ref: 'kapitel', refText: kuerzen(kapitelText(k.kapitel)) } };
+  }
+  const hid = raw.ref.slice('interessant-'.length);
+  if (!HID_RE.test(hid)) return { fehler: 'anker.ref: interessant-<8 hex>', status: 400 };
+  const h = k.interessant.find((x) => x.hid === hid);
+  if (!h) return { fehler: `anker.ref: den Höhepunkt ${hid} gibt es in der gültigen Fassung nicht`, status: 400 };
+  return {
+    anker: {
+      teil: 'konzept',
+      ref: raw.ref,
+      refText: kuerzen(h.text),
+      ...(Number.isFinite(h.m) ? { m: Math.round(h.m as number) } : {}),
+    },
+  };
 }
 
 export class MsKommentarStore {
@@ -620,9 +678,22 @@ export function bildNummer(entries: readonly MsInfoEntry[], bild: string): numbe
   return i < 0 ? null : i + 1;
 }
 
-/** Where a comment points, in words ("Karte m 412", "Bild 3 (m 640)"). */
-export function ankerText(a: KommentarAnker, nr: number | null): string {
+/**
+ * Where a comment points, in words ("Karte m 412", "Bild 3 (m 640)", "Konzept, Höhepunkt C „Sperre mit Ausweg“").
+ * `konzept`: the version in force, for the letter of a highlight; a highlight no longer in it reads "(ältere Fassung)"
+ * with the text stored at the time.
+ */
+export function ankerText(a: KommentarAnker, nr: number | null, konzept?: KonzeptGueltig | null): string {
   if (a.teil === 'karte') return a.m !== undefined ? `Karte m ${a.m}` : 'Karte neben der Strecke';
+  if (a.teil === 'konzept') {
+    if (a.ref === 'spieltyp') return 'Konzept, Spieltyp';
+    if (a.ref === 'kapitel') return 'Konzept, Kapitel';
+    const hid = (a.ref ?? '').replace(/^interessant-/, '');
+    const i = konzept ? konzept.interessant.findIndex((x) => x.hid === hid) : -1;
+    const text = a.refText ? ` „${a.refText}“` : '';
+    if (i >= 0) return `Konzept, Höhepunkt ${'ABCDEF'[i] ?? i + 1}${text}`;
+    return `Konzept, Höhepunkt${text}${konzept ? ' (ältere Fassung)' : ''}`;
+  }
   const stelle = a.m !== undefined ? `m ${a.m}${a.m_bis !== undefined ? `-${a.m_bis}` : ''}` : null;
   if (stelle) return nr ? `Bild ${nr} (${stelle})` : `Bild (${stelle})`;
   return 'Bild (ohne Stelle)';

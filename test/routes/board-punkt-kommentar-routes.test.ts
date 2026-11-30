@@ -34,6 +34,8 @@ import {
   zeichnungInfo,
   ZEICHNUNG_MAX_PUNKTE,
 } from '../../src/board/board-ms-kommentar.js';
+import { geltendesKonzept } from '../../src/board/board-ms-konzept.js';
+import { ankerText } from '../../src/board/board-ms-kommentar.js';
 import { MAX_MS_BYTES } from '../../src/board/board-ms-info.js';
 import { PunktKommentarMailer } from '../../src/board/board-punkt-kommentar-mailer.js';
 import { EntscheidStore } from '../../src/board/board-entscheide.js';
@@ -366,6 +368,127 @@ describe('level comments (routes)', () => {
       const lines = inbox(LEAD);
       expect(lines).toHaveLength(1);
       expect(lines[0]).toMatch(/2 neue Kommentare/);
+    });
+  });
+
+  describe('concept comments (L1b2 C)', () => {
+    const schreibe = (teile: Record<string, unknown>, key = 'lv-07') =>
+      msInfo.appendKonzept({
+        projekt: 'neon',
+        key,
+        teile,
+        maxM: 100_000,
+        autor: { session: LEAD, name: 'gameplay-w1' },
+      });
+    const konzept = () => geltendesKonzept(msInfo.readKonzept('neon', 'lv-07'))!;
+    const hid = (i: number) => konzept().interessant[i].hid;
+    const auf = (ref: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = asUi) =>
+      post(
+        '/kommentar',
+        { typ: 'aenderung', text: 'Sperre ändern', anker: { teil: 'konzept', ref }, ...extra },
+        headers
+      );
+    beforeEach(() => {
+      schreibe({
+        spieltyp: 'Flucht',
+        kapitel: { nr: 2, name: 'Stadtrand', details: 'Details' },
+        interessant: [{ text: 'Sperre mit Ausweg', m: 600 }, { text: 'Zweiter Punkt' }],
+      });
+    });
+
+    it('spieltyp, kapitel and a highlight are valid refs; the server takes the text and m, never the browser', async () => {
+      expect((await auf('spieltyp')).statusCode).toBe(200);
+      expect((await auf('kapitel')).statusCode).toBe(200);
+      const r = await auf(`interessant-${hid(0)}`, {
+        anker: { teil: 'konzept', ref: `interessant-${hid(0)}`, m: 5, refText: 'Browser' },
+      });
+      expect(r.statusCode, JSON.stringify(r.json())).toBe(200);
+      const [a, b, c] = kk.alle('neon', 'lv-07');
+      expect(a.anker).toEqual({ teil: 'konzept', ref: 'spieltyp', refText: 'Flucht' });
+      expect(b.anker).toEqual({ teil: 'konzept', ref: 'kapitel', refText: 'Kapitel 2 · Stadtrand' });
+      expect(c.anker).toEqual({ teil: 'konzept', ref: `interessant-${hid(0)}`, refText: 'Sperre mit Ausweg', m: 600 });
+      // a highlight without a metre has none
+      await auf(`interessant-${hid(1)}`);
+      expect(kk.alle('neon', 'lv-07')[3].anker.m).toBeUndefined();
+    });
+
+    it.each([
+      ['an unknown word', 'bild'],
+      ['a letter', 'interessant-A'],
+      ['too short', 'interessant-abc'],
+      ['too long', 'interessant-0123456789'],
+      ['not hex', 'interessant-zzzzzzzz'],
+      ['a hid that is not in the version in force', 'interessant-00000000'],
+      ['a path', '../kapitel'],
+    ])('refuses %s (400)', async (_n, ref) => {
+      expect((await auf(ref)).statusCode).toBe(400);
+      expect(kk.alle('neon', 'lv-07')).toHaveLength(0);
+    });
+
+    it('an emptied part, or no concept at all, is 400', async () => {
+      schreibe({ spieltyp: '' });
+      expect((await auf('spieltyp')).statusCode).toBe(400);
+      schreibe({ kapitel: null });
+      expect((await auf('kapitel')).statusCode).toBe(400);
+      expect(
+        (
+          await post(
+            '/kommentar',
+            { typ: 'kommentar', text: 'x', anker: { teil: 'konzept', ref: 'spieltyp' } },
+            asUi,
+            'lv-06'
+          )
+        ).statusCode
+      ).toBe(400);
+    });
+
+    it('no drawing at the concept; only Joe from the browser; hints by the lead work', async () => {
+      expect((await auf('spieltyp', { zeichnung: { v: 1, striche: [[0, 0, 1, 1]] } })).statusCode).toBe(400);
+      expect((await auf('spieltyp', {}, { ...asUi, ...asLead })).statusCode).toBe(403);
+      expect(
+        (await post('/hinweis', { text: 'Wichtig', anker: { teil: 'konzept', ref: 'kapitel' } }, asLead)).statusCode
+      ).toBe(200);
+      expect(
+        (await post('/hinweis', { text: 'Wichtig', anker: { teil: 'konzept', ref: 'kapitel' } }, asOther)).statusCode
+      ).toBe(403);
+    });
+
+    it('the report names the part, the letter and the text; a chapter reads "Konzept, Kapitel"', async () => {
+      await auf(`interessant-${hid(0)}`);
+      await app.close();
+      let zeilen = agentInbox.read(LEAD, { receiver: false }).messages.map((m) => m.text);
+      expect(zeilen[0]).toContain(
+        '[Board] lv-07 Konzept, Höhepunkt A „Sperre mit Ausweg“: „Sperre ändern“ (Joe, Änderungswunsch)'
+      );
+      agentInbox.resetForTests();
+      await build();
+      await auf('kapitel');
+      await app.close();
+      zeilen = agentInbox.read(LEAD, { receiver: false }).messages.map((m) => m.text);
+      expect(zeilen.some((z) => z.includes('lv-07 Konzept, Kapitel: „Sperre ändern“'))).toBe(true);
+    });
+
+    it('"(ältere Fassung)": the stored text is shown when the highlight is gone from the version in force', async () => {
+      await auf(`interessant-${hid(0)}`);
+      const k = kk.alle('neon', 'lv-07')[0];
+      expect(ankerText(k.anker, null, konzept())).toBe('Konzept, Höhepunkt A „Sperre mit Ausweg“');
+      schreibe({ interessant: [{ text: 'Ganz neu' }] });
+      expect(konzept().interessant.some((h) => `interessant-${h.hid}` === k.anker.ref)).toBe(false);
+      expect(ankerText(k.anker, null, konzept())).toBe('Konzept, Höhepunkt „Sperre mit Ausweg“ (ältere Fassung)');
+      // the comment keeps its text and its pin metre; it is still listed
+      expect(kk.finde('neon', 'lv-07', k.id)!.anker.refText).toBe('Sperre mit Ausweg');
+    });
+
+    it('the list for the CLI says where each comment points, with the letter', async () => {
+      await auf(`interessant-${hid(0)}`);
+      const l = (await app.inject({ method: 'GET', url: `${url()}/kommentare` })).json().data.kommentare;
+      expect(l[0].ort).toBe('Konzept, Höhepunkt A „Sperre mit Ausweg“');
+    });
+
+    it('undo works as for any comment', async () => {
+      await auf('spieltyp');
+      const k = kk.alle('neon', 'lv-07')[0];
+      expect((await post(`/kommentar/${k.id}/zurueck`, {})).statusCode).toBe(200);
     });
   });
 
