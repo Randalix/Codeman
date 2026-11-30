@@ -97,6 +97,8 @@ Object.assign(CodemanApp.prototype, {
     // A level: pills for state, length, play type, lead and cards instead of numbers and the button row.
     if (this._boardLevelLv?.(n)) {
       this._boardLevelNav?.(nach, n);
+      // The board's light/dark switch (G1 C) in the head of the level page too.
+      if (this._boardThemaSchalterEl) zeile.append(this._boardThemaSchalterEl());
       kopf.append(this._boardLevelPillen(n, bereich));
       const wz = this._boardWartetZeileEl?.(n);
       if (wz) kopf.append(wz);

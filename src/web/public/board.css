@@ -4736,3 +4736,69 @@ span.pb-kz-mchip {
     min-height: 44px;
   }
 }
+
+/* ── The board's own light/dark switch (G1 C): `data-pb-thema` on the root only; auto = the rules above, as always ── */
+.pb-root[data-pb-thema='hell'] {
+  --pb-paper: #eef1f3;
+  --pb-sheet: #fbfcfc;
+  --pb-ink: #18222e;
+  --pb-ink-2: #4a5866;
+  --pb-rule: #cdd5dc;
+  --pb-grid: #e1e6ea;
+  --pb-accent: #c2410c;
+  --pb-accent-soft: #fbe6dc;
+  --pb-ok: #2f7d4f;
+  --pb-ok-soft: #dcefe3;
+  --pb-warn: #a16207;
+  --pb-warn-soft: #f6ecd2;
+  --pb-bad: #b42335;
+  --pb-bad-soft: #f7dde1;
+  --pb-sleep: #3b6fb0;
+  --pb-edge: #8a98a6;
+  color-scheme: light;
+}
+/* dark forces the base values also under a light system or skin (more specific than the light rules above) */
+:root body .pb-root[data-pb-thema='dunkel'] {
+  --pb-paper: #11171d;
+  --pb-sheet: #182029;
+  --pb-ink: #e4e9ee;
+  --pb-ink-2: #9fadba;
+  --pb-rule: #2c3844;
+  --pb-grid: #1c252e;
+  --pb-accent: #f08a5d;
+  --pb-accent-soft: #3a2219;
+  --pb-ok: #6cc08e;
+  --pb-ok-soft: #17301f;
+  --pb-warn: #e0b052;
+  --pb-warn-soft: #33290f;
+  --pb-bad: #f0798a;
+  --pb-bad-soft: #3a1a20;
+  --pb-sleep: #7fa8e0;
+  --pb-edge: #61707e;
+  color-scheme: dark;
+}
+.pb-thema-schalter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pb-thema-zeichen {
+  color: var(--pb-ink-2);
+}
+.pb-thema-knopf[aria-pressed='true'] {
+  background: var(--pb-accent);
+  color: var(--pb-sheet);
+}
+.pb-ps-zeile > .pb-thema-schalter {
+  margin-inline-start: auto;
+}
+@media (max-width: 699px) {
+  .pb-thema-knopf {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  /* The board's head already scrolls sideways on a phone: its switch stays out of it there (the level page's head has one). */
+  .pb-top-btns > .pb-thema-schalter {
+    display: none;
+  }
+}
