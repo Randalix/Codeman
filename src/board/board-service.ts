@@ -23,7 +23,7 @@ import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from
 import type { BaumKarte } from './board-baum.js';
 import { bereichVonPunkt, startPunkte, type PunktStore } from './board-punkte.js';
 import { OHNE } from './board-paths.js';
-import { deriveKarte, type KarteZustand } from './board-karte.js';
+import { deriveKarte, istGeloescht, type KarteZustand } from './board-karte.js';
 import {
   MS_FELDER_LEVEL,
   deriveSteckbrief,
@@ -393,6 +393,8 @@ export class BoardService {
     // A milestone task (tag `meilenstein`) is shown on the project map, not as a card.
     for (const t of snap.tasks) if (!t.tags.includes('meilenstein')) all.set(t.uuid, t);
     for (const u of this.store.tasks()) if (!all.has(u) && !merged.has(u)) all.set(u, null);
+    // A deleted card (`board loeschen`) is gone from lists, tree and counts; its lines stay on disk.
+    for (const u of this.store.tasks()) if (all.has(u) && istGeloescht(this.store.read(u))) all.delete(u);
     return all;
   }
 

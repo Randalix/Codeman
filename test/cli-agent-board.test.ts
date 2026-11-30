@@ -17,6 +17,8 @@ import {
   agentBoardTitel,
   agentBoardProjekt,
   agentBoardNeu,
+  agentBoardBearbeiten,
+  agentBoardLoeschen,
   agentBoardStatus,
   agentBoardBraucht,
   agentBoardListe,
@@ -480,6 +482,8 @@ describe('agent board commands', () => {
       'meilenstein',
       'titel',
       'neu',
+      'bearbeiten',
+      'loeschen',
       'entscheid',
       'punkt',
       'weg',
@@ -1306,6 +1310,66 @@ describe('agent board cards (Stufe 1, ntask shape)', () => {
     });
     expect(x.calls[1]).toMatchObject({ method: 'GET', path: `/api/board/aufgaben/${T1}` });
     expect(JSON.parse(x.out[0])).toEqual({ ok: true, ergebnis: SHOWN });
+  });
+
+  it('neu: a likely duplicate (409) lists the candidates and says to edit or delete; --trotzdem sends the reason', async () => {
+    const aehnlich = [{ task: T1, titel: 'Ampel Hafen', abt: 'welt', status: 'aktiv', wert: 0.67 }];
+    const x = seq({
+      status: 409,
+      json: { success: false, error: 'similar', errorCode: 'CONFLICT', data: { aehnlich } },
+    });
+    expect(await agentBoardNeu(x.d, { titel: 'Ampeln Hafen', abt: 'welt' })).toBe(BOARD_EXIT.refused);
+    expect(x.err.join('\n')).toContain('board bearbeiten');
+    expect(x.err.join('\n')).toContain(`${T1.slice(0, 8)}  aktiv   welt         67%  Ampel Hafen`);
+    const j = seq({
+      status: 409,
+      json: { success: false, error: 'similar', errorCode: 'CONFLICT', data: { aehnlich } },
+    });
+    j.d.json = true;
+    expect(await agentBoardNeu(j.d, { titel: 'Ampeln Hafen', abt: 'welt' })).toBe(BOARD_EXIT.refused);
+    expect(JSON.parse(j.out[0])).toMatchObject({ art: 'verweigert', aehnlich });
+    const t = seq({ json: { success: true, data: { task: T1, neu: true } } }, { json: { success: true, data: SHOWN } });
+    expect(await agentBoardNeu(t.d, { titel: 'Ampeln Hafen', abt: 'welt', trotzdem: ' anderer  Hafen ' })).toBe(0);
+    expect(t.calls[0].body).toMatchObject({ trotzdem: 'anderer Hafen' });
+    expect(await agentBoardNeu(t.d, { titel: 'x', abt: 'welt', trotzdem: ' ' })).toBe(BOARD_EXIT.refused);
+  });
+
+  it('bearbeiten: titel/text/abteilung in one call, --owner over zustaendig; loeschen sends the reason', async () => {
+    const x = seq(
+      { json: { success: true, data: {} } },
+      { json: { success: true, data: {} } },
+      { json: { success: true, data: SHOWN } }
+    );
+    expect(
+      await agentBoardBearbeiten(x.d, T1, {
+        titel: ' Neue  Strecke ',
+        text: 'mit Tunnel',
+        abteilung: 'ui',
+        owner: 'aaaaaaaa',
+      })
+    ).toBe(0);
+    expect(x.calls[0]).toMatchObject({
+      method: 'POST',
+      path: `/api/board/${T1}/bearbeiten`,
+      body: { titel: 'Neue Strecke', text: 'mit Tunnel', abt: 'ui' },
+    });
+    expect(x.calls[1]).toMatchObject({ path: `/api/board/${T1}/zustaendig`, body: { session: 'aaaaaaaa' } });
+    expect(x.out.join('\n')).toContain('geändert');
+    const n = seq({ json: {} });
+    expect(await agentBoardBearbeiten(n.d, T1, {})).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardBearbeiten(n.d, T1, { abteilung: 'UI!' })).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardBearbeiten(n.d, T1, { owner: 'xyz' })).toBe(BOARD_EXIT.refused);
+    expect(n.calls).toEqual([]);
+    const l = seq({ json: { success: true, data: { task: T1, geloescht: true } } });
+    expect(await agentBoardLoeschen(l.d, T1, ' doppelt  zu 1a2b ')).toBe(0);
+    expect(l.calls[0]).toMatchObject({ path: `/api/board/${T1}/loeschen`, body: { grund: 'doppelt zu 1a2b' } });
+    expect(l.out[0]).toContain('gelöscht');
+    const k = seq({
+      status: 409,
+      json: { success: false, error: "the card carries Joe's abnahme", errorCode: 'CONFLICT' },
+    });
+    expect(await agentBoardLoeschen(k.d, T1, 'weg')).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardLoeschen(k.d, T1, ' ')).toBe(BOARD_EXIT.refused);
   });
 
   it('neu: local refusals go out as {fehler, art: eingabe} before any request', async () => {

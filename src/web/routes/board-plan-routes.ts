@@ -43,6 +43,7 @@ import { deriveFlow, type Flow } from '../../board/board-flow.js';
 import type { BoardCard, BoardSessionView } from '../../board/board-service.js';
 import { sessionView } from '../../board/board-wiring.js';
 import { herkunft, KONSOLE_HINWEIS } from '../../board/board-comments.js';
+import { istGeloescht } from '../../board/board-karte.js';
 import {
   BOARD_UPDATED_EVENT,
   clickOrigin,
@@ -647,7 +648,7 @@ export function remindOverdue(deps: BoardRouteDeps, ctx: EventPort, now: number 
   const done: string[] = [];
   for (const task of deps.store.tasks()) {
     const entries = deps.store.read(task);
-    if (!entries.some((e) => e.station === 'plan')) continue;
+    if (!entries.some((e) => e.station === 'plan') || istGeloescht(entries)) continue;
     const plan = deriveFlow(entries, { now }).plan;
     if (!plan?.ueberfaellig || plan.erinnert || !plan.an) continue;
     // The plan's own project's coordinator; none there (or the project was removed) → no reminder,

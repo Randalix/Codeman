@@ -41,11 +41,15 @@ import {
   brauchtZyklus,
   deriveKarte,
   fehlendeChips,
+  normalizeBearbeitet,
   normalizeDelta,
+  normalizeGeloescht,
   normalizeKopf,
   normalizeStatus,
   normalizeZustaendig,
+  type KarteBearbeitet,
   type KarteDelta,
+  type KarteGeloescht,
   type KarteKopf,
   type KarteStation,
   type KarteStatus,
@@ -222,6 +226,8 @@ export interface BoardEntry {
   zustaendig?: KarteZustaendig;
   braucht?: KarteDelta;
   tags?: KarteDelta;
+  bearbeitet?: KarteBearbeitet;
+  geloescht?: KarteGeloescht;
 }
 
 export interface BoardAnfrage {
@@ -615,7 +621,11 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
           ? normalizeStatus(raw)
           : f === 'zustaendig'
             ? normalizeZustaendig(raw)
-            : normalizeDelta(raw, f);
+            : f === 'bearbeitet'
+              ? normalizeBearbeitet(raw)
+              : f === 'geloescht'
+                ? normalizeGeloescht(raw)
+                : normalizeDelta(raw, f);
     if ('error' in n) return null;
     (entry as unknown as Record<string, unknown>)[f] = n;
   }
@@ -654,6 +664,17 @@ export interface AppendInput {
   zustaendig?: unknown;
   braucht?: unknown;
   tags?: unknown;
+  bearbeitet?: unknown;
+  geloescht?: unknown;
+}
+
+/** Whether Joe answered on a card (a decision, an approval or rework click): such a card is never deleted. */
+export function joeHatGeantwortet(entries: readonly BoardEntry[]): string | null {
+  for (const e of entries) {
+    if ((e.station === 'abnahme' || e.station === 'nachbessern') && e.klick) return `Joe's ${e.station}`;
+    if (e.station === 'entschieden' && e.wahl) return "Joe's answer";
+  }
+  return null;
 }
 
 export class BoardInputError extends Error {
@@ -899,7 +920,7 @@ export class BoardStore {
   private karteLine(
     input: AppendInput,
     existing: BoardEntry[]
-  ): KarteKopf | KarteStatus | KarteZustaendig | KarteDelta | null {
+  ): KarteKopf | KarteStatus | KarteZustaendig | KarteDelta | KarteBearbeitet | KarteGeloescht | null {
     const z = deriveKarte(existing);
     if (z?.kopf.nurLesen && !COMMENT_STATION_SET.has(input.station)) {
       throw new BoardInputError('an imported finished card is read only (comments and decisions still go)', 'full');
@@ -913,6 +934,24 @@ export class BoardStore {
       return k;
     }
     if (!z) throw new BoardInputError('card is still a Taskwarrior card (no board head yet)', 'full');
+    if (z.geloescht) throw new BoardInputError('card is deleted', 'full');
+    if (st === 'bearbeitet') {
+      const v = normalizeBearbeitet(input.bearbeitet);
+      if ('error' in v) throw new BoardInputError(v.error);
+      // The old version comes from the card itself, never from the caller.
+      v.alt = {};
+      if (v.titel !== undefined) v.alt.titel = z.kopf.titel;
+      if (v.text !== undefined) v.alt.text = z.text;
+      if (v.abt !== undefined) v.alt.abt = z.kopf.abt ?? null;
+      return v;
+    }
+    if (st === 'geloescht') {
+      const v = normalizeGeloescht(input.geloescht);
+      if ('error' in v) throw new BoardInputError(v.error);
+      const joe = joeHatGeantwortet(existing);
+      if (joe) throw new BoardInputError(`card carries ${joe}: it stays`, 'full');
+      return v;
+    }
     if (st === 'status') {
       const v = normalizeStatus(input.status);
       if ('error' in v) throw new BoardInputError(v.error);

@@ -808,9 +808,13 @@ export async function agentBoardNeu(
     next?: string;
     /** `[art=]ref`, e.g. punkt:lv-06 or kommt_vorbei_an=stelle:zone-z3 (default art bezieht_sich_auf). */
     bezug?: string[];
+    /** Create it although similar open cards exist: the reason (goes into the protocol). */
+    trotzdem?: string;
   }
 ): Promise<number> {
   const titel = o.titel.replace(/\s+/g, ' ').trim();
+  if (o.trotzdem !== undefined && !o.trotzdem.trim())
+    return ntaskFail(deps, '--trotzdem <grund>: warum es trotz ähnlicher Karten eine neue braucht', 'eingabe');
   const bezuege: { art: string; nach: string }[] = [];
   for (const raw of o.bezug ?? []) {
     const m = /^([a-z][a-z0-9_]{0,31})=(.+)$/.exec(raw.trim());
@@ -828,12 +832,18 @@ export async function agentBoardNeu(
   if (o.braucht?.length) body.braucht = o.braucht;
   if (o.plan !== undefined) body.plan = o.plan.trim();
   if (o.next !== undefined) body.next = o.next.replace(/\s+/g, ' ').trim();
-  const r = await ntaskCall<{ task: string; neu: boolean; projekt?: string }>(deps, {
-    method: 'POST',
-    path: '/api/board/karte',
-    body,
-  });
-  if ('code' in r) return r.code;
+  if (o.trotzdem !== undefined) body.trotzdem = o.trotzdem.replace(/\s+/g, ' ').trim();
+  // A likely duplicate comes back as 409 with the candidates: shown, so the agent edits one of them.
+  let res: Awaited<ReturnType<AgentDeps['request']>>;
+  try {
+    res = await deps.request(deps.ctx, { method: 'POST', path: '/api/board/karte', body });
+  } catch (err) {
+    return ntaskFail(deps, `Codeman nicht erreichbar: ${String((err as Error)?.message ?? err)}`, 'intern');
+  }
+  const aehnlich = (res.json as { data?: { aehnlich?: AehnlicheKarteView[] } } | undefined)?.data?.aehnlich;
+  if (res.status === 409 && Array.isArray(aehnlich)) return dublette(deps, aehnlich);
+  if (!res.json?.success) return ntaskFail(deps, describeFailure(res), artFor(res.status));
+  const r = { data: res.json.data as { task: string; neu: boolean; projekt?: string } };
   if (bezuege.length) {
     // The card's project: the one given, else what the board put it in.
     const projekt = o.projekt ?? r.data.projekt;
@@ -849,6 +859,87 @@ export async function agentBoardNeu(
     }
   }
   return ntaskShow(deps, r.data.task, r.data.neu ? 'neue Karte' : 'gibt es schon');
+}
+
+interface AehnlicheKarteView {
+  task: string;
+  titel: string;
+  abt: string | null;
+  status: string;
+  wert: number;
+}
+
+/** `board neu` found similar open cards: list them and say what to do instead (exit 4). */
+function dublette(deps: AgentDeps, aehnlich: AehnlicheKarteView[]): number {
+  const msg =
+    'Es gibt schon ähnliche offene Karten. Bearbeite eine davon (board bearbeiten <task> --titel/--text) oder lösche die alte (board loeschen <task> --grund). Nur wenn es wirklich etwas anderes ist: board neu … --trotzdem "<grund>"';
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ fehler: msg, art: 'verweigert', aehnlich }));
+    return BOARD_EXIT.refused;
+  }
+  deps.io.err(palette.err(`${GLYPH.fail} ${msg}`));
+  for (const a of aehnlich)
+    deps.io.err(
+      `  ${a.task.slice(0, 8)}  ${a.status.padEnd(7)} ${(a.abt ?? '-').padEnd(12)} ${Math.round(a.wert * 100)}%  ${a.titel}`
+    );
+  return BOARD_EXIT.refused;
+}
+
+/** `board bearbeiten`: change an old card instead of making a new one (title, text, department, owner). */
+export async function agentBoardBearbeiten(
+  deps: AgentDeps,
+  task: string,
+  o: { titel?: string; text?: string; abteilung?: string; owner?: string }
+): Promise<number> {
+  const body: Record<string, unknown> = {};
+  if (o.titel !== undefined) {
+    const t = o.titel.replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 200) return ntaskFail(deps, '--titel: 1-200 Zeichen', 'eingabe');
+    body.titel = t;
+  }
+  if (o.text !== undefined) {
+    const t = o.text.trim();
+    if (!t || t.length > 2000) return ntaskFail(deps, '--text: 1-2000 Zeichen', 'eingabe');
+    body.text = t;
+  }
+  if (o.abteilung !== undefined) {
+    if (!KEY_LIKE.test(o.abteilung))
+      return ntaskFail(deps, `--abteilung ${o.abteilung}: eine Abteilung, z.B. welt`, 'eingabe');
+    body.abt = o.abteilung;
+  }
+  if (o.owner !== undefined && !/^[0-9a-f-]{8,36}$/.test(o.owner))
+    return ntaskFail(deps, `--owner ${o.owner}: eine Session-Id (8 Zeichen oder voll)`, 'eingabe');
+  if (!Object.keys(body).length && o.owner === undefined)
+    return ntaskFail(deps, 'nichts zu ändern: --titel, --text, --abteilung oder --owner', 'eingabe');
+  const id = encodeURIComponent(task);
+  if (Object.keys(body).length) {
+    const r = await ntaskCall<unknown>(deps, { method: 'POST', path: `/api/board/${id}/bearbeiten`, body });
+    if ('code' in r) return r.code;
+  }
+  if (o.owner !== undefined) {
+    const r = await ntaskCall<unknown>(deps, {
+      method: 'POST',
+      path: `/api/board/${id}/zustaendig`,
+      body: { session: o.owner },
+    });
+    if ('code' in r) return r.code;
+  }
+  return ntaskShow(deps, task, 'geändert (alte Fassung im Protokoll)');
+}
+
+/** `board loeschen`: an obsolete or doubled card leaves lists, tree and counts; its lines stay. */
+export async function agentBoardLoeschen(deps: AgentDeps, task: string, grund: string): Promise<number> {
+  const g = grund.replace(/\s+/g, ' ').trim();
+  if (!g || g.length > 300) return ntaskFail(deps, '--grund: 1-300 Zeichen, warum die Karte weg kann', 'eingabe');
+  const r = await ntaskCall<{ task: string }>(deps, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(task)}/loeschen`,
+    body: { grund: g },
+  });
+  if ('code' in r) return r.code;
+  if (deps.json) deps.io.out(JSON.stringify({ ok: true, ergebnis: { uuid: r.data.task, status: 'deleted' } }));
+  else out(deps, `ok gelöscht: ${r.data.task.slice(0, 8)} (Protokoll bleibt)`);
+  return BOARD_EXIT.ok;
 }
 
 export interface BoardEntscheidOptions {
@@ -2314,11 +2405,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       'What the card is about (repeatable): punkt:lv-06, kommt_vorbei_an=stelle:zone-z3, wiki:<pfad> (default art bezieht_sich_auf)',
       (v: string, p: string[] = []) => [...p, v]
     )
+    .option(
+      '--trotzdem <grund>',
+      'Create it although similar open cards exist (else 409 with them): why it is a different job; goes into the protocol'
+    )
     .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
     .action(
       (
         words: string[],
         opts: {
+          trotzdem?: string;
           abt: string;
           projekt?: string;
           meilenstein?: string;
@@ -2332,6 +2428,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       ) =>
         run(Boolean(opts.json), (deps) =>
           agentBoardNeu(deps, {
+            trotzdem: opts.trotzdem,
             bezug: opts.bezug,
             titel: words.join(' '),
             abt: opts.abt,
@@ -2343,6 +2440,39 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             next: opts.next,
           })
         )
+    );
+
+  board
+    .command('bearbeiten <task>')
+    .description(
+      'Change an old card instead of making a new one: title and text (owner, department or coordinator), department and owner (coordinator or the lead of the target department). The old version stays in the protocol'
+    )
+    .option('--titel <titel>', "The card's new title (1-200 characters)")
+    .option('--text <text>', "The card's description (1-2000 characters)")
+    .option('--abteilung <abt>', 'Move the card to this department (coordinator or its lead)')
+    .option('--owner <session>', 'New owner, a session id (coordinator or the lead of the card department)')
+    .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
+    .action(
+      (task: string, opts: { titel?: string; text?: string; abteilung?: string; owner?: string; json?: boolean }) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardBearbeiten(deps, task, {
+            titel: opts.titel,
+            text: opts.text,
+            abteilung: opts.abteilung,
+            owner: opts.owner,
+          })
+        )
+    );
+
+  board
+    .command('loeschen <task>')
+    .description(
+      'Delete an obsolete or doubled card: it leaves lists, tree and counts, its lines stay. Not once Joe answered on it or approved it (409: park it instead)'
+    )
+    .requiredOption('--grund <grund>', 'Why it can go, e.g. "doppelt zu 1a2b3c4d"')
+    .option('--json', 'ntask envelope: {ok, ergebnis} or {fehler, art}')
+    .action((task: string, opts: { grund: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardLoeschen(deps, task, opts.grund))
     );
 
   board

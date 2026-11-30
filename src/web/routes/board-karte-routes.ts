@@ -6,6 +6,8 @@
  *   POST /api/board/:task/braucht         {add?, del?}
  *   POST /api/board/:task/tags            {add?, del?}
  *   POST /api/board/:task/zustaendig      {session}
+ *   POST /api/board/:task/bearbeiten      {titel?, text?, abt?}   the old version stays in the protocol
+ *   POST /api/board/:task/loeschen        {grund}   out of lists, tree and counts (never after Joe answered)
  *   GET  /api/board/aufgaben              cards in ntask's task shape (board-ntask.ts), filtered
  *   GET  /api/board/aufgaben/:task        one card in that shape
  *
@@ -14,14 +16,29 @@
  * anywhere; status/needs/tags by the owner, the department or the coordinator; assigning only by
  * the coordinator or the board. `neu` is limited to 10 per hour per session. A new card with the same ns (ntask's idempotency key) in the
  * same project is not created twice: the existing one comes back with `neu: false`.
+ *
+ * No duplicates (Joe 30.11.: "agents dürfen keine doppelten karten machen; bei Änderungen alte Karten
+ * bearbeiten oder löschen"): a session's new card whose title is close to an open card of the project
+ * is refused with 409 and the candidates; `trotzdem: <grund>` creates it anyway, the reason in the
+ * protocol. Title and text by the owner, the department or the coordinator; the department and the
+ * owner by the coordinator or the lead (board.json `bereiche[].leitung`) of the target department.
  */
 
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
-import { UUID_RE, type BoardAuthor, type BoardEntry } from '../../board/board-store.js';
-import { deriveKarte, normalizeKopf, STATUS_WERTE, TAG_RE, type StatusWert } from '../../board/board-karte.js';
+import { joeHatGeantwortet, UUID_RE, type BoardAuthor, type BoardEntry } from '../../board/board-store.js';
+import {
+  aehnlicheKarten,
+  deriveKarte,
+  istGeloescht,
+  MAX_GRUND,
+  normalizeKopf,
+  STATUS_WERTE,
+  TAG_RE,
+  type StatusWert,
+} from '../../board/board-karte.js';
 import { NTASK_MAX_LIMIT, nsHash, ntaskProjekt, toNtask, type NtaskTask } from '../../board/board-ntask.js';
 import { OHNE } from '../../board/board-paths.js';
 import { abteilungOf } from '../../board/board-projects.js';
@@ -77,6 +94,17 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     return p ? abteilungOf(p, { id: from, name: ctx.sessions.get(from)?.name ?? '' }) : null;
   };
   const isKoord = (projekt: string, from: string) => deps.service.istKoordinator(projekt, from);
+  /** The leads of a department (board.json `bereiche[].leitung` of the areas that are or hold it). */
+  const leitungenOf = (projekt: string, abt: string): string[] => {
+    const p = deps.service.projects().list.find((x) => x.key === projekt);
+    const out = new Set<string>();
+    for (const b of p?.bereiche ?? [])
+      if (b.leitung && (b.key === abt || b.abteilungen.includes(abt))) out.add(b.leitung);
+    return [...out];
+  };
+  /** Moving a card (department, owner): the coordinator, or the lead of the target department. */
+  const mayMove = (projekt: string, from: string, abt: string | null): boolean =>
+    isKoord(projekt, from) || (!!abt && leitungenOf(projekt, abt).includes(from));
 
   /**
    * Status, needs and tags (plan §4): the board, the owner, a session of the card's department, the
@@ -116,7 +144,12 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     deps.store
       .tasks()
       .map((task) => ({ task, projekt: deps.store.projektOf(task) ?? OHNE, entries: deps.store.read(task) }))
-      .filter((c) => (!projekt || c.projekt === projekt) && c.entries.some((e) => e.station === 'karte'));
+      .filter(
+        (c) =>
+          (!projekt || c.projekt === projekt) &&
+          c.entries.some((e) => e.station === 'karte') &&
+          !istGeloescht(c.entries)
+      );
 
   app.post('/api/board/karte', async (req, reply) => {
     const w = writer(req, reply);
@@ -179,8 +212,32 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       if (own !== b.abt) return refuse(reply, `new cards only in your own department (${own}), not ${b.abt as string}`);
     }
     // Idempotent as `ntask add`: the same title in the same project and department → that card.
-    const same = ownCards(projekt).find((c) => deriveKarte(c.entries)?.kopf.ns === ns);
+    const karten = ownCards(projekt);
+    const same = karten.find((c) => deriveKarte(c.entries)?.kopf.ns === ns);
     if (same) return { success: true, data: { task: same.task, neu: false, ns, projekt } };
+    // No duplicates from agents: a close open card → 409 with the candidates, unless `trotzdem: <grund>`.
+    let trotzdem: string | null = null;
+    if (b.trotzdem !== undefined) {
+      if (
+        typeof b.trotzdem !== 'string' ||
+        !b.trotzdem.trim() ||
+        b.trotzdem.length > MAX_GRUND ||
+        /[\n\r\t]/.test(b.trotzdem)
+      )
+        return bad(reply, `trotzdem: the reason, one line, 1-${MAX_GRUND} characters`);
+      trotzdem = b.trotzdem.trim();
+    }
+    const aehnlich = w.from ? aehnlicheKarten(kopf.titel, karten) : [];
+    if (aehnlich.length && !trotzdem) {
+      reply.code(409);
+      return {
+        ...createErrorResponse(
+          ApiErrorCode.CONFLICT,
+          `similar open cards in ${projekt}: change one of them (board bearbeiten), or create it anyway with a reason (trotzdem)`
+        ),
+        data: { aehnlich },
+      };
+    }
     // The general budget first: a refusal there must not spend one of the 10 new cards per hour.
     if (!deps.take(w.from ?? 'browser')) return limited(reply);
     if (!deps.takeNeu(w.from ?? 'browser')) {
@@ -201,6 +258,16 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       if ((braucht as string[]).length)
         deps.store.append({ task, station: 'braucht', text: 'braucht', autor: w.autor, braucht: { add: braucht } });
       for (const text of notes) deps.store.append({ task, station: 'notiz', text, autor: w.autor });
+      if (trotzdem && aehnlich.length)
+        deps.store.append({
+          task,
+          station: 'notiz',
+          text: `trotzdem neu (ähnlich: ${aehnlich.map((a) => a.task.slice(0, 8)).join(', ')}): ${trotzdem}`.slice(
+            0,
+            2000
+          ),
+          autor: w.autor,
+        });
     } catch (err) {
       return storeError(err, reply);
     }
@@ -301,10 +368,13 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     if (hits.length !== 1) return bad(reply, 'session: an 8-character session id of exactly one live session');
     const c = await ownCard((req.params as { task: string }).task, reply);
     if ('error' in c) return c.error;
-    // Assigning is the coordinator's (or Joe's in the board); `start` is how a session takes a card.
+    // Assigning is the coordinator's, the department lead's (or Joe's in the board); `start` is how a session takes a card.
     const projekt = deps.store.projektOf(c.task) ?? OHNE;
-    if (w.from && !isKoord(projekt, w.from))
-      return refuse(reply, `only the coordinator of ${projekt} (${koordName(projekt)}) or the board assigns a card`);
+    if (w.from && !mayMove(projekt, w.from, deriveKarte(deps.store.read(c.task))?.kopf.abt ?? null))
+      return refuse(
+        reply,
+        `only the coordinator of ${projekt} (${koordName(projekt)}), the lead of the card's department or the board assigns a card`
+      );
     if (!deps.take(w.from ?? 'browser')) return limited(reply);
     try {
       const s = hits[0];
@@ -317,6 +387,96 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
       });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: c.task });
       return { success: true, data: { task: c.task, zustaendig: { session: s.id, name: s.name } } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  app.post('/api/board/:task/bearbeiten', async (req, reply) => {
+    const w = writer(req, reply);
+    if (!w) return forbidden();
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const felder: { titel?: unknown; text?: unknown; abt?: unknown } = {};
+    for (const k of ['titel', 'text', 'abt'] as const) if (b[k] !== undefined) felder[k] = b[k];
+    if (!Object.keys(felder).length) return bad(reply, 'bearbeiten needs titel, text or abt');
+    const c = await ownCard((req.params as { task: string }).task, reply);
+    if ('error' in c) return c.error;
+    const z = deriveKarte(deps.store.read(c.task));
+    if (!z) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'card is still a Taskwarrior card (no board head yet)');
+    }
+    const projekt = deps.store.projektOf(c.task) ?? OHNE;
+    if (felder.abt !== undefined) {
+      const p = deps.service.projects().list.find((x) => x.key === projekt);
+      if (typeof felder.abt !== 'string' || (p?.abteilungen.length && !p.abteilungen.includes(felder.abt)))
+        return bad(
+          reply,
+          `abt must be a department of ${projekt}${p?.abteilungen.length ? ` (${p.abteilungen.join(', ')})` : ''}`
+        );
+      if (felder.abt === z.kopf.abt) return bad(reply, `the card is in ${felder.abt} already`);
+      if (w.from && !mayMove(projekt, w.from, felder.abt))
+        return refuse(
+          reply,
+          `moving a card to ${felder.abt}: the coordinator of ${projekt} (${koordName(projekt)}) or the lead of ${felder.abt}`
+        );
+    }
+    if (felder.titel !== undefined || felder.text !== undefined) {
+      // The lead of the target department may move a card it may not otherwise edit: only then the move rights count.
+      const no = felder.abt !== undefined ? null : mayWrite(c.task, w.from, reply);
+      if (no) return no;
+    }
+    if (!deps.take(w.from ?? 'browser')) return limited(reply);
+    const was = Object.keys(felder).join(', ');
+    try {
+      const e = deps.store.append({
+        task: c.task,
+        station: 'bearbeitet',
+        text: was,
+        autor: w.autor,
+        bearbeitet: felder,
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: c.task });
+      return { success: true, data: { task: c.task, bearbeitet: e.entry.bearbeitet } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  app.post('/api/board/:task/loeschen', async (req, reply) => {
+    const w = writer(req, reply);
+    if (!w) return forbidden();
+    const grund = (req.body as { grund?: unknown } | null)?.grund;
+    if (typeof grund !== 'string' || !grund.trim() || grund.length > MAX_GRUND || /[\n\r\t]/.test(grund))
+      return bad(reply, `grund: one line, 1-${MAX_GRUND} characters`);
+    const c = await ownCard((req.params as { task: string }).task, reply);
+    if ('error' in c) return c.error;
+    const entries = deps.store.read(c.task);
+    if (!deriveKarte(entries)) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'card is still a Taskwarrior card (no board head yet)');
+    }
+    const no = mayWrite(c.task, w.from, reply);
+    if (no) return no;
+    const joe = joeHatGeantwortet(entries);
+    if (joe) {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        `the card carries ${joe}: it stays (park it, or set it fertig)`
+      );
+    }
+    if (!deps.take(w.from ?? 'browser')) return limited(reply);
+    try {
+      deps.store.append({
+        task: c.task,
+        station: 'geloescht',
+        text: grund.trim(),
+        autor: w.autor,
+        geloescht: { grund: grund.trim() },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: c.task });
+      return { success: true, data: { task: c.task, geloescht: true } };
     } catch (err) {
       return storeError(err, reply);
     }

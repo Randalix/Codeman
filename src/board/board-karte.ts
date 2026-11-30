@@ -9,6 +9,10 @@
  *   zustaendig  {session|null, name}
  *   braucht     {add[], del[]}   other cards (full uuids) this one waits for
  *   tags        {add[], del[]}
+ *   bearbeitet  {titel?, text?, abt?, alt: {…}}   an edit (Joe 30.11.: change old cards instead of new ones);
+ *               the line keeps the old version, so the protocol shows both
+ *   geloescht   {grund}   the card is gone from lists, tree and counts; its lines stay (never after Joe's
+ *               answer or approval)
  *
  * A card without a head is still a Taskwarrior card: these lines are refused there until the
  * import gives it one. An imported finished card (`nurLesen`) takes none of them either.
@@ -17,7 +21,7 @@
 /** Same as board-store's UUID_RE; kept here so board-store can import this module without a cycle. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export const KARTE_STATIONS = ['karte', 'status', 'zustaendig', 'braucht', 'tags'] as const;
+export const KARTE_STATIONS = ['karte', 'status', 'zustaendig', 'braucht', 'tags', 'bearbeitet', 'geloescht'] as const;
 export type KarteStation = (typeof KARTE_STATIONS)[number];
 export const KARTE_STATION_SET: ReadonlySet<string> = new Set(KARTE_STATIONS);
 
@@ -38,6 +42,8 @@ export const MAX_TAGS = 30;
 export const MAX_BRAUCHT = 50;
 export const MAX_KARTE_TITEL = 200;
 export const MAX_GRUND = 300;
+/** The card's description (`board bearbeiten --text`). */
+export const MAX_KARTE_TEXT = 2000;
 /** State lines per card: their own pot, so a busy card never blocks its flow or comments. */
 export const MAX_KARTE_LINES = 500;
 
@@ -67,6 +73,19 @@ export interface KarteDelta {
   add: string[];
   del: string[];
 }
+/** The fields an edit may change. */
+export interface KarteFelder {
+  titel?: string;
+  text?: string;
+  abt?: string;
+}
+/** An edit: the new values and, for the protocol, what they were before. */
+export interface KarteBearbeitet extends KarteFelder {
+  alt: { titel?: string; text?: string | null; abt?: string | null };
+}
+export interface KarteGeloescht {
+  grund: string;
+}
 
 /** What a card's state lines add up to. */
 export interface KarteZustand {
@@ -80,6 +99,10 @@ export interface KarteZustand {
   zustaendig: KarteZustaendig | null;
   braucht: string[];
   tags: string[];
+  /** The description (`board bearbeiten --text`), null while none. */
+  text: string | null;
+  /** Deleted (`board loeschen`): out of lists, tree and counts; the lines stay. */
+  geloescht: { grund: string; ts: string; von: string | null } | null;
 }
 
 type Line = {
@@ -90,6 +113,9 @@ type Line = {
   zustaendig?: KarteZustaendig;
   braucht?: KarteDelta;
   tags?: KarteDelta;
+  bearbeitet?: KarteBearbeitet;
+  geloescht?: KarteGeloescht;
+  autor?: { name: string } | null;
 };
 
 const str = (x: unknown): x is string => typeof x === 'string';
@@ -171,6 +197,43 @@ export function normalizeDelta(raw: unknown, what: 'braucht' | 'tags'): KarteDel
   return { add, del };
 }
 
+/** An edit: at least one of titel, text, abt; `alt` is filled by the writer (route), checked for form only. */
+export function normalizeBearbeitet(raw: unknown): KarteBearbeitet | { error: string } {
+  if (!raw || typeof raw !== 'object') return { error: 'bearbeitet needs titel, text or abt' };
+  const r = raw as Record<string, unknown>;
+  const out: KarteBearbeitet = { alt: {} };
+  if (r.titel !== undefined) {
+    const t = str(r.titel) ? r.titel.trim() : '';
+    if (!t || t.length > MAX_KARTE_TITEL || !oneLine(t))
+      return { error: `bearbeitet.titel: one line, 1-${MAX_KARTE_TITEL} characters` };
+    out.titel = t;
+  }
+  if (r.text !== undefined) {
+    const t = str(r.text) ? r.text.trim() : '';
+    if (!t || t.length > MAX_KARTE_TEXT) return { error: `bearbeitet.text: 1-${MAX_KARTE_TEXT} characters` };
+    out.text = t;
+  }
+  if (r.abt !== undefined) {
+    if (!str(r.abt) || !ABT_RE.test(r.abt)) return { error: 'bearbeitet.abt must be a department key' };
+    out.abt = r.abt;
+  }
+  if (out.titel === undefined && out.text === undefined && out.abt === undefined)
+    return { error: 'bearbeitet needs titel, text or abt' };
+  const a = r.alt && typeof r.alt === 'object' ? (r.alt as Record<string, unknown>) : {};
+  if (str(a.titel)) out.alt.titel = a.titel.slice(0, MAX_KARTE_TITEL);
+  if (str(a.text) || a.text === null)
+    out.alt.text = a.text === null ? null : (a.text as string).slice(0, MAX_KARTE_TEXT);
+  if (str(a.abt) || a.abt === null) out.alt.abt = a.abt as string | null;
+  return out;
+}
+
+export function normalizeGeloescht(raw: unknown): KarteGeloescht | { error: string } {
+  const g = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).grund : undefined;
+  if (!str(g) || !g.trim() || g.length > MAX_GRUND || !oneLine(g))
+    return { error: `geloescht.grund: one line, 1-${MAX_GRUND} characters` };
+  return { grund: g.trim() };
+}
+
 function tagList(v: unknown): string[] | null {
   if (!Array.isArray(v) || v.length > MAX_TAGS || !v.every((x) => str(x) && TAG_RE.test(x))) return null;
   return [...new Set(v as string[])];
@@ -190,6 +253,8 @@ export function deriveKarte(entries: readonly Line[]): KarteZustand | null {
     zustaendig: null,
     braucht: [],
     tags: [...(head.karte.tags ?? [])],
+    text: null,
+    geloescht: null,
   };
   // An imported finished card is finished from its head on (it takes no status line).
   if (head.karte.nurLesen) {
@@ -213,6 +278,17 @@ export function deriveKarte(entries: readonly Line[]): KarteZustand | null {
     } else if (e.station === 'tags' && e.tags) {
       for (const x of e.tags.add) tags.add(x);
       for (const x of e.tags.del) if (!FESTE_TAGS.has(x)) tags.delete(x);
+    } else if (e.station === 'bearbeitet' && e.bearbeitet) {
+      const b = e.bearbeitet;
+      if (b.titel !== undefined || b.abt !== undefined)
+        z.kopf = {
+          ...z.kopf,
+          ...(b.titel !== undefined ? { titel: b.titel } : {}),
+          ...(b.abt !== undefined ? { abt: b.abt } : {}),
+        };
+      if (b.text !== undefined) z.text = b.text;
+    } else if (e.station === 'geloescht' && e.geloescht && !z.geloescht) {
+      z.geloescht = { grund: e.geloescht.grund, ts: e.ts, von: e.autor?.name ?? null };
     }
   }
   z.braucht = [...braucht];
@@ -246,4 +322,72 @@ export function brauchtZyklus(
     stack.push(...needsOf(t));
   }
   return false;
+}
+
+/** Whether a card was deleted (`board loeschen`); cheap: only checked lines reach the protocol. */
+export const istGeloescht = (entries: readonly { station: string }[]): boolean =>
+  entries.some((e) => e.station === 'geloescht');
+
+const FUELL = new Set(
+  'der die das den dem des ein eine einer eines einem einen und oder für fuer mit von vom zum zur im in am an auf aus bei bis nach ist sind wird werden soll nicht noch auch als wie the a an and or of for to in on at with is be'.split(
+    ' '
+  )
+);
+
+/** The words of a title that carry meaning: lower case, umlauts folded, filler and 1-2 letter words out, a crude stem. */
+export function titelWorte(titel: string): Set<string> {
+  const out = new Set<string>();
+  const norm = titel.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
+  for (const w of norm.split(/[^a-z0-9]+/)) {
+    if (w.length < 3 || FUELL.has(w)) continue;
+    // Plural and case endings: "Ampeln" ~ "Ampel", "Kreuzungen" ~ "Kreuzung".
+    out.add(w.length > 5 ? w.replace(/(en|er|es|n|s|e)$/, '') : w);
+  }
+  return out;
+}
+
+export interface AehnlicheKarte {
+  task: string;
+  titel: string;
+  abt: string | null;
+  status: StatusWert;
+  /** Share of the shorter title's words the other one has too (0-1). */
+  wert: number;
+}
+
+/** How close two titles are: the shared words over the shorter title's words; 0 below two shared words (one shared word is chance). */
+export function titelAehnlichkeit(a: Set<string>, b: Set<string>): number {
+  let gleich = 0;
+  for (const w of a) if (b.has(w)) gleich++;
+  const kurz = Math.min(a.size, b.size);
+  if (!kurz) return 0;
+  if (gleich < Math.min(2, kurz)) return 0;
+  return gleich / kurz;
+}
+
+/** From this share on a new card counts as a likely duplicate (`board neu` answers 409). */
+export const AEHNLICH_AB = 0.6;
+export const AEHNLICH_MAX = 5;
+
+/** Open cards (not fertig, not deleted) whose title is close to a new title, closest first. */
+export function aehnlicheKarten(
+  titel: string,
+  karten: readonly { task: string; entries: readonly Line[] }[]
+): AehnlicheKarte[] {
+  const neu = titelWorte(titel);
+  const out: AehnlicheKarte[] = [];
+  for (const k of karten) {
+    const z = deriveKarte(k.entries);
+    if (!z || z.status === 'fertig' || z.geloescht) continue;
+    const wert = titelAehnlichkeit(neu, titelWorte(z.kopf.titel));
+    if (wert >= AEHNLICH_AB)
+      out.push({
+        task: k.task,
+        titel: z.kopf.titel,
+        abt: z.kopf.abt ?? null,
+        status: z.status,
+        wert: Math.round(wert * 100) / 100,
+      });
+  }
+  return out.sort((a, b) => b.wert - a.wert || (a.task < b.task ? -1 : 1)).slice(0, AEHNLICH_MAX);
 }
