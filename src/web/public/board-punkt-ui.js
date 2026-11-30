@@ -216,6 +216,9 @@ Object.assign(CodemanApp.prototype, {
 
   _boardPunktSpringe(abschnitt) {
     const el = document.getElementById(`pbPs-${abschnitt}`);
+    // A section inside a closed "Mehr" of a level page: open it first, or there is nothing to scroll to.
+    const zu = el?.closest?.('details');
+    if (zu && !zu.open) zu.open = true;
     el?.scrollIntoView?.({ block: 'start' });
     const s = this._board?.baum?.seite;
     if (s) s.abschnitt = abschnitt;
@@ -245,6 +248,16 @@ Object.assign(CodemanApp.prototype, {
     const seite = boardEl('div', 'pb-ps');
     seite.dataset.key = s.seite.key;
     seite.append(this._boardPunktKopf(n, hit));
+    // A level milestone (lv-NN) has its own page in ONE column (board-levelseite-ui.js); no jump bar.
+    const lv = this._boardLevelLv?.(n);
+    if (lv) {
+      const main = this._boardLevelseiteBau(n, hit, lv, offen);
+      seite.append(main);
+      box.append(seite);
+      for (const det of seite.querySelectorAll('details')) if (offen.has(det.dataset.ps)) det.open = true;
+      main.scrollTop = scroll;
+      return true;
+    }
     const nav = boardEl('nav', 'pb-ps-nav');
     nav.setAttribute('aria-label', 'Abschnitte');
     const main = boardEl('div', 'pb-ps-main');

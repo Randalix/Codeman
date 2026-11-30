@@ -3781,3 +3781,222 @@ button.pb-bild-tile:focus-visible {
 .pb-baum-kopf.sel {
   background: var(--pb-grid);
 }
+
+/* ── Level page and short profile (board-levelseite-ui.js, board-levelkarte-ui.js) ─────────────── */
+.pb-ps > .pb-lv {
+  flex: 1;
+}
+.pb-lv-pillen {
+  margin: 0;
+}
+.pb-lk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pb-lk-hinweis {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--pb-warn-soft);
+  color: var(--pb-warn);
+  font-weight: 600;
+}
+.pb-lk-leiste {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.pb-lk-schalter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.pb-lk-zoomknoepfe {
+  margin-inline-start: auto;
+  display: inline-flex;
+  gap: 4px;
+}
+.pb-lk-zk {
+  min-width: 36px;
+  min-height: 36px;
+}
+.pb-lk-stage {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  background: var(--pb-paper);
+  touch-action: pan-y;
+  cursor: grab;
+}
+.pb-lk-stage.zoom {
+  touch-action: none;
+}
+.pb-lk-zoom {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 50%;
+}
+.pb-lk-bild {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+.pb-lk-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.pb-lk-strecke {
+  fill: none;
+  stroke: var(--pb-accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
+}
+.pb-lk-tunnel {
+  fill: none;
+  stroke: var(--pb-sleep);
+  stroke-dasharray: 6 5;
+  opacity: 0.8;
+}
+.pb-lk-bruecke {
+  fill: none;
+  stroke: var(--pb-warn);
+  opacity: 0.55;
+}
+.pb-lk-start circle {
+  fill: var(--pb-ok);
+  stroke: var(--pb-sheet);
+  stroke-width: 3;
+}
+.pb-lk-ziel polygon {
+  fill: var(--pb-bad);
+  stroke: var(--pb-sheet);
+  stroke-width: 3;
+}
+.pb-lk-marke {
+  pointer-events: all;
+  cursor: pointer;
+}
+.pb-lk-marke circle {
+  fill: var(--pb-sheet);
+  stroke: var(--pb-accent);
+  stroke-width: 3;
+}
+.pb-lk-marke text {
+  fill: var(--pb-ink);
+  font-weight: 700;
+}
+.pb-lk-marke.hervor circle,
+.pb-lk-marke:focus circle {
+  fill: var(--pb-accent);
+  stroke: var(--pb-ink);
+}
+.pb-lk-marke.hervor text,
+.pb-lk-marke:focus text {
+  fill: var(--pb-sheet);
+}
+.pb-lk-bogen {
+  fill: none;
+  stroke: var(--pb-warn);
+  stroke-linecap: round;
+  opacity: 0;
+}
+.pb-lk-bogen.hervor {
+  opacity: 0.8;
+}
+.pb-lk-mini {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  background: var(--pb-paper);
+}
+.pb-lv-kurz {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pb-lv-oberbereich {
+  color: var(--pb-ink-2);
+}
+.pb-lv-raster {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 600px) {
+  .pb-lv-raster {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.pb-lv-bild {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--pb-paper);
+}
+.pb-lv-bild.hervor {
+  border-color: var(--pb-accent);
+  box-shadow: 0 0 0 2px var(--pb-accent-soft);
+}
+.pb-lv-medium {
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  background: var(--pb-grid);
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.pb-lv-bildkopf {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pb-lv-nr {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--pb-accent);
+  color: var(--pb-sheet);
+  font-weight: 700;
+}
+.pb-lv-satz {
+  margin: 0;
+}
+.pb-lv-ohne {
+  margin: 14px 0 8px;
+  color: var(--pb-ink-2);
+  font-size: 0.95rem;
+}
+.pb-lv-mehr > summary,
+.pb-lv-details > summary {
+  cursor: pointer;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}
+.pb-lv-mehr > .pb-ps-sec {
+  margin-top: 10px;
+}

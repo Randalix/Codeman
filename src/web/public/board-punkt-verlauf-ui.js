@@ -91,9 +91,16 @@ Object.assign(CodemanApp.prototype, {
 
     const h1 = boardEl('h1', 'pb-ps-titel', n.name);
     kopf.append(h1);
+    const bereich = vorfahren.find((p) => p.art === 'bereich');
+    // A level: pills for state, length, play type, lead and cards instead of numbers and the button row.
+    if (this._boardLevelLv?.(n)) {
+      kopf.append(this._boardLevelPillen(n, bereich));
+      const wz = this._boardWartetZeileEl?.(n);
+      if (wz) kopf.append(wz);
+      return kopf;
+    }
     const pills = boardEl('div', 'pb-baum-pills');
     pills.append(boardEl('span', 'pb-pill', n.artName ?? BAUM_ART[n.art] ?? n.art));
-    const bereich = vorfahren.find((p) => p.art === 'bereich');
     if (bereich) pills.append(boardEl('span', 'pb-pill', bereich.name));
     if (n.status) pills.append(boardEl('span', 'pb-pill', n.status));
     if (n.thema) {

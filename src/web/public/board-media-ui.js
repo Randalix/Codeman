@@ -27,6 +27,127 @@ function boardDuration(sec) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/**
+ * Zoom and pan of one element inside a stage (shared by the lightbox and the level map, board-levelkarte-ui.js).
+ * Double click zooms in and out, two fingers pinch, one finger or the mouse pans while zoomed; with `wheel` the
+ * mouse wheel zooms. The element never leaves the stage (offset within ±(s−1)·size/2). Options:
+ *   stage       the clipping box that gets the events (class "zoom" while zoomed)
+ *   getEl()     the element that is transformed (null: nothing to zoom)
+ *   zoombar(el) whether `el` may be zoomed at all (default: always), e.g. a picture but not a video
+ *   ignoriere(ev) true: leave this pointerdown alone (a video's own controls)
+ *   onWisch(dx) a clear horizontal swipe while NOT zoomed (the lightbox pages with it)
+ *   max         largest scale (default 4); wheel: the wheel zooms; fruehCapture: false captures the pointer only
+ *               once a drag starts, so a click on something inside the stage still reaches it
+ * Returns { zoomTo(s, cx, cy), reset(), paint(), scale(), warZiehen() } (cx, cy relative to the stage's centre).
+ */
+function boardZoomSteuerung(o) {
+  const stage = o.stage;
+  const max = o.max ?? 4;
+  const frueh = o.fruehCapture !== false;
+  const zoombar = (el) => !!el && (o.zoombar ? o.zoombar(el) : true);
+  let z = { s: 1, x: 0, y: 0 };
+  const pts = new Map();
+  let g = null;
+  let gezogen = false;
+  const paint = () => {
+    const el = o.getEl();
+    if (!zoombar(el)) return;
+    // Review K3: the picture never leaves the stage (offset within ±(s−1)·size/2; unknown size: no limit).
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
+    if (w > 0) z.x = Math.max(-((z.s - 1) * w) / 2, Math.min(((z.s - 1) * w) / 2, z.x));
+    if (h > 0) z.y = Math.max(-((z.s - 1) * h) / 2, Math.min(((z.s - 1) * h) / 2, z.y));
+    el.style.transform = z.s === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+    stage.classList.toggle('zoom', z.s > 1);
+  };
+  // Zoom to `s`, keeping the point (cx, cy) (relative to the stage's centre) where it is.
+  const zoomTo = (s, cx, cy) => {
+    const ns = Math.min(max, Math.max(1, s));
+    z = ns === 1 ? { s: 1, x: 0, y: 0 } : { s: ns, x: cx - ((cx - z.x) * ns) / z.s, y: cy - ((cy - z.y) * ns) / z.s };
+    paint();
+  };
+  // Review K1: a pointer left over from the last picture never turns the next finger into a pinch.
+  const reset = () => {
+    z = { s: 1, x: 0, y: 0 };
+    pts.clear();
+    g = null;
+    gezogen = false;
+  };
+  const rel = (x, y) => {
+    const r = stage.getBoundingClientRect();
+    return [x - (r.left + r.width / 2), y - (r.top + r.height / 2)];
+  };
+  stage.addEventListener('dblclick', (ev) => {
+    if (!zoombar(o.getEl())) return;
+    ev.preventDefault();
+    if (z.s > 1) zoomTo(1, 0, 0);
+    else zoomTo(2.5, ...rel(ev.clientX, ev.clientY));
+  });
+  if (o.wheel) {
+    stage.addEventListener(
+      'wheel',
+      (ev) => {
+        if (!zoombar(o.getEl())) return;
+        ev.preventDefault();
+        zoomTo(z.s * (ev.deltaY < 0 ? 1.25 : 0.8), ...rel(ev.clientX, ev.clientY));
+      },
+      { passive: false }
+    );
+  }
+  // Pointers: one finger swipes (unzoomed) or pans (zoomed), two fingers pinch.
+  const two = () => [...pts.values()];
+  const fang = (ev) => {
+    try {
+      stage.setPointerCapture?.(ev.pointerId);
+    } catch {
+      /* not capturable (synthetic event) */
+    }
+  };
+  stage.addEventListener('pointerdown', (ev) => {
+    if (o.ignoriere?.(ev) || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (frueh) fang(ev);
+    if (pts.size === 1) gezogen = false;
+    if (pts.size === 2 && zoombar(o.getEl())) {
+      const [a, b] = two();
+      g = { art: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: z.s };
+      gezogen = true;
+      if (!frueh) fang(ev);
+    } else if (pts.size === 1) g = { art: z.s > 1 ? 'pan' : 'wisch', x: ev.clientX, y: ev.clientY, zx: z.x, zy: z.y };
+  });
+  stage.addEventListener('pointermove', (ev) => {
+    if (!pts.has(ev.pointerId) || !g) return;
+    pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (g.art === 'pinch' && pts.size === 2) {
+      const [a, b] = two();
+      zoomTo((g.s * Math.hypot(a.x - b.x, a.y - b.y)) / g.d, ...rel((a.x + b.x) / 2, (a.y + b.y) / 2));
+    } else if (g.art === 'pan') {
+      if (!gezogen && Math.hypot(ev.clientX - g.x, ev.clientY - g.y) >= 5) {
+        gezogen = true;
+        if (!frueh) fang(ev);
+      }
+      z.x = g.zx + ev.clientX - g.x;
+      z.y = g.zy + ev.clientY - g.y;
+      paint();
+    } else if (g.art === 'wisch' && Math.hypot(ev.clientX - g.x, ev.clientY - g.y) >= 5) gezogen = true;
+  });
+  const up = (ev) => {
+    if (!pts.has(ev.pointerId)) return;
+    pts.delete(ev.pointerId);
+    if (g?.art === 'wisch' && !pts.size && ev.type === 'pointerup' && o.onWisch) {
+      const dx = ev.clientX - g.x;
+      const dy = ev.clientY - g.y;
+      // A clear horizontal swipe pages; a tap or a vertical move does nothing.
+      if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) o.onWisch(dx);
+    }
+    if (!pts.size || g?.art === 'pinch') g = null;
+  };
+  stage.addEventListener('pointerup', up);
+  stage.addEventListener('pointercancel', up);
+  stage.addEventListener('lostpointercapture', up);
+  return { zoomTo, reset, paint, scale: () => z.s, warZiehen: () => gezogen };
+}
+
 Object.assign(CodemanApp.prototype, {
   /**
    * The pictures and videos of one node, in their order: [{ kind: 'bild'|'video', src, name }].
@@ -213,33 +334,18 @@ Object.assign(CodemanApp.prototype, {
     const next = boardEl('button', 'pb-chip pb-lightbox-nav', '›');
     next.type = 'button';
     next.setAttribute('aria-label', 'Nächstes Bild');
-    // Zoom of the shown picture: scale and offset in px (reset on every change).
-    let z = { s: 1, x: 0, y: 0 };
+    // Zoom of the shown picture (the shared helper above): reset on every change; a video keeps its controls.
     let el = null;
-    const pts = new Map();
-    let g = null;
-    const paint = () => {
-      if (el?.tagName !== 'IMG') return;
-      // Review K3: the picture never leaves the stage (offset within ±(s−1)·size/2; unknown size: no limit).
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      if (w > 0) z.x = Math.max(-((z.s - 1) * w) / 2, Math.min(((z.s - 1) * w) / 2, z.x));
-      if (h > 0) z.y = Math.max(-((z.s - 1) * h) / 2, Math.min(((z.s - 1) * h) / 2, z.y));
-      el.style.transform = z.s === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
-      stage.classList.toggle('zoom', z.s > 1);
-    };
-    // Zoom to `s`, keeping the point (cx, cy) (relative to the stage's centre) where it is.
-    const zoomTo = (s, cx, cy) => {
-      const ns = Math.min(4, Math.max(1, s));
-      z = ns === 1 ? { s: 1, x: 0, y: 0 } : { s: ns, x: cx - ((cx - z.x) * ns) / z.s, y: cy - ((cy - z.y) * ns) / z.s };
-      paint();
-    };
+    const zoom = boardZoomSteuerung({
+      stage,
+      getEl: () => el,
+      zoombar: (e) => e.tagName === 'IMG',
+      ignoriere: (ev) => ev.target?.tagName === 'VIDEO',
+      onWisch: (dx) => go(dx < 0 ? 1 : -1),
+    });
     const show = () => {
       const m = list[i];
-      z = { s: 1, x: 0, y: 0 };
-      // Review K1: a pointer left over from the last picture never turns the next finger into a pinch.
-      pts.clear();
-      g = null;
+      zoom.reset();
       if (m.kind === 'video') {
         el = boardEl('video');
         el.controls = true;
@@ -283,57 +389,6 @@ Object.assign(CodemanApp.prototype, {
         go(ev.key === 'ArrowLeft' ? -1 : 1);
       }
     });
-    const rel = (x, y) => {
-      const r = stage.getBoundingClientRect();
-      return [x - (r.left + r.width / 2), y - (r.top + r.height / 2)];
-    };
-    stage.addEventListener('dblclick', (ev) => {
-      if (el?.tagName !== 'IMG') return;
-      ev.preventDefault();
-      if (z.s > 1) zoomTo(1, 0, 0);
-      else zoomTo(2.5, ...rel(ev.clientX, ev.clientY));
-    });
-    // Pointers: one finger swipes (unzoomed) or pans (zoomed), two fingers pinch. A video keeps its controls.
-    const two = () => [...pts.values()];
-    stage.addEventListener('pointerdown', (ev) => {
-      if (ev.target?.tagName === 'VIDEO' || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
-      pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      try {
-        stage.setPointerCapture?.(ev.pointerId);
-      } catch {
-        /* not capturable (synthetic event) */
-      }
-      if (pts.size === 2 && el?.tagName === 'IMG') {
-        const [a, b] = two();
-        g = { art: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: z.s };
-      } else if (pts.size === 1) g = { art: z.s > 1 ? 'pan' : 'wisch', x: ev.clientX, y: ev.clientY, zx: z.x, zy: z.y };
-    });
-    stage.addEventListener('pointermove', (ev) => {
-      if (!pts.has(ev.pointerId) || !g) return;
-      pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (g.art === 'pinch' && pts.size === 2) {
-        const [a, b] = two();
-        zoomTo((g.s * Math.hypot(a.x - b.x, a.y - b.y)) / g.d, ...rel((a.x + b.x) / 2, (a.y + b.y) / 2));
-      } else if (g.art === 'pan') {
-        z.x = g.zx + ev.clientX - g.x;
-        z.y = g.zy + ev.clientY - g.y;
-        paint();
-      }
-    });
-    const up = (ev) => {
-      if (!pts.has(ev.pointerId)) return;
-      pts.delete(ev.pointerId);
-      if (g?.art === 'wisch' && !pts.size && ev.type === 'pointerup') {
-        const dx = ev.clientX - g.x;
-        const dy = ev.clientY - g.y;
-        // A clear horizontal swipe pages; a tap or a vertical move does nothing.
-        if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) go(dx < 0 ? 1 : -1);
-      }
-      if (!pts.size || g?.art === 'pinch') g = null;
-    };
-    stage.addEventListener('pointerup', up);
-    stage.addEventListener('pointercancel', up);
-    stage.addEventListener('lostpointercapture', up);
     const row = boardEl('div', 'pb-lightbox-row');
     row.append(prev, stage, next);
     body.append(row, cap, achten, hinweis);

@@ -599,14 +599,17 @@ Object.assign(CodemanApp.prototype, {
       boardEl('small', null, (n.artName ?? BAUM_ART[n.art]) + (n.art === 'karte' && !n.haupt ? ' (Bezug)' : ''))
     );
     head.append(boardEl('h2', null, n.name));
+    // A level shows the short profile (board-levelseite-ui.js): title, mini map, a few numbers.
+    const level = !!this._boardLevelLv?.(n);
     const pills = boardEl('div', 'pb-baum-pills');
     if (n.status) pills.append(boardEl('span', 'pb-pill', n.status));
     if (n.art !== 'karte' && n.art !== 'gruppe')
       pills.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
-    head.append(pills);
+    if (!level) head.append(pills);
     pane.append(head);
     const wartetZeile = this._boardWartetZeileEl(n);
     if (wartetZeile) pane.append(wartetZeile);
+    if (level && this._boardLevelBaumPane(pane, n, hit)) return;
     // The whole page of a main point (not a ↗ copy); below 600px this is the only way in.
     if (n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen) {
       const seite = boardEl('button', 'pb-btn primary pb-baum-seite', 'Ganze Seite ↗');
