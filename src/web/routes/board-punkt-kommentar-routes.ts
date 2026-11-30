@@ -127,7 +127,11 @@ export function registerBoardPunktKommentarRoutes(
     projekte: () => deps.service.projects().list.map((x) => x.key),
     // Every milestone file: the catch-up only acts on a file with open comments, which only a comment point can have.
     punkte: (projekt) => ms.keys(projekt),
-    bereichVon: async (projekt, key) => (await deps.service.meilensteinOf(projekt, key))?.ms.bereich,
+    // Every file with open comments goes once through the one check (G0b K1).
+    punktPruefen: async (projekt, key) => {
+      const r = await kommentarPunkt(projekt, key);
+      return 'punkt' in r ? { bereich: r.punkt.bereich } : { abgelehnt: r.text };
+    },
     warnen: (projekt, text) => {
       const gf = deps.gf?.(projekt) ?? deps.service.gfOf(projekt);
       if (!gf) return;
@@ -540,10 +544,14 @@ export function registerBoardPunktKommentarRoutes(
       if (bad) return bad;
       text = body.text as string;
     }
-    const k = hit.k;
-    if (k.status === 'zurueckgezogen') return fehler(reply, 409, ApiErrorCode.CONFLICT, 'Joe took this comment back');
     if (!deps.take(from))
       return fehler(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    // Read again AFTER the last await (G0b K2): `suche` and `kommentarPunkt` waited, and Joe may have taken the comment
+    // back or somebody marked it done meanwhile. Nothing awaits between this read and the write.
+    const k = kk.finde(p.projekt, p.key, hit.k.id);
+    if (!k) return fehler(reply, 404, ApiErrorCode.NOT_FOUND, 'no such comment');
+    if (k.status === 'zurueckgezogen') return fehler(reply, 409, ApiErrorCode.CONFLICT, 'Joe took this comment back');
+    if (k.status === 'erledigt') return fehler(reply, 409, ApiErrorCode.CONFLICT, 'this comment is done already');
     try {
       kk.status({
         projekt: p.projekt,

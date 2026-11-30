@@ -41,6 +41,12 @@ export interface PunktMailerDeps {
   projekte?: () => string[];
   punkte?: (projekt: string) => string[];
   bereichVon?: (projekt: string, key: string) => Promise<string | null | undefined>;
+  /**
+   * The one check of which points carry comments (kommentarPunkt): its area, or why not. A file with open comments is
+   * asked once; a point that may no longer carry comments (it lost its area, say) is skipped and logged, with no stale
+   * reason sent to the GF. Takes the place of `bereichVon` when given.
+   */
+  punktPruefen?: (projekt: string, key: string) => Promise<{ bereich: string } | { abgelehnt: string }>;
   warnen?: (projekt: string, text: string) => void;
   /** The level concept in force, for the letter of a highlight in the line. */
   konzept?: (projekt: string, key: string) => KonzeptGueltig | null;
@@ -127,7 +133,15 @@ export class PunktKommentarMailer {
         if (!offen.length) continue;
         let bereich: string | null = null;
         try {
-          bereich = (await d.bereichVon?.(projekt, key)) ?? null;
+          if (d.punktPruefen) {
+            const r = await d.punktPruefen(projekt, key);
+            if ('abgelehnt' in r) {
+              // No comment text in the log: only where and why.
+              console.error(`[board] catch-up: ${projekt}/${key} may not carry comments (${r.abgelehnt}), skipped`);
+              continue;
+            }
+            bereich = r.bereich;
+          } else bereich = (await d.bereichVon?.(projekt, key)) ?? null;
         } catch (err) {
           console.error(`[board] catch-up: area of ${projekt}/${key} unknown:`, err);
         }
