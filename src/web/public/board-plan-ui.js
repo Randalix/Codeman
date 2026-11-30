@@ -637,6 +637,7 @@ Object.assign(CodemanApp.prototype, {
     if (this._boardModalEl || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
     const t = ev.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
+    if (b.view === 'baum' && this._boardBaumKeys) return this._boardBaumKeys(ev);
     if (b.view === 'fuer' && this._boardFuerKeys) return this._boardFuerKeys(ev);
     if (this._boardZielKeys?.(ev)) return true;
     if (ev.key === 'j' || ev.key === 'k') {

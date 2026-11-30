@@ -84,6 +84,7 @@ Object.assign(CodemanApp.prototype, {
       this._boardFuerPick();
       if (b.task !== before) this._loadBoardDetail();
     }
+    if (view === 'baum') this._boardBaumLoad?.();
     this._renderBoard();
   },
 
@@ -97,6 +98,7 @@ Object.assign(CodemanApp.prototype, {
     for (const [k, t] of [
       ['fuer', 'Für dich'],
       ['projekt', 'Projekt'],
+      ...(this._boardRenderBaum ? [['baum', 'Baum']] : []),
     ]) {
       const btn = boardEl('button', 'pb-chip pb-view', t);
       btn.type = 'button';
@@ -114,6 +116,9 @@ Object.assign(CodemanApp.prototype, {
     const app = document.getElementById('pbApp');
     const filters = document.getElementById('pbFilters');
     this._boardRenderViewSwitch();
+    const baum = document.getElementById('pbBaum');
+    if (baum) baum.hidden = b.view !== 'baum';
+    if (b.view === 'baum' && this._boardRenderBaum) return this._boardRenderBaum();
     const on = b.view === 'fuer';
     if (fuer) fuer.hidden = !on;
     if (app) app.hidden = on;

@@ -2352,3 +2352,232 @@ button.pb-bild-tile:focus-visible {
 .pb-ent-vorher p {
   margin: 0;
 }
+
+/* View "Baum" (board-baum-ui.js): the outline left, the profile right; a phone shows the outline
+   full and the profile as an overlay. */
+.pb-baum {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 440px);
+  gap: 16px;
+  padding: 12px 16px 24px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.pb-baum[hidden] {
+  display: none;
+}
+.pb-baum-list {
+  overflow: auto;
+  min-width: 0;
+  border: 1px solid var(--pb-rule);
+  border-radius: 10px;
+  background: var(--pb-sheet);
+  padding-bottom: 12px;
+}
+.pb-baum-kopf {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  padding: 10px 12px;
+  background: var(--pb-sheet);
+  border-bottom: 1px solid var(--pb-rule);
+}
+.pb-baum-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding-inline-end: 10px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--pb-grid);
+}
+.pb-baum-row:hover {
+  background: var(--pb-grid);
+}
+.pb-baum-row.sel {
+  background: var(--pb-accent-soft);
+}
+.pb-baum-row:focus-visible {
+  outline: 2px solid var(--pb-accent);
+  outline-offset: -2px;
+}
+.pb-baum-row.mark {
+  animation: pb-baum-glow 1.8s ease-out 1;
+}
+@keyframes pb-baum-glow {
+  0% {
+    background: var(--pb-warn-soft);
+    box-shadow: inset 4px 0 0 var(--pb-warn);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 4px 0 0 transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pb-baum-row.mark {
+    animation: none;
+    background: var(--pb-warn-soft);
+  }
+}
+.pb-baum-row.art-bereich {
+  font-weight: 700;
+  background: var(--pb-paper);
+}
+.pb-baum-row.bezug,
+.pb-baum-row.bezug-zeile,
+.pb-baum-row.bezug-gruppe {
+  color: var(--pb-ink-2);
+}
+.pb-baum-row.bezug-zeile.springt .pb-baum-t {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+.pb-baum-tg {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+.pb-baum-tg:disabled {
+  cursor: default;
+}
+.pb-baum-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.pb-baum-art {
+  font-size: 11px;
+  color: var(--pb-ink-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.pb-baum-t {
+  overflow-wrap: anywhere;
+}
+.pb-baum-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  justify-content: flex-end;
+  align-items: center;
+  flex: none;
+  max-width: 45%;
+}
+.pb-baum-pane {
+  overflow: auto;
+  min-width: 0;
+  border: 1px solid var(--pb-rule);
+  border-radius: 10px;
+  background: var(--pb-sheet);
+  padding: 0 14px 20px;
+}
+.pb-baum-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  padding: 10px 0;
+  background: var(--pb-sheet);
+}
+.pb-baum-zurueck {
+  min-height: 44px;
+  flex: 1;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pb-baum-zu {
+  display: none;
+  min-height: 44px;
+  min-width: 44px;
+}
+.pb-baum-pk h2 {
+  margin: 2px 0 6px;
+  overflow-wrap: anywhere;
+}
+.pb-baum-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.pb-baum-kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 10px 0;
+}
+.pb-baum-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pb-baum-bz {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.pb-baum-bzb {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+}
+.pb-baum-bzb small {
+  color: var(--pb-ink-2);
+}
+/* The Steckbrief inside the pane: the modal's frame is dropped, its content stays. */
+.pb-baum-pane .pb-sb-w.pb-baum-sb {
+  position: static;
+  display: block;
+  background: none;
+}
+.pb-baum-pane .pb-baum-sb .pb-sb {
+  width: 100%;
+  height: auto;
+  border: 0;
+  box-shadow: none;
+}
+.pb-baum-pane .pb-baum-sb .pb-sb-zu {
+  display: none;
+}
+@media (max-width: 599px) {
+  .pb-baum {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 8px 16px;
+  }
+  .pb-baum-pane {
+    display: none;
+  }
+  .pb-baum.panel-offen .pb-baum-pane {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    border-radius: 0;
+    border: 0;
+  }
+  .pb-baum-zu {
+    display: block;
+  }
+  .pb-baum-meta {
+    max-width: 40%;
+  }
+}

@@ -309,6 +309,7 @@ Object.assign(CodemanApp.prototype, {
     b.view = this._boardRenderView ? 'fuer' : 'projekt';
     b.fuerAt = 0;
     b.steckbrief = null;
+    b.baum = null;
     b.zielStufe = 1;
     b.zielMark = null;
     b.open = true;
@@ -489,6 +490,7 @@ Object.assign(CodemanApp.prototype, {
     }
     this._boardFuerPick?.();
     this._boardLoadKarte?.(epoch);
+    if (b.view === 'baum') this._boardBaumLoad?.();
     if (b.steckbrief) this._boardSteckbriefLoad?.();
     await this._loadBoardDetail(epoch);
   },
@@ -556,6 +558,8 @@ Object.assign(CodemanApp.prototype, {
       /* storage blocked */
     }
     b.karte = null;
+    b.baum = null;
+    if (b.view === 'baum') this._boardBaumLoad?.();
     b.zielStufe = 1;
     b.zielBereich = null;
     b.zielMark = null;

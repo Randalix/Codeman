@@ -1,0 +1,532 @@
+/**
+ * @fileoverview Plan Board view "Baum" (Baum 6a; downstream, Randalix fork; see board-ui.js).
+ *
+ * The project as an outline (GET /api/board/projekt/:p/baum, read only): area → milestone →
+ * point / sub-point → cards, with the ↗ rows of every relation under both of its ends. On the
+ * right the profile of the selected node: for a milestone the existing Steckbrief
+ * (board-steckbrief-ui.js), else a short card with the relations.
+ *
+ * Keys: j/k next/previous row, ← fold (or to the parent), → unfold (or into the first child),
+ * Enter select / jump. A click on a ↗ row jumps: the target unfolds, its row lights up briefly,
+ * the profile changes; "← Zurück" (up to 40 jumps, browser only) goes back. On a phone (≤ 599 px)
+ * the outline fills the screen and the profile is an overlay.
+ *
+ * Same rules as board-ui.js: server text only through textContent, touch targets ≥ 44 px, no
+ * writes, nothing stored. Finished Taskwarrior cards carry only their title in the tree; their
+ * details load when one is selected.
+ *
+ * @mixin Extends CodemanApp.prototype via Object.assign
+ * @dependency board-ui.js (boardEl, boardAge), board-steckbrief-ui.js (_boardSteckbriefEl, _boardSteckbriefLoad),
+ *   board-ziel-ui.js (_boardZielGo), board-fuerdich-ui.js (_boardRenderView calls _boardRenderBaum)
+ * @loadorder after board-steckbrief-ui.js
+ */
+
+const BAUM_HISTORIE_MAX = 40;
+const BAUM_BEZUG_FALTEN_AB = 3;
+const BAUM_HERKUNFT = { board: 'Board', joe: 'Joe', agent: 'Agent', berechnet: 'berechnet', vorschlag: 'Vorschlag' };
+const BAUM_ART = {
+  bereich: 'Bereich',
+  meilenstein: 'Meilenstein',
+  punkt: 'Punkt',
+  unterpunkt: 'Unterpunkt',
+  stelle: 'Stelle',
+  karte: 'Karte',
+  gruppe: 'Gruppe',
+};
+
+/** Index of a tree: node key → { node, parent, level }, and the main node of each id. */
+function boardBaumIndex(data) {
+  const byKey = new Map();
+  const byId = new Map();
+  const walk = (node, parent, level) => {
+    byKey.set(node.key, { node, parent, level });
+    if (node.haupt !== false && !byId.has(node.id)) byId.set(node.id, node.key);
+    for (const k of node.kinder) walk(k, node, level + 1);
+  };
+  for (const w of data.wurzeln) walk(w, null, 0);
+  return { byKey, byId };
+}
+
+Object.assign(CodemanApp.prototype, {
+  /** The tree of the shown project, loaded when the view opens and after every board update. */
+  async _boardBaumLoad() {
+    const b = this._board;
+    const projekt = this._boardProjekt?.();
+    if (!b || !projekt) return;
+    b.baum = b.baum || { data: null, idx: null, offen: new Set(), sel: null, hist: [], bz: new Set(), projekt: null };
+    const s = b.baum;
+    const d = await this._apiJson(`/api/board/projekt/${encodeURIComponent(projekt)}/baum`);
+    if (!b.open || b.baum !== s || projekt !== this._boardProjekt()) return;
+    if (!d || !Array.isArray(d.wurzeln)) {
+      if (!s.data) s.error = 'Der Baum konnte nicht geladen werden.';
+    } else {
+      const json = JSON.stringify(d);
+      if (json === s.json) return;
+      const first = !s.data || s.projekt !== projekt;
+      s.json = json;
+      s.data = d;
+      s.idx = boardBaumIndex(d);
+      s.error = null;
+      s.projekt = projekt;
+      if (first) {
+        s.offen = new Set(d.wurzeln.map((w) => w.key));
+        s.sel = d.wurzeln[0]?.key ?? null;
+        s.hist = [];
+      } else if (s.sel && !s.idx.byKey.has(s.sel)) s.sel = d.wurzeln[0]?.key ?? null;
+      this._boardBaumSelected(false);
+    }
+    if (b.view === 'baum') this._renderBoard();
+  },
+
+  /** What the selection needs besides the tree: a milestone's Steckbrief, a finished card's detail. */
+  _boardBaumSelected(render = true) {
+    const b = this._board;
+    const s = b.baum;
+    const hit = s?.sel ? s.idx?.byKey.get(s.sel) : null;
+    const n = hit?.node;
+    if (n?.art === 'meilenstein' && n.id.startsWith('punkt:')) {
+      const key = n.id.slice(6);
+      if (b.steckbrief?.key !== key) {
+        b.steckbrief = { key, data: null, error: null };
+        this._boardSteckbriefLoad?.();
+      }
+    } else b.steckbrief = null;
+    if (n?.art === 'karte' && n.erledigtTw) this._boardBaumKarteLaden(n.id.slice(6));
+    if (render && b.view === 'baum') this._renderBoard();
+  },
+
+  /** The details of a finished Taskwarrior card, read when it is selected (not part of the tree). */
+  async _boardBaumKarteLaden(task) {
+    const s = this._board.baum;
+    s.karten = s.karten || {};
+    if (s.karten[task]) return;
+    s.karten[task] = { laedt: true };
+    const d = await this._apiJson(`/api/board/${encodeURIComponent(task)}`);
+    s.karten[task] =
+      d && d.card ? { card: d.card, notes: d.flow?.notes ?? [], kommentare: d.kommentare ?? [] } : { fehler: true };
+    if (this._board.view === 'baum') this._renderBoard();
+  },
+
+  // ── Rows ────────────────────────────────────────────────────────────────
+
+  /** The visible rows in order: nodes, and under an open node its ↗ groups and rows. */
+  _boardBaumRows() {
+    const s = this._board.baum;
+    const rows = [];
+    const walk = (node, level) => {
+      const offen = s.offen.has(node.key);
+      rows.push({
+        typ: 'knoten',
+        key: node.key,
+        node,
+        level,
+        offen,
+        hat: node.kinder.length > 0 || node.bezuege.length > 0,
+      });
+      if (!offen) return;
+      const gruppen = new Map();
+      for (const bz of node.bezuege) {
+        const g = `${bz.richtung}|${bz.art}`;
+        if (!gruppen.has(g)) gruppen.set(g, []);
+        gruppen.get(g).push(bz);
+      }
+      for (const [g, list] of gruppen) {
+        const gKey = `bzg:${node.key}:${g}`;
+        const faltbar = list.length > BAUM_BEZUG_FALTEN_AB;
+        const auf = !faltbar || s.bz.has(gKey);
+        if (faltbar) rows.push({ typ: 'bezug-gruppe', key: gKey, level: level + 1, list, offen: auf, node });
+        if (auf)
+          for (const bz of list)
+            rows.push({ typ: 'bezug', key: `bz:${node.key}:${bz.id}:${bz.richtung}`, level: level + 1, bz, node });
+      }
+      for (const k of node.kinder) walk(k, level + 1);
+    };
+    for (const w of s.data.wurzeln) walk(w, 0);
+    return rows;
+  },
+
+  _boardBaumRowEl(r, fokus) {
+    const s = this._board.baum;
+    const row = boardEl('div', 'pb-baum-row');
+    row.setAttribute('role', 'treeitem');
+    row.dataset.key = r.key;
+    row.tabIndex = r.key === fokus ? 0 : -1;
+    row.style.paddingInlineStart = `${8 + r.level * 18}px`;
+    row.setAttribute('aria-level', String(r.level + 1));
+    if (r.key === s.sel) {
+      row.classList.add('sel');
+      row.setAttribute('aria-selected', 'true');
+    }
+    if (r.key === s.mark) row.classList.add('mark');
+    const toggle = (hat, offen, onToggle) => {
+      const t = boardEl('button', 'pb-baum-tg', hat ? (offen ? '▾' : '▸') : '');
+      t.type = 'button';
+      t.tabIndex = -1;
+      t.disabled = !hat;
+      t.setAttribute('aria-label', offen ? 'Zuklappen' : 'Aufklappen');
+      if (hat) {
+        t.onclick = (ev) => {
+          ev.stopPropagation();
+          onToggle();
+        };
+      }
+      return t;
+    };
+    if (r.typ === 'knoten') {
+      const n = r.node;
+      row.classList.add(`art-${n.art}`);
+      if (n.art === 'karte' && !n.haupt) row.classList.add('bezug');
+      if (r.hat) row.setAttribute('aria-expanded', String(r.offen));
+      row.append(toggle(r.hat, r.offen, () => this._boardBaumToggle(r.key)));
+      const kopf = boardEl('span', 'pb-baum-name');
+      kopf.append(boardEl('span', 'pb-baum-art', n.art === 'gruppe' ? '' : BAUM_ART[n.art]));
+      kopf.append(boardEl('span', 'pb-baum-t', n.name));
+      row.append(kopf);
+      const meta = boardEl('span', 'pb-baum-meta');
+      if (n.art === 'karte' && !n.haupt) meta.append(boardEl('span', 'pb-pill', 'Bezug'));
+      else if (n.art === 'karte' && n.status)
+        meta.append(boardEl('span', `pb-pill ${n.status === 'fertig' ? 'ok' : ''}`, n.status));
+      else if (n.status && n.art !== 'gruppe') meta.append(boardEl('span', 'pb-pill', n.status));
+      if (n.art !== 'karte' && n.art !== 'gruppe' && (n.zaehler.offen || n.zaehler.erledigt))
+        meta.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
+      if (n.bezuege.length && !r.offen) meta.append(boardEl('span', 'pb-mono', `↗ ${n.bezuege.length}`));
+      row.append(meta);
+      row.onclick = () => this._boardBaumSelect(r.key, true);
+    } else if (r.typ === 'bezug-gruppe') {
+      row.classList.add('bezug-gruppe');
+      row.setAttribute('aria-expanded', String(r.offen));
+      row.append(toggle(true, r.offen, () => this._boardBaumBezugToggle(r.key)));
+      const first = r.list[0];
+      row.append(
+        boardEl('span', 'pb-baum-t', `↗ ${first.richtung === 'ein' ? '← ' : ''}${first.artName} · ${r.list.length}`)
+      );
+      row.onclick = () => this._boardBaumBezugToggle(r.key);
+    } else {
+      const bz = r.bz;
+      row.classList.add('bezug-zeile');
+      row.append(toggle(false, false, () => {}));
+      const t = boardEl('span', 'pb-baum-name');
+      t.append(boardEl('span', 'pb-baum-art', '↗'));
+      t.append(boardEl('span', 'pb-baum-t', `${bz.richtung === 'ein' ? 'von ' : ''}${bz.artName}: ${bz.zielName}`));
+      row.append(t);
+      const meta = boardEl('span', 'pb-baum-meta');
+      meta.append(boardEl('span', 'pb-pill', BAUM_HERKUNFT[bz.herkunft] ?? bz.herkunft));
+      meta.append(
+        boardEl('span', `pb-pill ${bz.bestaetigt ? 'ok' : 'warn'}`, bz.bestaetigt ? 'bestätigt' : 'unbestätigt')
+      );
+      meta.append(boardEl('span', 'pb-mono', bz.ziel.length > 28 ? `${bz.ziel.slice(0, 28)}…` : bz.ziel));
+      row.append(meta);
+      if (bz.warum) row.title = bz.warum;
+      if (bz.zielKnoten) {
+        row.classList.add('springt');
+        row.onclick = () => this._boardBaumSpringe(bz.zielKnoten, r.key);
+      } else {
+        row.classList.add('ohne-ziel');
+        row.title = `${bz.warum ? `${bz.warum} · ` : ''}Dieses Ziel hat keinen Platz im Baum`;
+        row.onclick = () => this._boardBaumSelect(r.key, false);
+      }
+    }
+    return row;
+  },
+
+  _boardBaumToggle(key) {
+    const s = this._board.baum;
+    if (s.offen.has(key)) s.offen.delete(key);
+    else s.offen.add(key);
+    this._renderBoard();
+  },
+
+  _boardBaumBezugToggle(key) {
+    const s = this._board.baum;
+    if (s.bz.has(key)) s.bz.delete(key);
+    else s.bz.add(key);
+    this._renderBoard();
+  },
+
+  /** Select a row (node rows change the profile; on a phone the profile opens). */
+  _boardBaumSelect(key, panel) {
+    const s = this._board.baum;
+    const node = s.idx?.byKey.get(key);
+    s.focus = key;
+    if (node) {
+      s.sel = key;
+      if (panel) s.panelOffen = true;
+      this._boardBaumSelected(false);
+    }
+    this._renderBoard();
+  },
+
+  /** Jump to a node: unfold its ancestors, light its row, change the profile, remember where we came from. */
+  _boardBaumSpringe(id, vonKey) {
+    const b = this._board;
+    const s = b.baum;
+    const key = s.idx.byId.get(id) ?? (s.idx.byKey.has(id) ? id : null);
+    if (!key) {
+      this._boardToast?.('Dieses Ziel steht nicht im Baum.');
+      return;
+    }
+    const from = s.sel;
+    if (from && from !== key) {
+      s.hist.push(from);
+      if (s.hist.length > BAUM_HISTORIE_MAX) s.hist.shift();
+    }
+    for (let p = s.idx.byKey.get(key)?.parent; p; p = s.idx.byKey.get(p.key)?.parent) s.offen.add(p.key);
+    s.sel = key;
+    s.focus = key;
+    s.mark = key;
+    s.panelOffen = true;
+    s.scrollTo = key;
+    clearTimeout(s.markT);
+    s.markT = setTimeout(() => {
+      if (s.mark === key) s.mark = null;
+      document.querySelector(`.pb-baum-row[data-key="${boardCssEsc(key)}"]`)?.classList.remove('mark');
+    }, 1800);
+    this._boardBaumSelected(false);
+    this._renderBoard();
+  },
+
+  _boardBaumZurueck() {
+    const s = this._board.baum;
+    const key = s.hist.pop();
+    if (!key || !s.idx.byKey.has(key)) {
+      this._renderBoard();
+      return;
+    }
+    for (let p = s.idx.byKey.get(key)?.parent; p; p = s.idx.byKey.get(p.key)?.parent) s.offen.add(p.key);
+    s.sel = key;
+    s.focus = key;
+    s.scrollTo = key;
+    s.panelOffen = true;
+    this._boardBaumSelected(false);
+    this._renderBoard();
+  },
+
+  // ── View ────────────────────────────────────────────────────────────────
+
+  /** Renders the tree view; true (the card layout stays hidden). */
+  _boardRenderBaum() {
+    const b = this._board;
+    for (const id of ['pbFuer', 'pbApp', 'pbZiel', 'pbKrumen', 'pbFilters']) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    }
+    let box = document.getElementById('pbBaum');
+    if (!box) {
+      box = boardEl('main', 'pb-baum');
+      box.id = 'pbBaum';
+      const root = document.getElementById('problemBoard');
+      const toast = document.getElementById('pbToast');
+      if (toast) root?.insertBefore(box, toast);
+      else root?.append(box);
+    }
+    box.hidden = false;
+    this._renderBoardTop();
+    const s = b.baum;
+    if (!s?.data) {
+      box.replaceChildren(boardEl('p', 'pb-note', s?.error || 'Lädt den Baum …'));
+      if (!s) this._boardBaumLoad();
+      return true;
+    }
+    const oldList = box.querySelector('.pb-baum-list');
+    const scroll = oldList?.scrollTop ?? 0;
+    box.replaceChildren();
+    box.classList.toggle('panel-offen', !!s.panelOffen);
+    const list = boardEl('div', 'pb-baum-list');
+    list.setAttribute('role', 'tree');
+    list.setAttribute('aria-label', `Projektbaum ${s.data.name}`);
+    const kopf = boardEl('div', 'pb-baum-kopf');
+    const sm = s.data.summe;
+    kopf.append(
+      boardEl('b', null, s.data.name),
+      boardEl(
+        'span',
+        'pb-mono',
+        `${sm.punkte} Punkte · ${sm.karten} Karten · ${sm.stellen} Stellen · ${sm.bezuege} Bezüge`
+      )
+    );
+    list.append(kopf);
+    const rows = this._boardBaumRows();
+    if (!rows.some((r) => r.key === s.focus)) s.focus = rows.some((r) => r.key === s.sel) ? s.sel : rows[0]?.key;
+    for (const r of rows) list.append(this._boardBaumRowEl(r, s.focus));
+    const pane = boardEl('aside', 'pb-baum-pane');
+    pane.setAttribute('aria-label', 'Steckbrief');
+    this._boardBaumPane(pane);
+    box.append(list, pane);
+    list.scrollTop = scroll;
+    if (s.scrollTo) {
+      const el = list.querySelector(`.pb-baum-row[data-key="${boardCssEsc(s.scrollTo)}"]`);
+      el?.scrollIntoView?.({ block: 'center' });
+      el?.focus?.({ preventScroll: true });
+      s.scrollTo = null;
+    }
+    return true;
+  },
+
+  _boardBaumPane(pane) {
+    const b = this._board;
+    const s = b.baum;
+    const hit = s.sel ? s.idx.byKey.get(s.sel) : null;
+    const n = hit?.node;
+    const bar = boardEl('div', 'pb-baum-bar');
+    const zurueck = boardEl('button', 'pb-btn pb-baum-zurueck', '← Zurück');
+    zurueck.type = 'button';
+    const vor = s.hist.length ? s.idx.byKey.get(s.hist[s.hist.length - 1])?.node : null;
+    if (vor) zurueck.textContent = `← ${vor.name.length > 34 ? `${vor.name.slice(0, 34)}…` : vor.name}`;
+    zurueck.disabled = !s.hist.length;
+    zurueck.onclick = () => this._boardBaumZurueck();
+    const zu = boardEl('button', 'pb-btn pb-baum-zu', '✕');
+    zu.type = 'button';
+    zu.setAttribute('aria-label', 'Steckbrief schließen');
+    zu.onclick = () => {
+      s.panelOffen = false;
+      this._renderBoard();
+    };
+    bar.append(zurueck, zu);
+    pane.append(bar);
+    if (!n) {
+      pane.append(boardEl('p', 'pb-note', 'Wähle links eine Zeile.'));
+      return;
+    }
+    const head = boardEl('header', 'pb-baum-pk');
+    head.append(boardEl('small', null, BAUM_ART[n.art] + (n.art === 'karte' && !n.haupt ? ' (Bezug)' : '')));
+    head.append(boardEl('h2', null, n.name));
+    const pills = boardEl('div', 'pb-baum-pills');
+    if (n.status) pills.append(boardEl('span', 'pb-pill', n.status));
+    if (n.art !== 'karte' && n.art !== 'gruppe')
+      pills.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
+    head.append(pills);
+    pane.append(head);
+
+    if (b.steckbrief && n.art === 'meilenstein' && this._boardSteckbriefEl) {
+      const sb = this._boardSteckbriefEl();
+      sb.classList.add('pb-baum-sb');
+      pane.append(sb);
+    }
+    if (n.art === 'karte') this._boardBaumKarte(pane, n);
+
+    if (n.bezuege.length) {
+      pane.append(boardEl('div', 'pb-panel-h', `Bezüge (${n.bezuege.length})`));
+      const ul = boardEl('ul', 'pb-baum-bz');
+      for (const bz of n.bezuege) {
+        const li = boardEl('li');
+        const btn = boardEl('button', 'pb-btn pb-baum-bzb');
+        btn.type = 'button';
+        btn.append(
+          boardEl('span', null, `↗ ${bz.richtung === 'ein' ? 'von ' : ''}${bz.artName}: ${bz.zielName}`),
+          boardEl(
+            'small',
+            null,
+            `${BAUM_HERKUNFT[bz.herkunft] ?? bz.herkunft} · ${bz.bestaetigt ? 'bestätigt' : 'unbestätigt'}${bz.warum ? ` · ${bz.warum}` : ''}`
+          )
+        );
+        if (bz.zielKnoten) btn.onclick = () => this._boardBaumSpringe(bz.zielKnoten, s.sel);
+        else btn.disabled = true;
+        li.append(btn);
+        ul.append(li);
+      }
+      pane.append(ul);
+    } else if (n.art !== 'gruppe') pane.append(boardEl('p', 'pb-note', 'Keine Bezüge.'));
+  },
+
+  /** A card in the profile: its state from the board list, or the lazily loaded detail of a finished TW card. */
+  _boardBaumKarte(pane, n) {
+    const b = this._board;
+    const s = b.baum;
+    const task = n.id.slice(6);
+    const c = b.list?.cards?.find((x) => x.task === task);
+    const kv = boardEl('dl', 'pb-baum-kv');
+    const row = (k, v) => {
+      if (v) kv.append(boardEl('dt', null, k), boardEl('dd', null, v));
+    };
+    if (c) {
+      row('Stand', c.category);
+      row('Zuständig', c.owner?.name ?? null);
+      row('Abteilung', c.abt);
+    }
+    const dt = s.karten?.[task];
+    if (n.erledigtTw) {
+      if (!dt || dt.laedt) row('Details', 'Lädt …');
+      else if (dt.fehler) row('Details', 'Konnten nicht geladen werden.');
+      else {
+        row('Abteilung', dt.card.abt);
+        for (const e of dt.notes.slice(-5)) row('Notiz', e.text);
+        for (const k of dt.kommentare.slice(-3)) row('Anmerkung', k.text);
+      }
+    }
+    pane.append(kv);
+    const open = boardEl('button', 'pb-btn primary', 'Karte öffnen');
+    open.type = 'button';
+    open.onclick = () => {
+      b.steckbrief = null;
+      b.view = 'projekt';
+      this._boardZielGo?.(3, c?.abt ?? null, task);
+    };
+    pane.append(open);
+  },
+
+  /** Keys of the tree view: j/k, ← →, Enter. */
+  _boardBaumKeys(ev) {
+    const b = this._board;
+    const s = b.baum;
+    if (b.view !== 'baum' || !s?.data) return false;
+    const rows = this._boardBaumRows();
+    if (!rows.length) return false;
+    const at = Math.max(
+      0,
+      rows.findIndex((r) => r.key === (s.focus ?? s.sel))
+    );
+    const go = (i) => {
+      const r = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      s.focus = r.key;
+      if (r.typ === 'knoten') {
+        s.sel = r.key;
+        this._boardBaumSelected(false);
+      }
+      s.scrollTo = r.key;
+      this._renderBoard();
+    };
+    const r = rows[at];
+    switch (ev.key) {
+      case 'j':
+      case 'ArrowDown':
+        go(at + 1);
+        return true;
+      case 'k':
+      case 'ArrowUp':
+        go(at - 1);
+        return true;
+      case 'ArrowLeft': {
+        const open = r.typ === 'knoten' ? r.offen : r.typ === 'bezug-gruppe' ? r.offen : false;
+        if (open && r.typ === 'knoten') this._boardBaumToggle(r.key);
+        else if (open) this._boardBaumBezugToggle(r.key);
+        else {
+          const up = r.typ === 'knoten' ? s.idx.byKey.get(r.key)?.parent : r.node;
+          const i = up ? rows.findIndex((x) => x.key === up.key) : -1;
+          if (i >= 0) go(i);
+        }
+        return true;
+      }
+      case 'ArrowRight': {
+        if (r.typ === 'knoten' && r.hat && !r.offen) this._boardBaumToggle(r.key);
+        else if (r.typ === 'bezug-gruppe' && !r.offen) this._boardBaumBezugToggle(r.key);
+        else if (rows[at + 1] && rows[at + 1].level > r.level) go(at + 1);
+        return true;
+      }
+      case 'Enter':
+        if (r.typ === 'bezug') {
+          if (r.bz.zielKnoten) this._boardBaumSpringe(r.bz.zielKnoten, r.key);
+        } else if (r.typ === 'bezug-gruppe') this._boardBaumBezugToggle(r.key);
+        else this._boardBaumSelect(r.key, true);
+        return true;
+      case 'Escape':
+        if (s.panelOffen) {
+          s.panelOffen = false;
+          this._renderBoard();
+          return true;
+        }
+        return false;
+      default:
+        return false;
+    }
+  },
+});
