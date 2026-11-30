@@ -14,6 +14,7 @@ import { Abendliste, sammleStimmt } from './board-abendliste.js';
 import { dataPath } from '../config/instance.js';
 import { MsInfoStore } from './board-ms-info.js';
 import { WegStore } from './board-wege.js';
+import { OrdnungStore } from './board-ordnung.js';
 import { IMPORT_AUTOR } from './board-import.js';
 
 export function sessionView(s: Session): BoardSessionView {
@@ -34,6 +35,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
   entscheide: EntscheidStore;
   punkte: PunktStore;
   wege: WegStore;
+  ordnung: OrdnungStore;
   index: BoardIndex;
   koordinator: (projekt?: string | null) => BoardSessionView | null;
   gf: (projekt?: string | null) => BoardSessionView | null;
@@ -46,6 +48,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
   const entscheide = new EntscheidStore();
   const punkte = new PunktStore();
   const wege = new WegStore();
+  const ordnung = new OrdnungStore();
   const index = new BoardIndex({ store, entscheide, punkte });
   // A card's first write lands in the project the board shows it in; unclear ones in _ohne.
   // A card the board does not know yet (a new draft without a project) goes to the standard one.
@@ -62,6 +65,7 @@ export function createBoard(sessions: () => Iterable<Session>): {
     entscheide,
     punkte,
     wege,
+    ordnung,
     index,
     koordinator: (projekt?: string | null) => service.koordinatorOf(projekt),
     gf: (projekt?: string | null) => service.gfOf(projekt),

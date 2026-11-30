@@ -162,6 +162,15 @@ export class JsonlFile<T> {
     appendJsonl(this.file, row);
     this.slot = null;
   }
+
+  /** Bytes on disk, 0 without a file. */
+  bytes(): number {
+    try {
+      return statSync(this.file).size;
+    } catch {
+      return 0;
+    }
+  }
 }
 
 interface PunktZeile {

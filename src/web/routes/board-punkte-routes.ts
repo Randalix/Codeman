@@ -9,6 +9,7 @@
  *   DELETE /api/board/projekt/:projekt/beziehung/:id
  *
  *   GET    /api/board/projekt/:projekt/baum                        the project tree (read only, board-baum.ts)
+ *   …/ordnung/…                                                    folders and order (board-ordnung-routes.ts)
  *
  * Joe writes from the board UI; sessions with `codeman agent board punkt|beziehung`. Rights and
  * herkunft per role: see board-punkte.ts.
@@ -40,6 +41,8 @@ import { Themen } from '../../board/board-themen.js';
 import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
 import { normalizeWeg, type WegStore } from '../../board/board-wege.js';
 import { normalizeWiki } from '../../board/board-ms-info.js';
+import type { Ordnung, OrdnungStore } from '../../board/board-ordnung.js';
+import { registerBoardOrdnungRoutes } from './board-ordnung-routes.js';
 import { BOARD_UPDATED_EVENT, clickOrigin, parentHeader, storeError, type BoardRouteDeps } from './board-routes.js';
 
 export function registerBoardPunkteRoutes(
@@ -50,6 +53,8 @@ export function registerBoardPunkteRoutes(
     entscheide?: EntscheidStore;
     /** Paths and "Kenne ich" (v4b); their routes exist only when given. */
     wege?: WegStore;
+    /** Folders and order (vertrag-ordner.md); their routes exist only when given. */
+    ordnung?: OrdnungStore;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -248,29 +253,42 @@ export function registerBoardPunkteRoutes(
     return { success: true, data: liste };
   });
 
-  // The project tree: read only, derived from points, relations and cards. Writes nothing.
+  /** The tree; with an order as it shows, without it as the tree puts every node by default. */
+  const baumVon = async (p: BoardProject, ordnung?: Ordnung) => {
+    const quelle = await deps.service.baumQuelle(p.key);
+    if (!quelle) return null;
+    // The links in topic texts are relations too (derived now, never stored); the text state comes along.
+    const lage = await themen.lage(p);
+    return deriveBaum({
+      projekt: p,
+      map: quelle.map,
+      punkte: punkteOf(p),
+      beziehungen: [...deps.punkte.beziehungen(p.key), ...(await themen.textBeziehungen(p, new Date().toISOString()))],
+      karten: quelle.karten,
+      textStand: lage.stand,
+      ...(ordnung?.zeilen ? { ordnung } : {}),
+    });
+  };
+
+  // The project tree: read only, derived from points, relations, cards and the order. Writes nothing.
   app.get(`${base}/baum`, async (req, reply) => {
     const p = projectOf((req.params as { projekt: string }).projekt);
     if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
-    const quelle = await deps.service.baumQuelle(p.key);
-    if (!quelle) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
-    // The links in topic texts are relations too (derived now, never stored); the text state comes along.
-    const lage = await themen.lage(p);
-    return {
-      success: true,
-      data: deriveBaum({
-        projekt: p,
-        map: quelle.map,
-        punkte: punkteOf(p),
-        beziehungen: [
-          ...deps.punkte.beziehungen(p.key),
-          ...(await themen.textBeziehungen(p, new Date().toISOString())),
-        ],
-        karten: quelle.karten,
-        textStand: lage.stand,
-      }),
-    };
+    const baum = await baumVon(p, deps.ordnung?.ordnung(p.key));
+    if (!baum) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
+    return { success: true, data: baum };
   });
+
+  if (deps.ordnung)
+    registerBoardOrdnungRoutes(app, ctx, {
+      ordnung: deps.ordnung,
+      projectOf,
+      wer,
+      rolleIn,
+      limit: sessionLimit,
+      klick: (req) => ({ quelle: 'browser-ui', weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host) }),
+      baum: baumVon,
+    });
 
   app.get(`${base}/beziehungen`, async (req, reply) => {
     const p = projectOf((req.params as { projekt: string }).projekt);

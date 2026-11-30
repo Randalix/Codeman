@@ -19,6 +19,7 @@ import type { ProjectMap } from './board-map.js';
 import type { Beziehung, Punkt } from './board-punkte.js';
 import { gilt } from './board-punkte.js';
 import type { TextStand } from './board-thema.js';
+import { MAX_ORDNER_TIEFE, ordnerKey, type Ordnung } from './board-ordnung.js';
 
 export const STELLEN_BEREICH = 'stellen';
 export const OHNE_BEREICH = 'ohne-bereich';
@@ -53,7 +54,18 @@ export interface BaumBezug {
   warum: string | null;
 }
 
-export type BaumArt = 'bereich' | 'meilenstein' | 'punkt' | 'unterpunkt' | 'stelle' | 'karte' | 'gruppe';
+export type BaumArt =
+  | 'bereich'
+  | 'meilenstein'
+  | 'punkt'
+  | 'unterpunkt'
+  | 'stelle'
+  | 'karte'
+  | 'gruppe'
+  /** A folder of the order layer (board-ordnung.ts). */
+  | 'ordner'
+  /** A ↗ row: a stored link into a folder (`ablage:<id>`), or under a point for a node that lives in a folder (`heim:<id>`). */
+  | 'verweis';
 
 export interface BaumKnoten {
   /** Unique in the tree: the node id, plus `~<parent id>` for a card shown as a reference. */
@@ -84,6 +96,23 @@ export interface BaumKnoten {
   zaehler: { offen: number; erledigt: number };
   bezuege: BaumBezug[];
   kinder: BaumKnoten[];
+  // Order layer (only set when there is an order; the tree without one stays as it was).
+  /** A folder that is still a proposal. */
+  vorschlag?: true;
+  /** The "Sonstiges" folder: always last. */
+  sonstiges?: true;
+  /** Placed by the takeover and not checked yet ("? prüfen"). */
+  unsicher?: true;
+  /** A ↗ row: the node it stands for. */
+  ziel?: string;
+  /** A `heim:` row: the folder its node lives in. */
+  heimat?: string;
+  /** The folders a node is linked into besides its home. */
+  liegtAuch?: string[];
+  /** A folder: open cards below it that wait for Joe (category joe). */
+  wartet?: number;
+  /** A point: how many of its children live in folders. */
+  inOrdnern?: number;
 }
 
 export interface Baum {
@@ -93,6 +122,8 @@ export interface Baum {
   wurzeln: BaumKnoten[];
   /** Counts for the head line. */
   summe: { punkte: number; karten: number; bezuege: number; stellen: number };
+  /** Homes, folders and links of the order layer that do not fit the tree (they are left out). */
+  ordnungKonflikte?: { knoten: string; grund: string }[];
 }
 
 export interface BaumInput {
@@ -106,6 +137,8 @@ export interface BaumInput {
   karten: readonly BaumKarte[];
   /** The text state per topic (point key); a topic without an entry reads as `luecke`. */
   textStand?: ReadonlyMap<string, TextStand>;
+  /** The order layer (board-ordnung.ts); without it the tree is exactly the tree of before. */
+  ordnung?: Ordnung;
 }
 
 const neu = (key: string, id: string, art: BaumArt, name: string, extra: Partial<BaumKnoten> = {}): BaumKnoten => ({
@@ -380,13 +413,22 @@ export function deriveBaum(input: BaumInput): Baum {
   for (const b of projekt.bereiche) bauWurzel(b.key, bereichNode.get(b.key), b.name);
   bauWurzel(STELLEN_BEREICH, undefined, 'Stellen auf der Karte');
   bauWurzel(OHNE_BEREICH, undefined, 'ohne Bereich');
+  const wurzelName = (key: string): string =>
+    key === STELLEN_BEREICH
+      ? 'Stellen auf der Karte'
+      : key === OHNE_BEREICH
+        ? 'ohne Bereich'
+        : (projekt.bereiche.find((b) => b.key === key)?.name ?? key);
+  const konflikte = input.ordnung ? ordnen(wurzeln, input.ordnung, wurzelName) : null;
   // Count BEFORE folding so a folded card is still a finished card; counters never include references.
   for (const w of wurzeln) zaehlen(w);
   for (const w of wurzeln) falten(w);
   for (const w of wurzeln) kopien(w);
+  if (input.ordnung) for (const w of wurzeln) wartetZaehlen(w);
   // The folded cards keep their place in the counters; the group node carries its own count.
   const zaehlePunkte = (k: BaumKnoten): void => {
-    if (k.art !== 'bereich' && k.art !== 'karte' && k.art !== 'gruppe') anzahlPunkte++;
+    if (k.art !== 'bereich' && k.art !== 'karte' && k.art !== 'gruppe' && k.art !== 'ordner' && k.art !== 'verweis')
+      anzahlPunkte++;
     if (k.art === 'stelle') anzahlStellen++;
     for (const c of k.kinder) zaehlePunkte(c);
   };
@@ -397,5 +439,163 @@ export function deriveBaum(input: BaumInput): Baum {
     name: projekt.name,
     wurzeln,
     summe: { punkte: anzahlPunkte, karten: input.karten.length, bezuege: bez.length, stellen: anzahlStellen },
+    ...(konflikte?.length ? { ordnungKonflikte: konflikte } : {}),
   };
+}
+
+const PUNKT_KNOTEN: readonly BaumArt[] = ['meilenstein', 'punkt', 'unterpunkt', 'stelle'];
+
+/** Open main cards below a folder that wait for Joe. */
+function wartetZaehlen(k: BaumKnoten): number {
+  let n = 0;
+  for (const c of k.kinder) {
+    if (c.art === 'karte') {
+      if (c.haupt && c.status === 'joe') n++;
+      continue;
+    }
+    n += wartetZaehlen(c);
+  }
+  if (k.art === 'ordner') k.wartet = n;
+  return n;
+}
+
+/**
+ * Lay the order layer over the built tree (before counting and folding): folders in, nodes into
+ * their home folder, ↗ rows for links and for nodes that left a point, lists applied. What does not
+ * fit (another area, a cycle, too deep, a gone folder) stays where the tree puts it, as a conflict.
+ * Everything is resolved at a card's MAIN node, never at a reference copy (same id, other key).
+ */
+function ordnen(
+  wurzeln: BaumKnoten[],
+  o: Ordnung,
+  wurzelName: (key: string) => string
+): { knoten: string; grund: string }[] {
+  const konflikte: { knoten: string; grund: string }[] = [];
+  // 1. Where every main node stands today: its parent (null: a root) and the root key of its area.
+  const lage = new Map<string, { node: BaumKnoten; parent: BaumKnoten | null; root: string }>();
+  const wurzelNode = new Map<string, BaumKnoten>();
+  const walk = (k: BaumKnoten, parent: BaumKnoten | null, root: string) => {
+    if (k.art === 'karte' && !k.haupt) return;
+    if (!lage.has(k.id)) lage.set(k.id, { node: k, parent, root });
+    for (const c of k.kinder) walk(c, k, root);
+  };
+  for (const w of wurzeln) {
+    const root = w.id.slice('bereich:'.length);
+    wurzelNode.set(root, w);
+    walk(w, null, root);
+  }
+  const wurzelVon = (key: string): BaumKnoten => {
+    let w = wurzelNode.get(key);
+    if (!w) {
+      w = neu(`bereich:${key}`, `bereich:${key}`, 'bereich', wurzelName(key));
+      wurzelNode.set(key, w);
+      wurzeln.push(w);
+    }
+    return w;
+  };
+
+  // 2. Folders: a node each, then hung under their parent (checked: same area, no cycle, depth).
+  const ordnerNode = new Map<string, BaumKnoten>();
+  for (const f of o.ordner.values())
+    if (!f.weg)
+      ordnerNode.set(
+        f.id,
+        neu(f.id, f.id, 'ordner', f.name, {
+          haupt: true,
+          ...(f.vorschlag ? { vorschlag: true as const } : {}),
+          ...(f.sonstiges ? { sonstiges: true as const } : {}),
+        })
+      );
+  const elternOk = (key: string): string | null | false => {
+    const f = o.ordner.get(key)!;
+    const seen = new Set<string>([key]);
+    let tiefe = 1;
+    for (let e = f.eltern; e && ordnerKey(e); ) {
+      const x = o.ordner.get(ordnerKey(e)!);
+      if (!x || x.weg || x.bereich !== f.bereich || seen.has(x.key) || ++tiefe > MAX_ORDNER_TIEFE) return false;
+      seen.add(x.key);
+      e = x.eltern;
+    }
+    const e = f.eltern;
+    if (e === null) return f.bereich === null ? null : false;
+    if (e.startsWith('bereich:')) return e.slice(8) === f.bereich ? e : false;
+    return e;
+  };
+  for (const f of o.ordner.values()) {
+    if (f.weg) continue;
+    const node = ordnerNode.get(f.id)!;
+    let e = elternOk(f.key);
+    if (e === false) {
+      konflikte.push({ knoten: f.id, grund: 'Ordner passt so nicht in den Baum (Bereich, Kreis oder zu tief)' });
+      e = f.bereich === null ? null : `bereich:${f.bereich}`;
+    }
+    if (e === null) wurzeln.push(node);
+    else if (e.startsWith('bereich:')) wurzelVon(e.slice(8)).kinder.push(node);
+    else ordnerNode.get(e)!.kinder.push(node);
+  }
+
+  // 3. Homes: a node moves (with everything below it) into its folder; a point keeps a ↗ row.
+  for (const [knoten, h] of o.heimat) {
+    if (!h.heimat || knoten.startsWith('ordner:')) continue;
+    const l = lage.get(knoten);
+    if (!l) continue;
+    const f = o.ordner.get(ordnerKey(h.heimat) ?? '');
+    const ziel = f && ordnerNode.get(f.id);
+    const passt = knoten.startsWith('bereich:') ? f?.bereich === null : f?.bereich === l.root;
+    if (!f || f.weg || !ziel || !passt) {
+      konflikte.push({
+        knoten,
+        grund: !f || f.weg ? 'Ordner gibt es nicht (mehr)' : 'Ordner liegt in einem anderen Bereich',
+      });
+      continue;
+    }
+    const liste = l.parent ? l.parent.kinder : wurzeln;
+    const i = liste.indexOf(l.node);
+    if (i >= 0) liste.splice(i, 1);
+    ziel.kinder.push(l.node);
+    if (h.unsicher) l.node.unsicher = true;
+    if (l.parent && PUNKT_KNOTEN.includes(l.parent.art)) {
+      l.parent.kinder.push(
+        neu(`heim:${knoten}`, `heim:${knoten}`, 'verweis', l.node.name, { haupt: false, ziel: knoten, heimat: f.id })
+      );
+      l.parent.inOrdnern = (l.parent.inOrdnern ?? 0) + 1;
+    }
+  }
+
+  // 4. Links: a ↗ row in the folder; the node learns where else it lies.
+  for (const a of o.ablagen.values()) {
+    const ziel = ordnerNode.get(a.ordner);
+    const node = lage.get(a.knoten)?.node ?? ordnerNode.get(a.knoten);
+    if (!ziel || !node) continue;
+    if (o.heimat.get(a.knoten)?.heimat === a.ordner || ziel.kinder.includes(node)) continue;
+    ziel.kinder.push(
+      neu(`ablage:${a.id}`, `ablage:${a.id}`, 'verweis', node.name, {
+        haupt: false,
+        ziel: a.knoten,
+        ...(a.unsicher ? { unsicher: true as const } : {}),
+      })
+    );
+    node.liegtAuch = [...(node.liegtAuch ?? []), a.ordner];
+  }
+
+  // 5. Lists: the newest list first, the rest behind it as they were; "Sonstiges" last.
+  const sortiere = (kinder: BaumKnoten[], liste: string[] | undefined): BaumKnoten[] => {
+    let out = kinder;
+    if (liste?.length) {
+      const pos = new Map(liste.map((id, i) => [id, i]));
+      const rang = (k: BaumKnoten) => (k.art === 'karte' && !k.haupt ? undefined : pos.get(k.id));
+      const drin = kinder.filter((k) => rang(k) !== undefined).sort((a, b) => rang(a)! - rang(b)!);
+      out = [...drin, ...kinder.filter((k) => rang(k) === undefined)];
+    }
+    if (out.some((k) => k.sonstiges)) out = [...out.filter((k) => !k.sonstiges), ...out.filter((k) => k.sonstiges)];
+    return out;
+  };
+  const alle = (k: BaumKnoten) => {
+    k.kinder = sortiere(k.kinder, o.folge.get(k.id));
+    for (const c of k.kinder) alle(c);
+  };
+  for (const w of wurzeln) alle(w);
+  const top = sortiere(wurzeln, o.folge.get('wurzel'));
+  wurzeln.splice(0, wurzeln.length, ...top);
+  return konflikte;
 }

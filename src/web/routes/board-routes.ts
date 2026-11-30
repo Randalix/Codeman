@@ -73,6 +73,7 @@ import { cardProjekt } from '../../board/board-projects.js';
 import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
 import { startPunkte } from '../../board/board-punkte.js';
 import type { WegStore } from '../../board/board-wege.js';
+import type { OrdnungStore } from '../../board/board-ordnung.js';
 import { deriveKarte } from '../../board/board-karte.js';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
@@ -112,6 +113,8 @@ export interface BoardRouteDeps {
   punkte?: PunktStore;
   /** Paths through the project tree and "Kenne ich" (v4b); their routes exist only when given. */
   wege?: WegStore;
+  /** Folders and order in the project tree; their routes exist only when given. */
+  ordnung?: OrdnungStore;
   /** bezug → decisions, clicks, answers and relations per project (Block 7). */
   index?: BoardIndex;
 }
