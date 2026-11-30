@@ -16,6 +16,9 @@
  * @loadorder after board-ziel-ui.js
  */
 
+/** How long a profile may stay without an answer before one automatic retry (and again before the error). */
+const BOARD_SB_WARTEN_MS = 10_000;
+
 Object.assign(CodemanApp.prototype, {
   /** Open the profile of milestone `key` of the shown project. */
   _boardSteckbriefOpen(key) {
@@ -29,33 +32,106 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     if (!b.steckbrief) return;
     const key = b.steckbrief.key;
+    this._boardSteckbriefStop(b.steckbrief);
     b.steckbrief = null;
     this._renderBoard();
     document.querySelector(`.pb-msk[data-n="ms-${boardCssEsc(key)}"]`)?.focus?.();
   },
 
-  /** (Re)load the open profile; a slower answer for another milestone or project is dropped. */
+  /**
+   * (Re)load the open profile. Every call is a RUN with a number: an answer of an overtaken run never overwrites a
+   * newer one (also a late one), and the earlier request is aborted, so two are never in flight. While there is no
+   * data a watchdog waits `BOARD_SB_WARTEN_MS`: no answer = ONE automatic retry, no answer to that either = the error
+   * "Konnte nicht laden" with a button (`_boardSteckbriefNeuLaden`); no page stays on "Lädt …" for good. A failed
+   * reload keeps the profile that is showing.
+   */
   async _boardSteckbriefLoad() {
     const b = this._board;
     const s = b?.steckbrief;
     const projekt = this._boardProjekt();
     if (!s || !projekt) return;
+    this._boardSteckbriefStop(s);
+    const lauf = s.lauf;
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    s.ctl = ctl;
+    s.laedt = true;
+    if (!s.data) s.timer = setTimeout(() => this._boardSteckbriefZeit(s, lauf), BOARD_SB_WARTEN_MS);
     const url = `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(s.key)}`;
-    const d = await this._apiJson(url);
-    if (b.steckbrief !== s || projekt !== this._boardProjekt()) return;
+    const d = await this._apiJson(url, ctl ? { signal: ctl.signal } : {});
+    // Overtaken (another run, the page left, another project): dropped, nothing of it is kept.
+    if (b.steckbrief !== s || lauf !== s.lauf || projekt !== this._boardProjekt()) return;
+    clearTimeout(s.timer);
+    s.timer = null;
+    s.laedt = false;
+    s.ctl = null;
     if (!d || d.key !== s.key) {
       // A failed reload keeps the profile that is showing.
       if (s.data) return;
       s.error = 'Steckbrief konnte nicht geladen werden.';
     } else {
+      s.wiederholt = false;
       // Unchanged (most board updates are other cards): no redraw.
       const json = JSON.stringify(d);
-      if (json === s.json) return;
+      if (json === s.json && !s.error) return;
       s.json = json;
       s.data = d;
       s.error = null;
     }
     this._renderBoard();
+  },
+
+  /** Ends what a profile still waits for: the watchdog, the request, and any answer of the run (it is overtaken). */
+  _boardSteckbriefStop(s) {
+    if (!s) return;
+    clearTimeout(s.timer);
+    s.timer = null;
+    s.ctl?.abort?.();
+    s.ctl = null;
+    s.laedt = false;
+    s.lauf = (s.lauf || 0) + 1;
+  },
+
+  /**
+   * The watchdog fired: no answer in time. Only for the profile that is still shown and still without data. The
+   * first time one retry (the old request is aborted by the new run), the second time the error with its button.
+   */
+  _boardSteckbriefZeit(s, lauf) {
+    const b = this._board;
+    if (!b || b.steckbrief !== s || s.lauf !== lauf || s.data) return;
+    // A closed page gets no retry: the point page is gone, the old profile panel is not shown either.
+    if (b.view === 'baum' && !b.baum?.seite) return;
+    if (!s.wiederholt) {
+      s.wiederholt = true;
+      this._boardSteckbriefLoad();
+      return;
+    }
+    this._boardSteckbriefStop(s);
+    s.error = 'Konnte nicht laden';
+    s.zeit = true;
+    this._renderBoard();
+  },
+
+  /** The button "Neu laden": fetches only this profile again (the error and the retry mark are reset). */
+  _boardSteckbriefNeuLaden() {
+    const s = this._board?.steckbrief;
+    if (!s) return;
+    s.error = null;
+    s.zeit = false;
+    s.wiederholt = false;
+    // The load first (it marks "loading"), then the redraw: the page must not start a second one itself.
+    this._boardSteckbriefLoad();
+    this._renderBoard();
+  },
+
+  /** "Konnte nicht laden · Neu laden": the line for a profile that did not come, with its button (44 px on a phone). */
+  _boardSteckbriefFehlerEl() {
+    const p = boardEl('p', 'pb-note pb-sb-fehler');
+    p.append('Konnte nicht laden · ');
+    const k = boardEl('button', 'pb-btn pb-sb-neu', 'Neu laden');
+    k.type = 'button';
+    k.onclick = () => this._boardSteckbriefNeuLaden();
+    p.append(k);
+    return p;
   },
 
   /**
@@ -108,7 +184,7 @@ Object.assign(CodemanApp.prototype, {
     p.append(body);
     wrap.append(p);
     if (!d) {
-      body.append(boardEl('p', 'pb-note', s.error || 'Lädt den Steckbrief …'));
+      body.append(s.error ? this._boardSteckbriefFehlerEl() : boardEl('p', 'pb-note', 'Lädt den Steckbrief …'));
       return wrap;
     }
     const lightbox = (list, k) => this._boardOpenLightbox?.(list, k);

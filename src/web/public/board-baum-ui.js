@@ -204,10 +204,14 @@ Object.assign(CodemanApp.prototype, {
     if ((n?.art === 'meilenstein' || n?.thema) && n.id.startsWith('punkt:')) {
       const key = n.id.slice(6);
       if (b.steckbrief?.key !== key) {
+        this._boardSteckbriefStop?.(b.steckbrief);
         b.steckbrief = { key, data: null, error: null };
         this._boardSteckbriefLoad?.();
       }
-    } else b.steckbrief = null;
+    } else {
+      this._boardSteckbriefStop?.(b.steckbrief);
+      b.steckbrief = null;
+    }
     if (n?.art === 'karte' && n.erledigtTw) this._boardBaumKarteLaden(n.id.slice(6));
     this._boardAdresseSchreiben?.();
     if (render && b.view === 'baum') this._renderBoard();

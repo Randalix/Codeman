@@ -382,10 +382,14 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const key = n.id.slice(6);
     if (!b.steckbrief || b.steckbrief.key !== key) {
+      this._boardSteckbriefStop?.(b.steckbrief);
       b.steckbrief = { key, data: null, error: null };
       this._boardSteckbriefLoad?.();
     }
     const s = b.steckbrief;
+    // A page that was closed ended its request (and its watchdog) and left the profile without data: opened again,
+    // it asks again. A running load (`laedt`) or a failed one (`error`, with its button) is never started again by a redraw.
+    if (!s.data && !s.laedt && !s.error) this._boardSteckbriefLoad?.();
     return { d: s.data ?? null, fehler: !!s.error };
   },
 
@@ -449,6 +453,8 @@ Object.assign(CodemanApp.prototype, {
     };
     const main = boardEl('div', 'pb-ps-main pb-seite');
     main.dataset.bereich = bereichKey;
+    // The profile did not come (no answer twice, or an error): the line with "Neu laden", never "Lädt …" for good.
+    if (fehler && this._boardSteckbriefFehlerEl) main.append(this._boardSteckbriefFehlerEl());
     const nav = boardEl('nav', 'pb-ps-nav');
     nav.setAttribute('aria-label', 'Abschnitte');
     // Every block builds its section; `mehr` last, because it also holds the comments no block shows (B2).

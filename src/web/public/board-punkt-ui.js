@@ -110,6 +110,8 @@ Object.assign(CodemanApp.prototype, {
   _boardPunktSchliessen(opt = {}) {
     const s = this._board?.baum;
     if (!s?.seite) return;
+    // The page is closed: its profile's watchdog and request end with it (no retry for a page nobody sees).
+    this._boardSteckbriefStop?.(this._board.steckbrief);
     s.seite = null;
     s.scrollZurueck = s.scroll ?? 0;
     s.scrollTo = null;

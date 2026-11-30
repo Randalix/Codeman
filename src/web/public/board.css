@@ -4720,3 +4720,19 @@ span.pb-kz-mchip {
 .pb-seite-flaeche.fehler > .pb-seite-fehler {
   color: var(--pb-bad);
 }
+
+/* ── A profile that did not come: "Konnte nicht laden · Neu laden" (G0c N2) ── */
+.pb-sb-fehler {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pb-sb-neu {
+  min-height: 36px;
+}
+@media (max-width: 699px) {
+  .pb-sb-neu {
+    min-height: 44px;
+  }
+}
