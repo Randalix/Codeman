@@ -185,39 +185,70 @@ Object.assign(CodemanApp.prototype, {
     return true;
   },
 
-  /** Big view of the card's pictures: arrows (buttons and ←/→), Escape or the backdrop closes. */
+  /**
+   * Big view (Joe 30.11. "bilder navigierbar"): one picture or video at a time over the whole list, arrows
+   * (buttons and ←/→), swipe on touch, Escape or the backdrop closes, counter "2 / 5", zoom by double click or
+   * pinch (drag pans while zoomed). Under the picture its line "worauf achten" (`achten`) when it has one.
+   * Every change is instant (no animation, Joe's rule). List entries: `{ kind, src, name?, station?, title?,
+   * achten? }`.
+   */
   _boardOpenLightbox(list, start) {
-    if (!list.length) return;
+    if (!list?.length) return;
     const body = this._boardModal?.('Bilder', true);
     if (!body) return;
     const back = this._boardModalEl;
     back.classList.add('pb-lightbox-back');
     body.classList.add('pb-lightbox');
-    let i = start;
+    let i = Math.min(Math.max(0, start | 0), list.length - 1);
     const stage = boardEl('div', 'pb-lightbox-stage');
+    const zahl = boardEl('span', 'pb-lightbox-zahl');
+    const info = boardEl('span', 'pb-lightbox-info');
     const cap = boardEl('p', 'pb-lightbox-cap');
+    cap.append(zahl, info);
+    const achten = boardEl('p', 'pb-lightbox-achten');
     const prev = boardEl('button', 'pb-chip pb-lightbox-nav', '‹');
     prev.type = 'button';
     prev.setAttribute('aria-label', 'Vorheriges Bild');
     const next = boardEl('button', 'pb-chip pb-lightbox-nav', '›');
     next.type = 'button';
     next.setAttribute('aria-label', 'Nächstes Bild');
+    // Zoom of the shown picture: scale and offset in px (reset on every change).
+    let z = { s: 1, x: 0, y: 0 };
+    let el = null;
+    const paint = () => {
+      if (el?.tagName !== 'IMG') return;
+      el.style.transform = z.s === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+      stage.classList.toggle('zoom', z.s > 1);
+    };
+    // Zoom to `s`, keeping the point (cx, cy) (relative to the stage's centre) where it is.
+    const zoomTo = (s, cx, cy) => {
+      const ns = Math.min(4, Math.max(1, s));
+      z = ns === 1 ? { s: 1, x: 0, y: 0 } : { s: ns, x: cx - ((cx - z.x) * ns) / z.s, y: cy - ((cy - z.y) * ns) / z.s };
+      paint();
+    };
     const show = () => {
       const m = list[i];
-      let el;
-      if (m.kind === 'bild') {
-        el = boardEl('img');
-        el.alt = m.name;
-        el.decoding = 'async';
-      } else {
+      z = { s: 1, x: 0, y: 0 };
+      if (m.kind === 'video') {
         el = boardEl('video');
         el.controls = true;
         el.playsInline = true;
         el.preload = 'metadata';
+      } else {
+        el = boardEl('img');
+        el.alt = m.name || m.achten || 'Bild';
+        el.decoding = 'async';
+        el.draggable = false;
       }
       el.src = m.src;
       stage.replaceChildren(el);
-      cap.textContent = `${i + 1} / ${list.length} · ${BOARD_ST_LABEL[m.station] ?? m.station}: ${m.title} · ${m.name}`;
+      stage.classList.remove('zoom');
+      zahl.textContent = `${i + 1} / ${list.length}`;
+      const wo = [m.station ? (BOARD_ST_LABEL[m.station] ?? m.station) : '', m.title || ''].filter(Boolean).join(': ');
+      const rest = [wo, m.name].filter(Boolean).join(' · ');
+      info.textContent = rest ? ` · ${rest}` : '';
+      achten.textContent = m.achten ? `Worauf achten: ${m.achten}` : '';
+      achten.hidden = !m.achten;
       prev.disabled = i === 0;
       next.disabled = i === list.length - 1;
     };
@@ -238,9 +269,61 @@ Object.assign(CodemanApp.prototype, {
         go(ev.key === 'ArrowLeft' ? -1 : 1);
       }
     });
+    const rel = (x, y) => {
+      const r = stage.getBoundingClientRect();
+      return [x - (r.left + r.width / 2), y - (r.top + r.height / 2)];
+    };
+    stage.addEventListener('dblclick', (ev) => {
+      if (el?.tagName !== 'IMG') return;
+      ev.preventDefault();
+      if (z.s > 1) zoomTo(1, 0, 0);
+      else zoomTo(2.5, ...rel(ev.clientX, ev.clientY));
+    });
+    // Pointers: one finger swipes (unzoomed) or pans (zoomed), two fingers pinch. A video keeps its controls.
+    const pts = new Map();
+    let g = null;
+    const two = () => [...pts.values()];
+    stage.addEventListener('pointerdown', (ev) => {
+      if (ev.target?.tagName === 'VIDEO' || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+      pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      try {
+        stage.setPointerCapture?.(ev.pointerId);
+      } catch {
+        /* not capturable (synthetic event) */
+      }
+      if (pts.size === 2 && el?.tagName === 'IMG') {
+        const [a, b] = two();
+        g = { art: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: z.s };
+      } else if (pts.size === 1) g = { art: z.s > 1 ? 'pan' : 'wisch', x: ev.clientX, y: ev.clientY, zx: z.x, zy: z.y };
+    });
+    stage.addEventListener('pointermove', (ev) => {
+      if (!pts.has(ev.pointerId) || !g) return;
+      pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (g.art === 'pinch' && pts.size === 2) {
+        const [a, b] = two();
+        zoomTo((g.s * Math.hypot(a.x - b.x, a.y - b.y)) / g.d, ...rel((a.x + b.x) / 2, (a.y + b.y) / 2));
+      } else if (g.art === 'pan') {
+        z.x = g.zx + ev.clientX - g.x;
+        z.y = g.zy + ev.clientY - g.y;
+        paint();
+      }
+    });
+    const up = (ev) => {
+      if (!pts.has(ev.pointerId)) return;
+      pts.delete(ev.pointerId);
+      if (g?.art === 'wisch' && !pts.size && ev.type === 'pointerup') {
+        const dx = ev.clientX - g.x;
+        const dy = ev.clientY - g.y;
+        // A clear horizontal swipe pages; a tap or a vertical move does nothing.
+        if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) go(dx < 0 ? 1 : -1);
+      }
+      if (!pts.size || g?.art === 'pinch') g = null;
+    };
+    stage.addEventListener('pointerup', up);
+    stage.addEventListener('pointercancel', up);
     const row = boardEl('div', 'pb-lightbox-row');
     row.append(prev, stage, next);
-    body.append(row, cap);
+    body.append(row, cap, achten);
     show();
     back.tabIndex = -1;
     back.focus();

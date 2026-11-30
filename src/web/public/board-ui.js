@@ -125,12 +125,17 @@ function boardTeileEl(task, teile, refs, onOpen, srcOf) {
       } else {
         m.alt = t ? t.name : extra ? extra.pfad.split('/').pop() || '' : 'Alle Teile auf einen Blick';
         if (onOpen) {
-          const pics = copies.filter((r) => r.kopie.mime.startsWith('image/'));
-          const list = pics.map((r) => ({
-            kind: 'bild',
-            name: r.pfad.split('/').pop() || r.pfad,
-            src: src(r.kopie.id),
-          }));
+          // All pictures and videos of the entry; a part's picture carries its sentence as "worauf achten".
+          const pics = copies.filter((r) => /^(image|video)\//.test(r.kopie.mime));
+          const list = pics.map((r) => {
+            const teil = teile.find((x) => x.bild === r.kopie.id);
+            return {
+              kind: r.kopie.mime.startsWith('video/') ? 'video' : 'bild',
+              name: teil ? teil.name : r.pfad.split('/').pop() || r.pfad,
+              src: src(r.kopie.id),
+              ...(teil?.text ? { achten: teil.text } : {}),
+            };
+          });
           m.tabIndex = 0;
           m.setAttribute('role', 'button');
           m.title = 'Groß ansehen';

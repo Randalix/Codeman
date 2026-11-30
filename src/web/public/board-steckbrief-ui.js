@@ -141,6 +141,16 @@ Object.assign(CodemanApp.prototype, {
     if (d.kartenTeile?.length) {
       const sec = boardEl('div', 'pb-sb-kt');
       sec.append(boardEl('h3', null, 'Teile aus Karten'));
+      // One list over all parts with a picture or video: the arrows page through them.
+      const ktSrc = (t) => boardUrl(`/api/board/${encodeURIComponent(t.task)}/kopie/${encodeURIComponent(t.bild)}`);
+      const mitBild = d.kartenTeile.filter((t) => t.bild && /^(image|video)\//.test(t.mime || ''));
+      const ktList = mitBild.map((t) => ({
+        kind: t.mime.startsWith('video/') ? 'video' : 'bild',
+        name: t.name,
+        title: boardKurzTitel(t.title),
+        src: ktSrc(t),
+        ...(t.text ? { achten: t.text } : {}),
+      }));
       for (const t of d.kartenTeile) {
         const row = boardEl('div', 'pb-sb-kteil');
         const pic = boardEl('span', 'pb-sb-kbild');
@@ -153,8 +163,20 @@ Object.assign(CodemanApp.prototype, {
           img.tabIndex = 0;
           img.setAttribute('role', 'button');
           img.title = 'Groß ansehen';
-          img.onclick = () => lightbox([{ kind: 'bild', name: t.name, src }], 0);
+          img.onclick = () => lightbox(ktList, Math.max(0, mitBild.indexOf(t)));
+          img.onkeydown = (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              img.onclick();
+            }
+          };
           pic.append(img);
+        } else if (t.bild && t.mime?.startsWith('video/')) {
+          const v = boardEl('button', 'pb-teil-ohne pb-sb-kvideo', '▶ Video');
+          v.type = 'button';
+          v.title = 'Groß ansehen';
+          v.onclick = () => lightbox(ktList, Math.max(0, mitBild.indexOf(t)));
+          pic.append(v);
         } else pic.append(boardEl('span', 'pb-teil-ohne', t.bild ? '▶ Video' : 'kein Bild'));
         const tx = boardEl('div', 'pb-sb-ktx');
         const st = BOARD_TEIL_ST[t.zustand] ?? BOARD_TEIL_ST.offen;
