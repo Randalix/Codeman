@@ -115,6 +115,15 @@ export function registerBoardPunktKommentarRoutes(
       if (nudge) deps.nudger?.schedule(session, 'user', { messageId: res.message.id });
       return res.message.id;
     },
+    projekte: () => deps.service.projects().list.map((x) => x.key),
+    punkte: (projekt) => ms.keys(projekt).filter((k) => LEVEL_KEY_RE.test(k)),
+    bereichVon: async (projekt, key) => (await deps.service.meilensteinOf(projekt, key))?.ms.bereich,
+    warnen: (projekt, text) => {
+      const gf = deps.gf?.(projekt) ?? deps.service.gfOf(projekt);
+      if (!gf) return;
+      const res = agentInbox.post(gf.id, null, text);
+      if (res.ok) sessionWaits.notifyInbox(gf.id);
+    },
     ...(deps.punktMailer?.now ? { now: deps.punktMailer.now } : {}),
     ...(deps.punktMailer?.debounceMs !== undefined ? { debounceMs: deps.punktMailer.debounceMs } : {}),
   });
@@ -587,6 +596,17 @@ export function registerBoardPunktKommentarRoutes(
     const alle = (req.query as { alle?: string }).alle === '1';
     const liste = kk.fuerSeite(projekt, key).filter((k) => alle || k.status === 'offen' || k.status === 'gesehen');
     return { success: true, data: { projekt, key, kommentare: liste } };
+  });
+
+  // Catch-up after a start (A2): only now, with the routes and the mailer registered, and without holding the start up.
+  setImmediate(() => {
+    mailer
+      .nachlegen()
+      .then((r) => {
+        if (r.gelegt || r.zuViele)
+          console.log(`[board] catch-up of level comments: ${r.gelegt} put in the bundle, ${r.zuViele} over the limit`);
+      })
+      .catch((err) => console.error('[board] catch-up of level comments failed:', err));
   });
 
   return mailer;

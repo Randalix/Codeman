@@ -369,6 +369,35 @@ describe('level comments (routes)', () => {
     });
   });
 
+  describe('catch-up at start', () => {
+    it('a comment the dead server never reported goes out after the next start, once, with the note', async () => {
+      kk.neu({
+        projekt: 'neon',
+        key: 'lv-07',
+        text: 'Tunnel heller',
+        typ: 'aenderung',
+        anker: { teil: 'karte', m: 9 },
+        autor: { session: '', name: 'Joe' },
+        joe: true,
+      });
+      await app.close();
+      agentInbox.resetForTests();
+      await build(); // a new server over the same data
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setTimeout(r, 20));
+      await app.close();
+      const lines = agentInbox.read(LEAD, { receiver: false }).messages.map((m) => m.text);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('(nachgesendet nach Neustart)');
+      // a third start finds the reported line and sends nothing
+      agentInbox.resetForTests();
+      await build();
+      await new Promise((r) => setTimeout(r, 20));
+      await app.close();
+      expect(agentInbox.read(LEAD, { receiver: false }).messages).toHaveLength(0);
+    });
+  });
+
   describe('undo', () => {
     const neu = async () => {
       await joe({});

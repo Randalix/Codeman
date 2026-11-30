@@ -36,7 +36,16 @@ export interface PunktMailerDeps {
   send: (session: string, text: string, opts: { nudge: boolean }) => string | null;
   now?: () => number;
   debounceMs?: number;
+  /** For the catch-up at start (`nachlegen`): every project, its level points, a point's area, a warning to a project's GF. */
+  projekte?: () => string[];
+  punkte?: (projekt: string) => string[];
+  bereichVon?: (projekt: string, key: string) => Promise<string | null | undefined>;
+  warnen?: (projekt: string, text: string) => void;
 }
+
+/** How many comments one start catches up at most; more are only counted. */
+export const NACHLEGEN_MAX = 200;
+const NACHLEGEN_ALTER_MS = 24 * 3_600_000;
 
 interface Wartend {
   projekt: string;
@@ -44,6 +53,8 @@ interface Wartend {
   bereich: string | null;
   kid: string;
   seit: number;
+  /** Put in the bundle by the catch-up at start: the line says so. */
+  nachgesendet?: true;
 }
 
 export interface PunktTickResult {
@@ -66,8 +77,74 @@ export class PunktKommentarMailer {
   }
 
   /** A new comment to report (not a lead's hint: those tell nobody). */
-  melden(projekt: string, key: string, bereich: string | null, kid: string): void {
-    this.wartend.set(kid, { projekt, key, bereich, kid, seit: this.now() });
+  melden(projekt: string, key: string, bereich: string | null, kid: string, nachgesendet = false): void {
+    // Once per comment (A1): a comment Joe writes while the start's pass runs must not come in twice.
+    if (this.wartend.has(kid)) return;
+    this.wartend.set(kid, {
+      projekt,
+      key,
+      bereich,
+      kid,
+      seit: this.now(),
+      ...(nachgesendet ? { nachgesendet: true as const } : {}),
+    });
+  }
+
+  /**
+   * Catch-up at start (Review L1b K1): comments that were still in the two-minute bundle when the server died were
+   * never reported. Read only, over every project: Joe's open comments and change requests younger than 24 h with no
+   * status and NO `kommentar-gemeldet` line (also not one with `an: []`, that counts as reported) go into the normal
+   * bundle; the recipients are worked out at sending, as always. At most NACHLEGEN_MAX per start; the rest is counted
+   * and the project's GF told the number. An unreadable file is skipped, logged, and the pass goes on.
+   */
+  async nachlegen(): Promise<{ gelegt: number; zuViele: number }> {
+    const d = this.deps;
+    let gelegt = 0;
+    let zuViele = 0;
+    const jetzt = this.now();
+    for (const projekt of d.projekte?.() ?? []) {
+      let projektZuViele = 0;
+      for (const key of d.punkte?.(projekt) ?? []) {
+        let liste: MsKommentar[];
+        try {
+          liste = d.kommentare.alle(projekt, key);
+        } catch (err) {
+          console.error(`[board] catch-up: ${projekt}/${key} unreadable, skipped:`, err);
+          continue;
+        }
+        const offen = liste.filter(
+          (k) =>
+            k.joe &&
+            (k.typ === 'kommentar' || k.typ === 'aenderung') &&
+            k.status === 'offen' &&
+            !k.gemeldetAn &&
+            jetzt - Date.parse(k.at) < NACHLEGEN_ALTER_MS &&
+            !this.wartend.has(k.id)
+        );
+        if (!offen.length) continue;
+        let bereich: string | null = null;
+        try {
+          bereich = (await d.bereichVon?.(projekt, key)) ?? null;
+        } catch (err) {
+          console.error(`[board] catch-up: area of ${projekt}/${key} unknown:`, err);
+        }
+        for (const k of offen) {
+          if (gelegt >= NACHLEGEN_MAX) {
+            zuViele++;
+            projektZuViele++;
+            continue;
+          }
+          this.melden(projekt, key, bereich, k.id, true);
+          gelegt++;
+        }
+      }
+      if (projektZuViele)
+        d.warnen?.(
+          projekt,
+          `[Board] Nachsenden nach Neustart: ${projektZuViele} weitere ungemeldete Kommentare von Joe wurden nicht nachgelegt (Grenze ${NACHLEGEN_MAX} je Start) | ansehen: codeman agent board punkt-kommentar ls <level-key>`
+        );
+    }
+    return { gelegt, zuViele };
   }
 
   /** Whether the comment still waits in the bundle. */
@@ -136,7 +213,7 @@ export class PunktKommentarMailer {
       gruppen.set(gk, g);
     }
     for (const g of gruppen.values()) {
-      const text = this.zeile(g.items);
+      const text = this.zeile(g.items) + (g.wartend.some((w) => w.nachgesendet) ? ' (nachgesendet nach Neustart)' : '');
       const post = this.deps.send(g.r.id, text, { nudge: g.r.nudge });
       if (!post) continue; // stays in the bundle, tried again at the next tick
       for (const w of g.wartend) {
