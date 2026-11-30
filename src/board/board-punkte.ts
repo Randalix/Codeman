@@ -70,6 +70,12 @@ export interface Punkt {
   joe: string[];
 }
 
+/** How a writer's request came, for Joe's browser clicks (the W3 pattern): origin and way, a hint and never proof. */
+export interface PunktKlick {
+  quelle: 'browser-ui';
+  weg?: KlickWeg;
+}
+
 export type BeziehungHerkunft = 'board' | 'joe' | 'agent' | 'berechnet' | 'vorschlag' | 'text';
 
 export interface Beziehung {
@@ -83,7 +89,9 @@ export interface Beziehung {
   warum: string | null;
   autor: BoardAutor | null;
   /** A lead confirmed this proposal (it counts from then on). */
-  bestaetigt: { autor: BoardAutor | null; ts: string } | null;
+  bestaetigt: { autor: BoardAutor | null; ts: string; klick?: PunktKlick } | null;
+  /** Joe's click that wrote this line (a proposal he confirmed), when it was one. */
+  klick?: PunktKlick;
 }
 
 /** Whether a relation counts (a proposal or a computed one only after a lead confirmed it). */
@@ -197,7 +205,7 @@ const isStimmtZeile = (x: unknown): x is StimmtZeile =>
 type BeziehungZeile =
   | ({ v: 1; abgelehnt?: true } & Omit<Beziehung, 'bestaetigt'>)
   | { v: 1; id: string; ts: string; loesch: string; autor: BoardAutor | null }
-  | { v: 1; id: string; ts: string; bestaetigt: string; autor: BoardAutor | null };
+  | { v: 1; id: string; ts: string; bestaetigt: string; autor: BoardAutor | null; klick?: PunktKlick };
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const isPunktZeile = (x: unknown): x is PunktZeile =>
@@ -520,7 +528,7 @@ export class PunktStore {
       if ('loesch' in z) out.delete(z.loesch);
       else if ('bestaetigt' in z) {
         const b = out.get(z.bestaetigt);
-        if (b) b.bestaetigt = { autor: z.autor, ts: z.ts };
+        if (b) b.bestaetigt = { autor: z.autor, ts: z.ts, ...(z.klick ? { klick: z.klick } : {}) };
       } else if (z.abgelehnt === true) {
         continue; // a rejected proposal (v4b): not a relation, see abgelehnt()
       } else if (z.herkunft === 'text') {
@@ -537,6 +545,7 @@ export class PunktStore {
           warum: z.warum ?? null,
           autor: z.autor ?? null,
           bestaetigt: null,
+          ...(z.klick ? { klick: z.klick } : {}),
         });
     }
     return [...out.values()];
@@ -553,7 +562,8 @@ export class PunktStore {
   ablehnen(
     projekt: string,
     v: { id: string; von: string; nach: string; art: string; quelle: string | null },
-    autor: BoardAutor | null
+    autor: BoardAutor | null,
+    klick?: PunktKlick
   ): void {
     this.bezFile(projekt).append({
       v: 1,
@@ -566,6 +576,7 @@ export class PunktStore {
       quelle: v.quelle,
       warum: null,
       autor,
+      ...(klick ? { klick } : {}),
       abgelehnt: true,
     });
   }
@@ -588,6 +599,7 @@ export class PunktStore {
       herkunft: BeziehungHerkunft;
       quelle: string | null;
       warum: string | null;
+      klick?: PunktKlick;
     },
     autor: BoardAutor | null
   ): { beziehung: Beziehung; neu: boolean; bestaetigt?: boolean } {
@@ -607,11 +619,18 @@ export class PunktStore {
     return { beziehung: { ...z, bestaetigt: null }, neu: true };
   }
 
-  bestaetigen(projekt: string, id: string, autor: BoardAutor | null): Beziehung {
+  bestaetigen(projekt: string, id: string, autor: BoardAutor | null, klick?: PunktKlick): Beziehung {
     const b = this.beziehungen(projekt).find((r) => r.id === id);
     if (!b) throw new BoardInputError(`Beziehung ${id} gibt es nicht (mehr)`);
     if (gilt(b)) return b;
-    this.bezFile(projekt).append({ v: 1, id: randomUUID(), ts: this.now().toISOString(), bestaetigt: id, autor });
+    this.bezFile(projekt).append({
+      v: 1,
+      id: randomUUID(),
+      ts: this.now().toISOString(),
+      bestaetigt: id,
+      autor,
+      ...(klick ? { klick } : {}),
+    });
     return this.beziehungen(projekt).find((r) => r.id === id)!;
   }
 

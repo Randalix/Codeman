@@ -314,6 +314,116 @@ describe('Projektbaum v4b (server)', () => {
     });
   });
 
+  describe('Nachgang v4b-nach', () => {
+    const weg = (payload: Record<string, unknown>, headers: Record<string, string> = as(KOORD)) =>
+      post('/weg', headers, payload);
+
+    it('K3: taking a path back counts its goal too, as writing it does', async () => {
+      await themen();
+      kartenKopf(T1, 'Karte');
+      const d = store.append({
+        task: T1,
+        station: 'entscheidung',
+        text: 'Wie stark?',
+        autor: { session: AGENT, name: 'gameplay-w1' },
+        entscheidung: {
+          optionen: [
+            { key: 'a', text: 'a' },
+            { key: 'b', text: 'b' },
+          ],
+        },
+      }).entry;
+      // The goal is a decision on a card with no area: the lead writes steps of its own area only, so the coordinator writes it.
+      const pfad = {
+        key: 'mit-ziel',
+        name: 'Mit Ziel',
+        schritte: [{ knoten: 'punkt:gegenverkehr' }, { knoten: 'punkt:choreografie' }],
+        ziel: `entscheid:${d.id}`,
+      };
+      expect((await weg(pfad, as(LEIT))).statusCode).toBe(403); // goal outside the lead's area
+      expect((await weg(pfad)).statusCode).toBe(200);
+      // The lead leads every STEP, but not the goal: it may not take it back either.
+      expect((await weg({ key: 'mit-ziel', loesch: true }, as(LEIT))).statusCode).toBe(403);
+      expect((await get('/wege')).data).toHaveLength(1);
+      expect((await weg({ key: 'mit-ziel', loesch: true }, asUi)).statusCode).toBe(200);
+      // A path whose goal lies in the lead's area: the lead writes and takes back.
+      const eigen = {
+        key: 'eigen',
+        name: 'Eigen',
+        schritte: [{ knoten: 'punkt:gegenverkehr' }, { knoten: 'punkt:choreografie' }],
+        ziel: 'bereich:verkehr',
+      };
+      expect((await weg(eigen, as(LEIT))).statusCode).toBe(200);
+      expect((await weg({ key: 'eigen', loesch: true }, as(LEIT))).statusCode).toBe(200);
+    });
+
+    describe('K1: a proposal confirmed or rejected by Joe leaves its trace', () => {
+      const welt = async () => {
+        await themen();
+        kartenKopf(T1, 'Der Gegenverkehr ist zu schnell');
+        return (await steckbrief('gegenverkehr')).vorschlaege[0];
+      };
+      const zeilen = () =>
+        readFileSync(join(dir, 'projekte', 'neon', 'beziehungen.jsonl'), 'utf8')
+          .trim()
+          .split('\n')
+          .map((l) => JSON.parse(l));
+      const spur = { quelle: 'browser-ui', weg: expect.stringMatching(/^(domain|lokal)$/) };
+
+      it('confirm by Joe: klick on the relation line and on the confirmation, shown in bestaetigt.klick', async () => {
+        const v = await welt();
+        const r = await post(`/beziehung/${v.id}/bestaetigen`, asUi, {});
+        expect(r.statusCode).toBe(200);
+        expect(r.json().data.beziehung).toMatchObject({ klick: spur, bestaetigt: { autor: null, klick: spur } });
+        const rows = zeilen();
+        expect(rows).toHaveLength(2);
+        expect(rows[0]).toMatchObject({ herkunft: 'berechnet', klick: spur });
+        expect(rows[1]).toMatchObject({ bestaetigt: rows[0].id, klick: spur });
+        // The tree and the list show the confirmed relation as before.
+        expect((await get('/beziehungen')).data.beziehungen[0]).toMatchObject({ bestaetigt: { klick: spur } });
+      });
+
+      it('reject by Joe: klick on the line', async () => {
+        const v = await welt();
+        expect((await post(`/beziehung/${v.id}/ablehnen`, asUi, {})).statusCode).toBe(200);
+        expect(zeilen()).toEqual([expect.objectContaining({ id: v.id, abgelehnt: true, autor: null, klick: spur })]);
+      });
+
+      it('by a session: the author as before, no klick', async () => {
+        const v = await welt();
+        expect((await post(`/beziehung/${v.id}/bestaetigen`, as(KOORD), {})).statusCode).toBe(200);
+        const rows = zeilen();
+        expect(rows.every((x) => !('klick' in x))).toBe(true);
+        expect(rows[1]).toMatchObject({ autor: { session: KOORD } });
+        const w2 = (await steckbrief('gegenverkehr')).vorschlaege;
+        expect(w2).toEqual([]);
+        kartenKopf(T2, 'Noch ein Gegenverkehr');
+        const v2 = (await steckbrief('gegenverkehr')).vorschlaege[0];
+        expect((await post(`/beziehung/${v2.id}/ablehnen`, as(KOORD), {})).statusCode).toBe(200);
+        expect(zeilen().at(-1)).toMatchObject({ abgelehnt: true, autor: { session: KOORD } });
+        expect(zeilen().at(-1)).not.toHaveProperty('klick');
+      });
+    });
+
+    it("K2: the extract carries who put it there (wiki[].autor is the lead's name)", async () => {
+      await themen();
+      const r = await app.inject({
+        method: 'POST',
+        url: `${base}/meilenstein/gegenverkehr/wiki`,
+        headers: as(LEIT),
+        payload: {
+          pfad: 'Neon/V.md',
+          abschnitt: 'A',
+          text: 'Text',
+          sha256: 'b'.repeat(64),
+          mtime: '2026-11-28T10:00:00Z',
+        },
+      });
+      expect(r.statusCode).toBe(200);
+      expect((await steckbrief('gegenverkehr')).wiki[0].autor).toBe('gameplay-lead');
+    });
+  });
+
   describe('§7 "Kenne ich"', () => {
     const kenne = (payload: Record<string, unknown>, headers: Record<string, string> = asUi) =>
       post('/kenne', headers, payload);

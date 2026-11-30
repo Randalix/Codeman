@@ -382,18 +382,31 @@ export function registerBoardPunkteRoutes(
     if (!sessionLimit(w))
       return fail(reply, 429, ApiErrorCode.RATE_LIMITED, 'Zu viele Schreibzugriffe, bitte kurz warten.');
     const autor = 'joe' in w ? null : w.autor;
+    // Joe's click leaves its trace (origin and way, as "Stimmt so"); a session stays an author as before.
+    const klick =
+      'joe' in w
+        ? ({ quelle: 'browser-ui', weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host) } as const)
+        : undefined;
     try {
       if (aktion === 'ablehnen') {
-        deps.punkte.ablehnen(p.key, { id: v.id, von: v.von, nach: v.nach, art: v.art, quelle: v.quelle }, autor);
+        deps.punkte.ablehnen(p.key, { id: v.id, von: v.von, nach: v.nach, art: v.art, quelle: v.quelle }, autor, klick);
         ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, beziehung: v.id });
         return { success: true, data: { abgelehnt: v.id } };
       }
       const neu = deps.punkte.addBeziehung(
         p.key,
-        { von: v.von, nach: v.nach, art: v.art, herkunft: 'berechnet', quelle: v.quelle, warum: null },
+        {
+          von: v.von,
+          nach: v.nach,
+          art: v.art,
+          herkunft: 'berechnet',
+          quelle: v.quelle,
+          warum: null,
+          ...(klick ? { klick } : {}),
+        },
         autor
       );
-      const r = deps.punkte.bestaetigen(p.key, neu.beziehung.id, autor);
+      const r = deps.punkte.bestaetigen(p.key, neu.beziehung.id, autor, klick);
       ctx.broadcast(BOARD_UPDATED_EVENT, { projekt: p.key, beziehung: r.id });
       return { success: true, data: { beziehung: r } };
     } catch (err) {
@@ -465,7 +478,8 @@ export function registerBoardPunkteRoutes(
         const key = typeof b.key === 'string' ? b.key.trim().toLowerCase() : '';
         const alt = wegeStore.wege(p.key).find((x) => x.key === key);
         if (!alt) return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Weg ${key || '(leer)'} gibt es nicht.`);
-        const rolle = rolleIn(p, w, await Promise.all(alt.schritte.map((s) => bereichKnoten(p, s.knoten, punkte))));
+        const enden = [...alt.schritte.map((s) => s.knoten), ...(alt.ziel ? [alt.ziel] : [])];
+        const rolle = rolleIn(p, w, await Promise.all(enden.map((k) => bereichKnoten(p, k, punkte))));
         if (rolle === 'agent')
           return fail(
             reply,
