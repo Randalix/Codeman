@@ -122,6 +122,24 @@ function boardRolleTraeger(wer, sessions) {
   return alle.filter((s) => String(s.name || '').toLowerCase() === key || boardRolleName(s.name) === key);
 }
 
+/**
+ * How a role entry of board.json is SHOWN (one place, used by "Zuständig" and the lead pill of a level page): the session
+ * it means (`session`, null for none or ambiguous), the name to write (the session's name; without a session an id is cut
+ * to 8 characters, a name stays as written) and `mehrdeutig` (the number of candidates when more than one). Built on
+ * `boardRolleTraeger`, so the server's rule holds everywhere.
+ */
+function boardRolleAnzeige(wer, sessions) {
+  const roh = String(wer ?? '').trim();
+  const treffer = boardRolleTraeger(roh, sessions);
+  const sess = treffer.length === 1 ? treffer[0] : null;
+  const idForm = BOARD_ROLLEN_ID_RE.test(roh.toLowerCase());
+  return {
+    name: sess ? sess.name || String(sess.id).slice(0, 8) : idForm ? roh.slice(0, 8) : roh,
+    session: sess ? { id: sess.id, name: sess.name, status: sess.status } : null,
+    mehrdeutig: treffer.length > 1 ? treffer.length : 0,
+  };
+}
+
 /** A long technical title cut at a word (the full one goes into the tooltip). */
 function boardKurzTitelUi(t, max = 90) {
   const str = String(t || '').trim();
