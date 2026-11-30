@@ -3758,3 +3758,26 @@ button.pb-bild-tile:focus-visible {
 .pb-karte-zurueck {
   flex: none;
 }
+
+/* K1b: Abhängigkeiten am Bereich-Steckbrief, Kopfzeile des Baums als Projekt-Zeile */
+.pb-baum-abh {
+  min-width: 0;
+}
+.pb-baum-abh-zeile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  margin: 4px 0;
+}
+.pb-baum-abh-b {
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.pb-baum-kopf[role='button'] {
+  cursor: pointer;
+}
+.pb-baum-kopf.sel {
+  background: var(--pb-grid);
+}

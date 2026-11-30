@@ -377,8 +377,11 @@ Object.assign(CodemanApp.prototype, {
     return el;
   },
 
-  /** Finished in the last days; `bereich` undefined = the whole project, null = without an area. */
-  _boardZielErledigt(m, bereich, fertigeMs = []) {
+  /**
+   * Finished in the last days; `bereich` undefined = the whole project, null = without an area. `onMs`: what a
+   * finished milestone's click does (default: its Steckbrief; the project profile of the tree selects its node).
+   */
+  _boardZielErledigt(m, bereich, fertigeMs = [], onMs = null) {
     const b = this._board;
     const e = m.erledigt;
     const list = bereich === undefined ? e.karten : e.karten.filter((k) => m.zuordnung[k.task]?.bereich === bereich);
@@ -406,7 +409,7 @@ Object.assign(CodemanApp.prototype, {
         const open = boardEl('button', 'pb-link', `◆ ${ms.name}`);
         open.type = 'button';
         open.title = 'Steckbrief öffnen';
-        open.onclick = () => this._boardSteckbriefOpen?.(ms.key);
+        open.onclick = () => (onMs ? onMs(ms) : this._boardSteckbriefOpen?.(ms.key));
         li.append(open);
         if (ms.quelle) li.append(boardEl('span', 'pb-quelle', ` ${ms.quelle}`));
         ul.append(li);

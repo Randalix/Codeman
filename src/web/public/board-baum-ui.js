@@ -197,6 +197,8 @@ Object.assign(CodemanApp.prototype, {
   _boardBaumSelected(render = true) {
     const b = this._board;
     const s = b.baum;
+    // Any selection leaves the project profile (the head line of the list).
+    if (s) s.wurzelSicht = false;
     const hit = s?.sel ? s.idx?.byKey.get(s.sel) : null;
     const n = hit?.node;
     if ((n?.art === 'meilenstein' || n?.thema) && n.id.startsWith('punkt:')) {
@@ -515,6 +517,24 @@ Object.assign(CodemanApp.prototype, {
         `${sm.punkte} Punkte · ${sm.karten} Karten · ${sm.stellen} Stellen · ${sm.bezuege} Bezüge`
       )
     );
+    // The head line is the project's own row: a click shows the project profile (what finished lately).
+    kopf.tabIndex = 0;
+    kopf.setAttribute('role', 'button');
+    kopf.classList.toggle('sel', !!s.wurzelSicht);
+    kopf.setAttribute('aria-pressed', String(!!s.wurzelSicht));
+    kopf.title = 'Steckbrief des Projekts';
+    const zeigeWurzel = () => {
+      s.wurzelSicht = true;
+      s.panelOffen = true;
+      this._renderBoard();
+    };
+    kopf.onclick = zeigeWurzel;
+    kopf.onkeydown = (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      zeigeWurzel();
+    };
     list.append(kopf);
     const rows = this._boardBaumRows();
     if (!rows.some((r) => r.key === s.focus)) s.focus = rows.some((r) => r.key === s.sel) ? s.sel : rows[0]?.key;
@@ -564,6 +584,10 @@ Object.assign(CodemanApp.prototype, {
     };
     bar.append(zurueck, zu);
     pane.append(bar);
+    if (s.wurzelSicht) {
+      this._boardBaumWurzelPane(pane);
+      return;
+    }
     this._boardOrdSpurEl?.(pane);
     this._boardWegLeiste?.(pane);
     if (!n) {
@@ -605,6 +629,8 @@ Object.assign(CodemanApp.prototype, {
     }
     if (n.art === 'karte') this._boardBaumKarte(pane, n);
 
+    if (n.art === 'bereich') this._boardBaumAbhaengig(pane, n);
+
     if (n.bezuege.length) {
       pane.append(boardEl('div', 'pb-panel-h', `Bezüge (${n.bezuege.length})`));
       const ul = boardEl('ul', 'pb-baum-bz');
@@ -632,6 +658,80 @@ Object.assign(CodemanApp.prototype, {
       if (kurs) pane.append(kurs);
     }
     this._boardWegWeiter?.(pane);
+  },
+
+  /**
+   * "Abhängigkeiten" of an area (K1b, what level 2 of the old project view showed at its sides): the data are
+   * the map's `bautAuf` (board.json), read exactly as level 2 read it. "baut auf" = the OTHER areas whose
+   * `bautAuf` names this one; "ermöglicht" = this area's own `bautAuf` targets. The node of an area is
+   * `bereich:<key>`, the key being the map area's key. A click jumps to that area's node.
+   */
+  _boardBaumAbhaengig(pane, n) {
+    const m = this._board.karte;
+    const s = this._board.baum;
+    const sec = boardEl('section', 'pb-baum-abh');
+    sec.append(boardEl('div', 'pb-panel-h', 'Abhängigkeiten'));
+    pane.append(sec);
+    if (!m) {
+      sec.append(boardEl('p', 'pb-note', 'Lädt …'));
+      return;
+    }
+    const key = n.id.slice('bereich:'.length);
+    const area = m.bereiche.find((x) => x.key === key) ?? null;
+    const vor = area ? m.bereiche.filter((x) => x !== area && (x.bautAuf || []).some((p) => p.nach === key)) : [];
+    const nach = area ? (area.bautAuf || []).map((p) => m.bereiche.find((x) => x.key === p.nach)).filter(Boolean) : [];
+    if (!vor.length && !nach.length) {
+      sec.append(boardEl('p', 'pb-note', 'Nichts bekannt.'));
+      return;
+    }
+    const liste = (titel, bereiche, art) => {
+      const zeile = boardEl('div', `pb-baum-abh-zeile ${art}`);
+      zeile.append(boardEl('b', null, `${titel}: `));
+      if (!bereiche.length) zeile.append(boardEl('span', 'pb-note', '–'));
+      for (const x of bereiche) {
+        const knopf = boardEl('button', 'pb-link pb-baum-abh-b', `${x.kurz || x.name} · ${x.zaehler.offen} offen`);
+        knopf.type = 'button';
+        knopf.dataset.bereich = x.key;
+        knopf.onclick = () => this._boardBaumSpringe(`bereich:${x.key}`, s.sel);
+        zeile.append(knopf);
+      }
+      return zeile;
+    };
+    sec.append(liste('baut auf', vor, 'auf'), liste('ermöglicht', nach, 'ermoeglicht'));
+  },
+
+  /**
+   * The profile of the project itself (a click on the head line of the list): the counts, what waits, and what
+   * finished lately (K1b, Joe F5: the "Erledigt" list of the old overview, with its source).
+   */
+  _boardBaumWurzelPane(pane) {
+    const b = this._board;
+    const s = b.baum;
+    const head = boardEl('header', 'pb-baum-pk');
+    head.append(boardEl('small', null, 'Projekt'), boardEl('h2', null, s.data.name));
+    const sm = s.data.summe;
+    head.append(boardEl('p', 'pb-mono', `${sm.punkte} Punkte · ${sm.karten} Karten · ${sm.stellen} Stellen`));
+    pane.append(head);
+    const wart = this._boardWartendeTasks?.().size ?? 0;
+    if (wart) {
+      const zeile = boardEl('p', 'pb-wartet-knoten');
+      zeile.append(boardEl('span', null, `● ${this._boardWartetText(wart)} `));
+      const go = boardEl('button', 'pb-link', '→ Für dich');
+      go.type = 'button';
+      go.onclick = () => this._boardFuerOeffnen?.({});
+      zeile.append(go);
+      pane.append(zeile);
+    }
+    const m = b.karte;
+    pane.append(boardEl('div', 'pb-panel-h', 'Erledigt'));
+    if (!m || !this._boardZielErledigt) {
+      pane.append(boardEl('p', 'pb-note', 'Lädt …'));
+      return;
+    }
+    const fertig = this._boardZielAllMs(m).filter((x) => x.status === 'fertig');
+    pane.append(
+      this._boardZielErledigt(m, undefined, fertig, (ms) => this._boardBaumSpringe(`punkt:${ms.key}`, s.sel))
+    );
   },
 
   /** A card in the profile: its state from the board list, or the lazily loaded detail of a finished TW card. */
