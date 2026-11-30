@@ -4673,3 +4673,50 @@ span.pb-kz-mchip {
     min-height: 44px;
   }
 }
+
+/* ── Pictures of the page builder: a surface of a fixed shape, never an empty field (G0c) ── */
+.pb-seite-flaeche {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--pb-grid);
+}
+.pb-seite-flaeche > .pb-seite-medium {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+}
+.pb-seite-flaeche:not(.geladen) > .pb-seite-medium {
+  opacity: 0;
+}
+.pb-seite-flaeche.geladen > .pb-seite-medium {
+  transition: opacity 0.15s;
+}
+.pb-seite-lade,
+.pb-seite-fehler {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  text-align: center;
+  color: var(--pb-ink-2);
+}
+.pb-seite-flaeche.geladen > .pb-seite-lade {
+  display: none;
+}
+.pb-seite-flaeche.fehler > .pb-seite-medium {
+  display: none;
+}
+.pb-seite-flaeche.fehler {
+  border: 1px dashed var(--pb-bad);
+}
+.pb-seite-flaeche.fehler > .pb-seite-fehler {
+  color: var(--pb-bad);
+}

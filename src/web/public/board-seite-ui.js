@@ -74,6 +74,68 @@ function boardSeiteBilder(d) {
     }));
 }
 
+/** How many decoded or loading pictures the page keeps for the next drawing. */
+const BOARD_SEITE_BILD_MAX = 40;
+/** The first pictures of a block load at once; the rest wait until they are near (lazy). */
+const BOARD_SEITE_BILD_EAGER = 2;
+
+/**
+ * A picture of the `bilder` block: a surface of a fixed shape (16:9, a background and "lädt …", never an empty field)
+ * with the <img> in it. The <img> is KEPT across redraws of the page (`app._boardSeiteBilder`, by block and URL): a redraw
+ * builds the page again, and a new <img> every time would drop a picture that is half loaded and start it over
+ * (measured on the live board: five redraws in the first 12 s). `error` is handled once per picture (a flag), shows
+ * "Bild nicht ladbar: name" and never reloads; leaving the page forgets the pictures, so opening it again retries.
+ */
+function boardSeiteBildFlaeche(app, blockId, x, src, i, auf) {
+  const cache = (app._boardSeiteBilder ??= new Map());
+  // Per block: a picture shown in two blocks needs two elements.
+  const schluessel = `${blockId}|${src}`;
+  const flaeche = boardEl('div', 'pb-seite-flaeche');
+  let img = cache.get(schluessel);
+  if (!img) {
+    img = boardEl('img', 'pb-seite-medium');
+    img.alt = x.name;
+    img.decoding = 'async';
+    img.setAttribute('loading', i < BOARD_SEITE_BILD_EAGER ? 'eager' : 'lazy');
+    img.addEventListener('load', () => {
+      img.__flaeche?.classList.remove('fehler');
+      img.__flaeche?.classList.add('geladen');
+    });
+    img.addEventListener('error', () => {
+      if (img.__fehler) return;
+      img.__fehler = true;
+      boardSeiteBildFehler(img.__flaeche, x.name);
+    });
+    img.src = src;
+    cache.set(schluessel, img);
+    // Oldest first out when the page holds many pictures.
+    while (cache.size > BOARD_SEITE_BILD_MAX) cache.delete(cache.keys().next().value);
+  }
+  img.__flaeche = flaeche;
+  img.tabIndex = 0;
+  img.setAttribute('role', 'button');
+  img.title = 'Groß ansehen';
+  img.onclick = auf;
+  img.onkeydown = (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    ev.preventDefault();
+    auf();
+  };
+  flaeche.append(boardEl('span', 'pb-seite-lade', 'lädt …'), img);
+  if (img.__fehler) boardSeiteBildFehler(flaeche, x.name);
+  else if (img.complete && img.naturalWidth > 0) flaeche.classList.add('geladen');
+  return flaeche;
+}
+
+function boardSeiteBildFehler(flaeche, name) {
+  if (!flaeche) return;
+  flaeche.classList.remove('geladen');
+  flaeche.classList.add('fehler');
+  flaeche.querySelector('.pb-seite-lade')?.remove();
+  if (!flaeche.querySelector('.pb-seite-fehler'))
+    flaeche.append(boardEl('span', 'pb-seite-fehler', `Bild nicht ladbar: ${name}`));
+}
+
 const BOARD_BAUSTEINE = {
   // The head is always drawn at the top of the page by _boardPunktRender; in the list it is only a place holder.
   kopf: { titel: '', bau: () => null },
@@ -153,22 +215,10 @@ const BOARD_BAUSTEINE = {
           med.preload = 'metadata';
           med.playsInline = true;
           med.src = liste[i].src;
-        } else {
-          med = boardEl('img', 'pb-seite-medium');
-          med.alt = x.name;
-          med.setAttribute('loading', 'lazy');
-          med.src = liste[i].src;
-          med.tabIndex = 0;
-          med.setAttribute('role', 'button');
-          med.title = 'Groß ansehen';
-          const auf = () => ctx.app._boardOpenLightbox?.(liste, i);
-          med.onclick = auf;
-          med.onkeydown = (ev) => {
-            if (ev.key !== 'Enter' && ev.key !== ' ') return;
-            ev.preventDefault();
-            auf();
-          };
-        }
+        } else
+          med = boardSeiteBildFlaeche(ctx.app, cfg.id, x, liste[i].src, i, () =>
+            ctx.app._boardOpenLightbox?.(liste, i)
+          );
         const cap = boardEl('figcaption', 'pb-seite-unter');
         const kopf = boardEl('div', 'pb-seite-bildkopf');
         kopf.append(boardEl('b', null, x.name));
@@ -371,6 +421,11 @@ Object.assign(CodemanApp.prototype, {
     const bereichKey = this._boardSeiteBereichKey(n, hit);
     if (!bereichKey) return null;
     const seite = this._boardSeiteListe(bereichKey);
+    // The pictures are kept over redraws of ONE page; another page (or opening it again) starts afresh.
+    if (this._boardSeiteBilderFuer !== n.id) {
+      this._boardSeiteBilder?.clear();
+      this._boardSeiteBilderFuer = n.id;
+    }
     const { d, fehler } = this._boardSeiteDaten(n);
     const bereich = (this._board?.karte?.bereiche || []).find((x) => x.key === bereichKey) ?? null;
     const ctx = {
