@@ -55,6 +55,9 @@ export function bezugFeld(r: string): string | null {
   return i < 0 ? null : r.slice(i + 1);
 }
 
+/** ms:/stelle: and punkt: name the same point. */
+const alsPunktRef = (r: string) => r.replace(/^(ms|stelle):/, 'punkt:');
+
 /** A well-formed reference: as before, or a point with one field (the field does not count in the 64). */
 export function bezugOk(r: string): boolean {
   return r.includes('#') ? BEZUG_FELD_RE.test(r) : BEZUG_RE.test(r);
@@ -122,6 +125,11 @@ export function normalizeEntscheid(b: EntscheidInput): Norm | { error: string } 
   const bad = bezug.filter((x) => !bezugOk(x));
   if (bad.length) return { error: `bezug: unbekannte Form ${bad.slice(0, 3).join(', ')}` };
   if (bezug.length > MAX_BEZUG) return { error: `bezug: höchstens ${MAX_BEZUG}` };
+  // A point with and without a field at once is unclear (field-precise or point-wide?): refused (Review P1 K2).
+  const ohneFeld = new Set(bezug.filter((x) => !x.includes('#')).map(alsPunktRef));
+  const beide = bezug.filter((x) => x.includes('#') && ohneFeld.has(alsPunktRef(bezugOhneFeld(x))));
+  if (beide.length)
+    return { error: `bezug: ${bezugOhneFeld(beide[0])} steht mit und ohne Feld; feldgenau nur ${beide[0]} angeben` };
   return { datum, wortlaut, art: art as EntscheidArt, quelle: b.quelle.trim(), bezug };
 }
 
@@ -161,6 +169,11 @@ export interface BulkBericht {
   neu: (BulkZeile & { belegt: boolean })[];
   schonDa: BulkZeile[];
   abgelehnt: (BulkZeile & { grund: string })[];
+  /**
+   * New candidates naming a point field (`punkt:k#feld`): the field set of the area is checked only by
+   * the route, not here. A field the area lacks never marks anything "veraltet?" (Review P1 K3): check them.
+   */
+  mitFeld: (BulkZeile & { bezug: string[] })[];
 }
 
 const EXTERN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
@@ -315,7 +328,7 @@ export function bulkPruefen(
   bericht: BulkBericht;
   schreiben: { zeile: number; entscheid: Exclude<ReturnType<typeof kandidatZuEntscheid>, { error: string }> }[];
 } {
-  const bericht: BulkBericht = { trocken: true, neu: [], schonDa: [], abgelehnt: [] };
+  const bericht: BulkBericht = { trocken: true, neu: [], schonDa: [], abgelehnt: [], mitFeld: [] };
   const schreiben: { zeile: number; entscheid: Exclude<ReturnType<typeof kandidatZuEntscheid>, { error: string }> }[] =
     [];
   const keys = new Set(vorhanden.filter((e) => e.externId).map((e) => `${e.quelle}\u0000${e.externId}`));
@@ -343,6 +356,8 @@ export function bulkPruefen(
     keys.add(key);
     schreiben.push({ zeile, entscheid: n });
     bericht.neu.push({ zeile, id, belegt: n.belegt });
+    const mitFeld = n.bezug.filter((r) => r.includes('#'));
+    if (mitFeld.length) bericht.mitFeld.push({ zeile, id, bezug: mitFeld });
   });
   return { bericht, schreiben };
 }

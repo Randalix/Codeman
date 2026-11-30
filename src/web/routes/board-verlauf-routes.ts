@@ -77,6 +77,7 @@ export function registerBoardVerlaufRoute(
       beziehungen: deps.punkte.beziehungen(p.key),
       karten: quelle.karten.map((k) => ({ task: k.task, meilenstein: k.meilenstein })),
       protokoll: (task) => deps.store.read(task),
+      geaendert: (task) => deps.store.geaendert(task),
       punktZeilen: deps.punkte.zeilenVon(p.key, key),
       stimmt: deps.punkte.stimmtAlle(p.key),
       ordnung: deps.ordnung?.zeilen(p.key) ?? [],

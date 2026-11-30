@@ -929,6 +929,13 @@ export async function agentBoardEntscheid(deps: AgentDeps, o: BoardEntscheidOpti
     for (const [g, n] of [...gruende].sort((a, b) => b[1] - a[1])) deps.io.out(`  abgelehnt ×${n}: ${g}`);
     for (const a of bericht.abgelehnt.slice(0, 10))
       deps.io.out(`  Zeile ${a.zeile}${a.id ? ` (${a.id})` : ''}: ${a.grund}`);
+    if (bericht.mitFeld.length) {
+      deps.io.out(
+        `  Hinweis: ${bericht.mitFeld.length} neue nennen ein Feld (punkt:<key>#<feld>). Der Feldsatz des Bereichs wird hier nicht geprüft; ein Feld, das der Bereich nicht hat, markiert nie etwas als veraltet:`
+      );
+      for (const m of bericht.mitFeld.slice(0, 10))
+        deps.io.out(`  Zeile ${m.zeile}${m.id ? ` (${m.id})` : ''}: ${m.bezug.join(', ')}`);
+    }
     return BOARD_EXIT.ok;
   }
   const n = normalizeEntscheid({

@@ -276,6 +276,17 @@ describe('Verlauf eines Punkts', () => {
     expect(v.gekuerzt).toBe(true);
     expect(new Set(v.eintraege.map((e) => e.task)).size).toBe(50);
     expect(deriveVerlauf(quellen({ karten: karten.slice(0, 50), protokolle })).gekuerzt).toBe(false);
+    // Review P1 K1: with a cheap change time only the 50 newest protocols are read.
+    const gelesen: string[] = [];
+    const w = deriveVerlauf(
+      quellen({
+        karten,
+        protokoll: (t) => (gelesen.push(t), protokolle[t] ?? []),
+        geaendert: (t) => karten.findIndex((k) => k.task === t),
+      })
+    );
+    expect(gelesen).toHaveLength(50);
+    expect(new Set(w.eintraege.map((e) => e.task))).toEqual(new Set(karten.slice(5).map((k) => k.task)));
   });
 
   it('Abfrage: art filter, stable cursor over a line with three fields (same ts, id second), limit', () => {

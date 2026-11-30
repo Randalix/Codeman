@@ -108,8 +108,10 @@ export interface VerlaufQuellen {
   /** The project's relations (not rejected; proposals included). */
   beziehungen: readonly Beziehung[];
   karten: readonly VerlaufKarte[];
-  /** A card's protocol, oldest first (read only for the cards at the point). */
+  /** A card's protocol, oldest first (read only for the cards at the point, at most 50). */
   protokoll: (task: string) => readonly BoardEntry[];
+  /** When a card last changed (ms), to pick the 50 without reading every protocol (Review P1 K1). */
+  geaendert?: (task: string) => number;
   /** punkte.jsonl lines of this key, oldest first. */
   punktZeilen: readonly PunktZeile[];
   /** stimmt.jsonl lines of this point (with or without origin), oldest first. */
@@ -284,16 +286,21 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
   }
 
   // 2. Cards at the point (K4: at most 50, the most recently changed), each its last 50 entries.
-  const amPunkt = kartenAmPunkt(q);
-  let karten = [...amPunkt].map(([task, ueber]) => {
-    const p = q.protokoll(task);
-    return { task, ueber, p, zuletzt: p.length ? p[p.length - 1].ts : '' };
-  });
-  const gekuerzt = karten.length > VERLAUF_KARTEN_MAX;
-  if (gekuerzt)
-    karten = karten
-      .sort((a, b) => (a.zuletzt < b.zuletzt ? 1 : a.zuletzt > b.zuletzt ? -1 : a.task < b.task ? -1 : 1))
-      .slice(0, VERLAUF_KARTEN_MAX);
+  const amPunkt = [...kartenAmPunkt(q)];
+  const gekuerzt = amPunkt.length > VERLAUF_KARTEN_MAX;
+  if (gekuerzt) {
+    // The most recently changed first, by the cheap time when there is one; only those 50 are read.
+    const zeit = q.geaendert
+      ? q.geaendert
+      : (t: string) => {
+          const p = q.protokoll(t);
+          return p.length ? Date.parse(p[p.length - 1].ts) : 0;
+        };
+    const z = new Map(amPunkt.map(([t]) => [t, zeit(t)]));
+    amPunkt.sort(([a], [b]) => z.get(b)! - z.get(a)! || (a < b ? -1 : a > b ? 1 : 0));
+    amPunkt.length = VERLAUF_KARTEN_MAX;
+  }
+  const karten = amPunkt.map(([task, ueber]) => ({ task, ueber, p: q.protokoll(task) }));
   const kartenUeber = new Map(karten.map((k) => [k.task, k.ueber]));
   /** Card answers by Joe's click (for §4) and every answer id (an `entscheid:` end of the chain). */
   const antworten: { id: string; frage: string; ts: string; text: string; ueber: string; joe: boolean }[] = [];

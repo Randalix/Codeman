@@ -126,6 +126,10 @@ describe('Entscheide', () => {
     const bad = await post({ wortlaut: 'x', quelle: 'mailbox:f6b', bezug: ['punkt:lv-07#gibtsnicht'] });
     expect(bad.statusCode).toBe(400);
     expect(bad.body).toContain('gibtsnicht');
+    // Review P1 K2: the same point with and without a field is unclear → 400.
+    const mix = await post({ wortlaut: 'z', quelle: 'mailbox:mix', bezug: ['ms:lv-07', 'punkt:lv-07#verkehr'] });
+    expect(mix.statusCode).toBe(400);
+    expect(mix.body).toContain('mit und ohne Feld');
     // Only points carry a field; a card or an area with # is no reference.
     for (const b of ['karte:abc#verkehr', 'bereich:level#verkehr', 'punkt:lv-07#Verkehr!', 'punkt:lv-07#a#b']) {
       const x = await post({ wortlaut: 'y', quelle: `mailbox:${b.length}`, bezug: [b] });
@@ -177,9 +181,13 @@ describe('Entscheide', () => {
       [4, 'ex-4'],
       [5, null],
     ]);
+    expect(r.mitFeld).toEqual([]);
     const after = statSync(file);
     expect(after.mtimeMs).toBe(before.mtimeMs);
     expect(after.size).toBe(before.size);
+    // Review P1 K3: a candidate naming a field is listed (its field set is not checked in bulk).
+    const f = ent.bulk('neon', [kandidat('ex-9', { vorschlag_bezug: ['punkt:lv-07#verkehr', 'level:7'] })], true);
+    expect(f.mitFeld).toEqual([{ zeile: 1, id: 'ex-9', bezug: ['punkt:lv-07#verkehr'] }]);
   });
 
   it('F4: a real bulk run twice adds nothing the second time (quelle + id)', () => {

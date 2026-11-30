@@ -304,7 +304,8 @@ export function normalizePunkt(
     // No loop: walking up from the parent never reaches this key.
     const seen = new Set<string>();
     for (let c: Punkt | undefined = e; c; c = c.eltern ? ctx.punkte.find((p) => p.key === c!.eltern) : undefined) {
-      if (c.key === key) return { error: `eltern ${eltern}: das wäre ein Kreis` };
+      // Also a parent named by board.json that does not exist yet: it would be this point (P1b).
+      if (c.key === key || c.eltern === key) return { error: `eltern ${eltern}: das wäre ein Kreis` };
       if (seen.has(c.key)) break;
       seen.add(c.key);
     }
@@ -393,7 +394,7 @@ export function startPunkte(p: Pick<BoardProject, 'meilensteine'>): Punkt[] {
     art: 'meilenstein',
     name: m.name,
     bereich: m.bereich,
-    eltern: null,
+    eltern: m.eltern ?? null,
     ort: null,
     zustand: null,
     autor: null,

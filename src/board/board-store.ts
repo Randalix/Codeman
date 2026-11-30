@@ -942,6 +942,17 @@ export class BoardStore {
     return d;
   }
 
+  /** When a card's protocol last changed (file time, ms), 0 when it has none: a cheap order without reading it. */
+  geaendert(task: string): number {
+    const file = this.fileOf(task);
+    if (!file) return 0;
+    try {
+      return statSync(file).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
   /** The entries of one problem, oldest first (file order). */
   read(task: string): BoardEntry[] {
     const file = this.fileOf(task);

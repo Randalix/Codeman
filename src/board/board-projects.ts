@@ -19,6 +19,7 @@
 
 import type { BoardConfig } from './tw-source.js';
 import { UUID_RE } from './board-store.js';
+import { PUNKT_KEY_RE } from './board-punkte.js';
 import type { MsFeldDef } from './board-ms-info.js';
 
 export interface BoardProject {
@@ -119,12 +120,27 @@ export interface BoardMeilenstein extends BoardQuelle {
   teile: string[];
   /** Where the concept lives (a wiki page name), shown as text. */
   konzept: string | null;
+  /**
+   * The point it belongs to by meaning (Punkt-Seite P1b: lv-06..lv-10 under lv-6-10), a point key;
+   * absent or null: none. A parent the project does not know, or a loop, puts it under its area as before.
+   */
+  eltern?: string | null;
 }
 
 const COLOR_RE = /^#[0-9a-f]{3,8}$/i;
 const BILD_RE = /^[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
 
 const FELD_KEY_RE = /^[a-z_]{1,20}$/;
+
+/** A milestone's parent from board.json: a point key, `punkt:`/`ms:` allowed, never itself; else null. */
+function elternOf(raw: unknown, key: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const e = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(punkt|ms):/, '');
+  return PUNKT_KEY_RE.test(e) && e !== key ? e : null;
+}
 
 const oneLine = (v: unknown, max: number): string | null => {
   const t = str(v);
@@ -214,6 +230,7 @@ export function loadProjectMap(
       tw: typeof m.tw === 'string' && UUID_RE.test(m.tw.toLowerCase()) ? m.tw.toLowerCase() : null,
       teile: [...new Set(strList(m.teile).filter((t) => t.length <= 24 && !/[\n\t|]/.test(t)))].slice(0, 12),
       konzept: oneLine(m.konzept, 200),
+      eltern: elternOf(m.eltern, key),
       ...quelleOf(m),
     });
   }
