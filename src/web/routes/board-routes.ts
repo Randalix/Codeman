@@ -51,6 +51,8 @@ import {
   MAX_JOE_TITLE_CHARS,
   MAX_KARTE_BYTES,
   NO_FLOW_STATION_SET,
+  MAX_PRUEFPUNKTE,
+  normalizePruefpunkte,
   normalizeTeile,
   sniffOk,
   textProblem,
@@ -374,6 +376,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       trotzdem?: unknown;
       refs?: unknown;
       teile?: unknown;
+      pruefpunkte?: unknown;
     };
     const aenderung = typeof body.aenderung === 'string' ? body.aenderung.trim() : body.aenderung;
     const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
@@ -397,6 +400,33 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, tc.error);
     }
     for (const w of tc.words) if (!words.includes(w)) words.push(w);
+    // Check points (`--pruef`): texts only, the ids are the server's (Review: never from the agent).
+    let pruefpunkte: { id: string; text: string }[] | undefined;
+    if (body.pruefpunkte !== undefined) {
+      if (
+        !Array.isArray(body.pruefpunkte) ||
+        body.pruefpunkte.length > MAX_PRUEFPUNKTE ||
+        !body.pruefpunkte.every((x) => typeof x === 'string')
+      ) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `pruefpunkte: höchstens ${MAX_PRUEFPUNKTE} Texte`);
+      }
+      const p = normalizePruefpunkte(body.pruefpunkte.map((text: string, i: number) => ({ id: `p${i + 1}`, text })));
+      if ('error' in p) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, p.error);
+      }
+      const pw = jargonIn(p.map((x) => x.text).join(' '));
+      if (pw.length && body.trotzdem !== true) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          `Fachbegriffe in den Prüfpunkten: ${pw.join(', ')} (oder --trotzdem, dann markiert)`
+        );
+      }
+      for (const w of pw) if (!words.includes(w)) words.push(w);
+      if (p.length) pruefpunkte = p;
+    }
     if (!Array.isArray(body.refs)) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'refs must be an array');
@@ -450,6 +480,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           frage,
           ...(technik ? { technik } : {}),
           ...(tc.teile ? { teile: tc.teile } : {}),
+          ...(pruefpunkte ? { pruefpunkte } : {}),
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {
