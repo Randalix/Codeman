@@ -165,6 +165,17 @@ const offen = async (app: any, doc: Document, key: string) => {
 const key = (ev: Record<string, unknown>) => ({ preventDefault() {}, target: null, ...ev });
 
 describe('Punkt-Seite: open and back', () => {
+  it('Review P2 K1: a click on the row beside the name only selects (for F and Alt keys), it opens no page', async () => {
+    const { app, doc } = await boot();
+    const s = app._board.baum;
+    s.offen.add('bereich:level');
+    s.offen.add('punkt:lv-6-10');
+    app._renderBoard();
+    (row(doc, 'punkt:lv-07').querySelector('.pb-baum-meta') as HTMLElement).click();
+    expect(app._board.baum.seite ?? null).toBe(null);
+    expect(app._board.baum.sel).toBe('punkt:lv-07');
+  });
+
   it('a click on the name opens the page; ▸ only folds', async () => {
     const { app, doc, win } = await boot();
     app._board.baum.offen.add('bereich:level');

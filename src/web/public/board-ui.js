@@ -370,7 +370,8 @@ Object.assign(CodemanApp.prototype, {
     const pfad = boardPfadBauen(this._boardProjekt(), knoten);
     if (pfad === window.location.pathname) return;
     try {
-      window.history.replaceState(window.history.state, '', pfad + window.location.search);
+      // The fragment stays (a point page's #/p/<key>, Review P2 K2).
+      window.history.replaceState(window.history.state, '', pfad + window.location.search + window.location.hash);
     } catch {
       /* no address to write (a test, a locked-down frame) */
     }

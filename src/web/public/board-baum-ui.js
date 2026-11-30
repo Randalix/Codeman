@@ -252,10 +252,12 @@ Object.assign(CodemanApp.prototype, {
       row.append(meta);
       const plus = this._boardBaumPlusKnopf?.(n);
       if (plus) row.append(plus);
-      // A point's row opens its page (board-punkt-ui.js); ▸/▾ only fold.
-      row.onclick = () => {
+      // A click on a point's NAME opens its page (board-punkt-ui.js, §2, Review P2 K1); the rest of the row
+      // only selects (for F and the Alt keys), ▸/▾ only fold.
+      row.onclick = (ev) => {
         this._boardBaumSelect(r.key, true);
-        if (n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen)
+        const aufName = !!ev?.target?.closest?.('.pb-baum-name');
+        if (aufName && n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen)
           this._boardPunktOeffnen(n.id.slice(6));
       };
       // Folders, ↗ rows, marks, the menu, dragging (board-baum-ordner-ui.js, board-baum-ziehen-ui.js).

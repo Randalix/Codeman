@@ -116,4 +116,13 @@ describe('board address', () => {
     other.app._boardAdresseSchreiben();
     expect(other.win.location.pathname).toBe('/session/abc');
   });
+
+  it("Review P2 K2: writing the path keeps an open point page's #/p/<key>", () => {
+    const { win, app } = boot('http://localhost/board#/p/lv-07');
+    app._board = { open: true, view: 'baum', baum: { sel: 'punkt:lv-07' }, list: { projekte: [{ key: 'neon' }] } };
+    app._boardProjekt = () => 'neon';
+    app._boardAdresseSchreiben();
+    expect(win.location.pathname).toBe('/board/neon/punkt:lv-07');
+    expect(win.location.hash).toBe('#/p/lv-07');
+  });
 });
