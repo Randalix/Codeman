@@ -24,7 +24,7 @@
  * Every write broadcasts `board:updated {task}` so an open panel reloads that card.
  */
 
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse, type ApiResponse } from '../../types.js';
 import { resolveParentSessionId } from '../route-helpers.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
@@ -359,6 +359,85 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   const teilBilderOk = (teile: BoardTeil[] | undefined, named: string[]) =>
     (teile ?? []).every((t) => !t.bild || named.includes(t.bild));
 
+  /**
+   * `board abnahme --vorschau` (vertrag-pruefpunkte §12): every check of a request, nothing written,
+   * nothing uploaded. The CLI sends file names and types only: refs `{pfad, typ}`, points
+   * `{text, dateien: [pfad]}`, parts without pictures. Answer: `{ok, fehler[], anzeige}` (Joe's view as text).
+   */
+  const vorschauAnfrage = async (
+    typed: string,
+    from: string,
+    body: Record<string, unknown>,
+    reply: FastifyReply
+  ): Promise<unknown> => {
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const fehler: string[] = [];
+    const trotzdem = body.trotzdem === true;
+    const aenderung = typeof body.aenderung === 'string' ? body.aenderung.trim() : body.aenderung;
+    const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
+    const technik = typeof body.technik === 'string' ? body.technik.trim() || undefined : body.technik;
+    const shape = anfrageProblem(aenderung, frage, technik);
+    if (shape) fehler.push(shape);
+    else {
+      const w = jargonIn(`${aenderung as string} ${frage as string}`);
+      if (w.length && !trotzdem) fehler.push(`Fachbegriffe im Text für Joe: ${w.join(', ')} – in --technik schreiben`);
+    }
+    const tc = teileCheck(body.teile, trotzdem);
+    if ('error' in tc) fehler.push(tc.error);
+    const refs = (Array.isArray(body.refs) ? body.refs : []).filter(
+      (r): r is { pfad: string; typ?: unknown } => !!r && typeof (r as { pfad?: unknown }).pfad === 'string'
+    );
+    const rawP = Array.isArray(body.pruefpunkte) ? (body.pruefpunkte as { text?: unknown; dateien?: unknown }[]) : [];
+    let punkte: { id: string; text: string; dateien: string[] }[] = [];
+    if (!rawP.length || rawP.length > MAX_PRUEFPUNKTE) {
+      fehler.push(`pruefpunkte: 1 bis ${MAX_PRUEFPUNKTE} Prüfpunkte (--pruef "worauf Joe achten soll|bild.png")`);
+    } else {
+      const p = normalizePruefpunkte(rawP.map((x, i) => ({ id: `p${i + 1}`, text: x?.text })));
+      if ('error' in p) fehler.push(p.error);
+      else {
+        punkte = p.map((x, i) => {
+          const d = rawP[i]?.dateien;
+          return { ...x, dateien: Array.isArray(d) ? d.filter((y): y is string => typeof y === 'string') : [] };
+        });
+        const pw = jargonIn(p.map((x) => x.text).join(' '));
+        if (pw.length && !trotzdem) fehler.push(`Fachbegriffe in den Prüfpunkten: ${pw.join(', ')}`);
+      }
+    }
+    const pfade = refs.map((r) => r.pfad);
+    const genannt = new Set(punkte.flatMap((x) => x.dateien));
+    for (const d of genannt) if (!pfade.includes(d)) fehler.push(`Prüfpunkt nennt ${d}, das nicht in der Anfrage ist`);
+    for (const d of pfade)
+      if (!genannt.has(d)) fehler.push(`Bild ${d.split('/').pop()} hat keinen Prüfpunkt (worauf achten?)`);
+    if (!refs.some((r) => typeof r.typ === 'string' && /^(image|video)\//.test(r.typ)))
+      fehler.push('eine Abnahme-Anfrage braucht mindestens ein Bild oder Video');
+    const r = await deps.service.resolveForWrite(typed);
+    if (!('task' in r)) {
+      const e = resolveError(r);
+      reply.code(e.code);
+      return e.body;
+    }
+    const det = await deps.service.detail(r.task);
+    if ('card' in det && det.card.category === 'plan')
+      fehler.push('dieser Plan ist noch nicht angenommen: erst board annehmen, dann um Abnahme bitten');
+    const name = (pfad: string) => pfad.split('/').pop() ?? pfad;
+    const anzeige = [
+      `Änderung: ${typeof aenderung === 'string' ? aenderung : ''}`,
+      `Frage: ${typeof frage === 'string' ? frage : ''}`,
+      ...(punkte.length ? ['Prüfpunkte:'] : []),
+      ...punkte.map(
+        (x) => `  ${x.id.toUpperCase()} ${x.text}${x.dateien.length ? ` (${x.dateien.map(name).join(', ')})` : ''}`
+      ),
+      ...(!('error' in tc) && tc.teile?.length
+        ? ['Teile:', ...tc.teile.map((t) => `  ${t.name}: ${t.zustand}${t.text ? ` – ${t.text}` : ''}`)]
+        : []),
+      ...(typeof technik === 'string' ? [`Technik (klein): ${technik}`] : []),
+    ].join('\n');
+    return { success: true, data: { ok: !fehler.length, fehler, anzeige } };
+  };
+
   // Only a request opens the decision; a newer one replaces the open one.
   app.post('/api/board/:task/anfrage', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
@@ -378,7 +457,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       refs?: unknown;
       teile?: unknown;
       pruefpunkte?: unknown;
+      vorschau?: unknown;
     };
+    if (body.vorschau === true) return vorschauAnfrage(typed, from, body, reply);
     const aenderung = typeof body.aenderung === 'string' ? body.aenderung.trim() : body.aenderung;
     const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
     const technik = typeof body.technik === 'string' ? body.technik.trim() || undefined : body.technik;

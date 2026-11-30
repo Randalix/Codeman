@@ -17,6 +17,7 @@ import {
   herkunftKurz,
   letzteFaelligkeit,
   parseAbendzeit,
+  sammleKlicks,
 } from '../src/board/board-abendliste.js';
 import type { BoardConfig } from '../src/board/tw-source.js';
 
@@ -276,6 +277,41 @@ describe('abendliste', () => {
       projekt: 'neon',
     };
     expect(formatListe([k], () => 'T')).toBe('Heute nachgebessert: T');
+  });
+
+  it('Prüfpunkte W2: a point sent back is in the list ("Prüfpunkt zurück: T P2"); ok verdicts are not', () => {
+    const k = {
+      task: A,
+      art: 'pruefpunkt' as const,
+      punkt: 'p2',
+      ts: 'x',
+      quelle: 'browser-ui' as const,
+      weg: 'domain' as const,
+      projekt: 'neon',
+    };
+    expect(formatListe([k], () => 'Kegel')).toBe('Heute Prüfpunkt zurück: Kegel P2');
+    expect(formatListe([{ ...k, weg: 'lokal' as const }], () => 'Kegel')).toMatch(
+      /^Heute Prüfpunkt zurück: Kegel P2 \(/
+    );
+    const d = mkdtempSync(join(tmpdir(), 'abend-pruef-'));
+    try {
+      const st = new BoardStore(d);
+      const { entry: beleg } = st.append({ task: A, station: 'beleg', text: 'E', autor: { session: 's', name: 'w' } });
+      for (const wert of ['ok', 'nachbessern'] as const)
+        st.append({
+          task: A,
+          station: 'urteil',
+          text: `p2 ${wert}`,
+          autor: null,
+          ref: beleg.id,
+          urteil: { punkt: 'p2', wert },
+          klick: { quelle: 'browser-ui', weg: 'domain' },
+        });
+      const got = sammleKlicks(st, new Date(0), new Date(Date.now() + 60_000));
+      expect(got).toEqual([expect.objectContaining({ task: A, art: 'pruefpunkt', punkt: 'p2' })]);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   });
 
   it('K3: a list caught up over several days says "Seit <Datum>", not "Heute"', () => {

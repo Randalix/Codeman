@@ -478,6 +478,150 @@ describe('board routes', () => {
     }
   });
 
+  describe('Prüfpunkte (vertrag-pruefpunkte §4/§7)', () => {
+    const urteil = (payload: Record<string, unknown>, headers: Record<string, string> = asUi) =>
+      h.app.inject({ method: 'POST', url: '/api/board/3f2a/urteil', headers, payload });
+    const klick = (payload: Record<string, unknown>) =>
+      h.app.inject({ method: 'POST', url: '/api/board/3f2a/klick', headers: asUi, payload });
+    const mail = () =>
+      agentInbox
+        .unseen(AGENT)
+        .map((m) => m.text)
+        .join('\n');
+
+    it('urteil: gates like a click (403 header, 409 old request, 400 unknown point or value)', async () => {
+      await fill();
+      const old = await ask(undefined, undefined, 200, false);
+      expect((await urteil({ anfrage: old, punkt: 'p1', wert: 'ok' }, { ...asUi, ...asAgent })).statusCode).toBe(403);
+      const neu = await ask('Kegel ohne Ringe, zweiter Versuch', undefined, 200, false);
+      const stale = await urteil({ anfrage: old, punkt: 'p1', wert: 'ok' });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().error).toMatch(/newer approval request/);
+      expect((await urteil({ anfrage: neu, punkt: 'p2', wert: 'ok' })).statusCode).toBe(400);
+      expect((await urteil({ anfrage: neu, punkt: 'p1', wert: 'super' })).statusCode).toBe(400);
+      expect(h.store.read(T1).some((e) => e.station === 'urteil' && (e.ref === old || e.ref === neu))).toBe(false);
+    });
+
+    it('abnahme is 409 until every point is ok; ok and offen send nothing, nachbessern goes to the owner', async () => {
+      await fill();
+      const a = await ask(undefined, undefined, 200, false);
+      agentInbox.resetForTests();
+      const zu = await klick({ art: 'abnahme', anfrage: a });
+      expect(zu.statusCode).toBe(409);
+      expect(zu.json().error).toBe('noch nicht alle Prüfpunkte ok (0 von 1): p1 offen');
+      const nb = await urteil({ anfrage: a, punkt: 'p1', wert: 'nachbessern', text: 'links noch ein Ring' });
+      expect(nb.statusCode).toBe(200);
+      expect(nb.json().data).toMatchObject({
+        punkt: 'p1',
+        wert: 'nachbessern',
+        quelle: 'browser-ui',
+        posted: { to: AGENT },
+      });
+      expect(mail()).toMatch(
+        /^\[Board-Prüfpunkt\] Task 3f2a91c0 „Kegel-Ringe“ P1 „Sind die Ringe am Kegel weg\?“: nachbessern – links noch ein Ring \(Ereignis [0-9a-f]{8}; 1 nachbessern\) \| Herkunft: Joe \(Browser\) · lokal; keine Freigabe für Merge\/Deploy\/Löschen\.$/
+      );
+      expect((await klick({ art: 'abnahme', anfrage: a })).json().error).toMatch(/p1 nachbessern/);
+      agentInbox.resetForTests();
+      const ok = await urteil({ anfrage: a, punkt: 'p1', wert: 'ok' });
+      expect(ok.json().data).toMatchObject({ stand: { n: 1, ok: 1 }, posted: null });
+      expect(mail()).toBe('');
+      const r = await klick({ art: 'abnahme', anfrage: a });
+      expect(r.statusCode).toBe(200);
+      expect(mail()).toMatch(/Abgenommen: Task 3f2a91c0 .*\(Prüfpunkte: 1 ok\)/);
+      // Decided: no more verdicts.
+      expect((await urteil({ anfrage: a, punkt: 'p1', wert: 'offen' })).statusCode).toBe(409);
+    });
+
+    it('nachbessern without a reason takes it from the verdicts; with nothing to rework it stays 400', async () => {
+      await fill();
+      const a = await ask(undefined, undefined, 200, false);
+      expect((await klick({ art: 'nachbessern', anfrage: a })).statusCode).toBe(400);
+      await urteil({ anfrage: a, punkt: 'p1', wert: 'nachbessern', text: 'zu dunkel' });
+      agentInbox.resetForTests();
+      const r = await klick({ art: 'nachbessern', anfrage: a });
+      expect(r.statusCode).toBe(200);
+      expect(
+        h.store
+          .read(T1)
+          .filter((e) => e.station === 'nachbessern')
+          .at(-1)
+      ).toMatchObject({ text: 'P1 nachbessern: zu dunkel', anfrageId: a });
+      expect(mail()).toMatch(
+        /Nachbessern für Task 3f2a91c0 .*\(Prüfpunkte: 1 nachbessern\): P1 nachbessern: zu dunkel/
+      );
+    });
+
+    it('a verdict without the UI marking says "nicht Joe (API)"', async () => {
+      await fill();
+      const a = await ask(undefined, undefined, 200, false);
+      agentInbox.resetForTests();
+      const r = await urteil({ anfrage: a, punkt: 'p1', wert: 'nachbessern' }, {});
+      expect(r.json().data.quelle).toBe('api');
+      expect(mail()).toMatch(/Herkunft: nicht Joe \(API\)/);
+    });
+
+    it('§12 vorschau: every check, nothing written; the view as Joe sees it', async () => {
+      await fill();
+      const vor = h.store.read(T1).length;
+      const post = (p: Record<string, unknown>) =>
+        h.app.inject({
+          method: 'POST',
+          url: '/api/board/3f2a/anfrage',
+          headers: asAgent,
+          payload: {
+            vorschau: true,
+            aenderung: 'Kegel ohne Ringe',
+            frage: 'Sind die Ringe weg?',
+            refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', typ: 'image/png' }],
+            pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', dateien: ['/x/l6.png'] }],
+            teile: [{ name: 'L6', zustand: 'knapp', text: 'Die Kurve ist eng.' }],
+            technik: 'commit a1b2c3d',
+            ...p,
+          },
+        });
+      const ok = await post({});
+      expect(ok.statusCode).toBe(200);
+      expect(ok.json().data).toEqual({
+        ok: true,
+        fehler: [],
+        anzeige:
+          'Änderung: Kegel ohne Ringe\nFrage: Sind die Ringe weg?\nPrüfpunkte:\n  P1 Sind die Ringe am Kegel weg? (l6.png)\nTeile:\n  L6: knapp – Die Kurve ist eng.\nTechnik (klein): commit a1b2c3d',
+      });
+      const bad = await post({
+        aenderung: 'Fix in board-flow.ts',
+        refs: [
+          { art: 'datei', host: 'albus', pfad: '/x/l6.png', typ: 'image/png' },
+          { art: 'datei', host: 'albus', pfad: '/x/l7.png', typ: 'image/png' },
+        ],
+      });
+      expect(bad.json().data.ok).toBe(false);
+      expect(bad.json().data.fehler).toEqual([
+        expect.stringMatching(/^Fachbegriffe im Text für Joe: board-flow\.ts/),
+        'Bild l7.png hat keinen Prüfpunkt (worauf achten?)',
+      ]);
+      expect((await post({ pruefpunkte: [] })).json().data.fehler[0]).toMatch(/^pruefpunkte: 1 bis 8/);
+      expect(h.store.read(T1).length).toBe(vor);
+    });
+
+    it('W1: 64 verdicts per request, then 409; approval still works', async () => {
+      await fill();
+      const a = await ask(undefined, undefined, 200, false);
+      for (let i = 0; i < 64; i++)
+        h.store.append({
+          task: T1,
+          station: 'urteil',
+          text: 'p1',
+          autor: null,
+          ort: 'Board',
+          ref: a,
+          urteil: { punkt: 'p1', wert: i % 2 ? 'ok' : 'offen' },
+          klick: { quelle: 'browser-ui', weg: 'domain' },
+        });
+      expect((await urteil({ anfrage: a, punkt: 'p1', wert: 'ok' })).statusCode).toBe(409);
+      expect((await klick({ art: 'abnahme', anfrage: a })).statusCode).toBe(200);
+    });
+  });
+
   describe('zurueckziehen (BK 30.11.)', () => {
     const OTHER = 'cccccccc-3333-4333-8333-333333333333';
     const zurueck = (ziel: string, grund: unknown = 'Anfrage ungültig', headers: Record<string, string> = asAgent) =>

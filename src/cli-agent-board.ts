@@ -75,6 +75,23 @@ interface FlowNodeRow {
   autor?: { name: string } | null;
   via?: string;
   refs?: { art: string; pfad?: string; kopie?: unknown }[];
+  id?: string;
+  pruefpunkte?: {
+    id: string;
+    text: string;
+    urteil?: { wert: string; text?: string; quelle?: string; weg?: string };
+  }[];
+}
+
+/** The check points of the newest request that has any: one line each, with Joe's last verdict and its origin. */
+function pruefLines(nodes: FlowNodeRow[]): string[] {
+  const n = [...nodes].reverse().find((x) => x.pruefpunkte?.length);
+  if (!n?.pruefpunkte) return [];
+  return n.pruefpunkte.map((p) => {
+    const u = p.urteil;
+    const wer = u ? (u.quelle === 'browser-ui' ? 'Joe' : 'nicht Joe (API)') + (u.weg ? ` · ${u.weg}` : '') : '';
+    return `  ${p.id.toUpperCase().padEnd(8)} ${(u?.wert ?? 'offen').padEnd(11)} ${p.text}${u?.text ? ` – ${u.text}` : ''}${wer ? `  (${wer})` : ''}`;
+  });
 }
 
 const CATEGORY_WORD: Record<CardRow['category'], string> = {
@@ -181,6 +198,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   if (options.kurz) {
     // Two lines plus the open annotations: what an agent needs after a [Board] post.
     out(deps, `  ${stationMarks(c.dots)}  ${offen.length} Anmerkung(en) offen`);
+    for (const l of pruefLines(data.flow.nodes)) out(deps, l);
     for (const k of offen.slice(0, 5)) out(deps, kommentarLine(k));
     return BOARD_EXIT.ok;
   }
@@ -205,6 +223,11 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   for (const n of data.flow.nodes) {
     const pfade = (n.refs ?? []).flatMap((r) => (r.art === 'datei' && r.kopie && r.pfad ? [r.pfad] : []));
     if (!n.autor && pfade.length) out(deps, `  bilder   ${n.station}: ${pfade.join(', ')}`);
+  }
+  const pl = pruefLines(data.flow.nodes);
+  if (pl.length) {
+    out(deps, '  prüfpunkte (Joes Urteil je Punkt; abnehmen geht erst, wenn alle ok sind):');
+    for (const l of pl) out(deps, l);
   }
   if (data.flow.notes.length) out(deps, `  notizen  ${data.flow.notes.length}`);
   if (offen.length) out(deps, `  anmerk.  ${offen.length} offen (codeman agent board anmerkungen)`);
@@ -299,6 +322,49 @@ export function parseTeile(
   return out;
 }
 
+export interface PruefEingabe {
+  text: string;
+  /** Absolute paths of the pictures this point is about. */
+  dateien: string[];
+}
+
+/**
+ * `--pruef "worauf Joe achten soll|a.png,b.png"`: 1 to 8 check points, each one line of at most
+ * 200 characters; the pictures after `|` (comma-separated) are the ones it is about.
+ */
+export function parsePruef(
+  raw: string[] | undefined,
+  o: { cwd?: string; fileExists?: (p: string) => boolean; host?: string }
+): PruefEingabe[] | { error: string } {
+  const list = raw ?? [];
+  if (!list.length)
+    return {
+      error:
+        'abnahme braucht mindestens ein --pruef "worauf Joe achten soll|bild.png" (jedes Bild in mindestens einem Prüfpunkt)',
+    };
+  if (list.length > 8) return { error: '--pruef: höchstens 8' };
+  const exists = o.fileExists ?? existsSync;
+  const out: PruefEingabe[] = [];
+  for (const v of list) {
+    const i = v.indexOf('|');
+    const text = (i < 0 ? v : v.slice(0, i)).trim();
+    if (!text || text.length > 200 || /[\n\t]/.test(text))
+      return { error: `--pruef ${v}: ein Satz, eine Zeile, höchstens 200 Zeichen, z.B. "Sind die Ringe weg?|l6.png"` };
+    if (out.some((x) => x.text === text)) return { error: `--pruef doppelt: ${text}` };
+    const dateien: string[] = [];
+    for (const d of i < 0 ? [] : v.slice(i + 1).split(',')) {
+      if (!d.trim()) continue;
+      const abs = resolvePath(o.cwd ?? process.cwd(), d.trim());
+      if (!exists(abs)) return { error: `--pruef ${text}: Datei nicht gefunden (${o.host ?? hostname()}): ${abs}` };
+      if (!KOPIE_TYPES[(abs.split('.').pop() ?? '').toLowerCase()])
+        return { error: `--pruef ${text}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)` };
+      if (!dateien.includes(abs)) dateien.push(abs);
+    }
+    out.push({ text, dateien });
+  }
+  return out;
+}
+
 /** The tiles as sent: each picture is the copy made of its file (a file the board would not keep: no picture). */
 function teileBody(teile: TeilEingabe[], refs: Record<string, unknown>[]) {
   return teile.map((t) => {
@@ -316,6 +382,10 @@ export interface BoardAbnahmeOptions {
   trotzdem?: boolean;
   /** `L6|knapp|<datei>|<Satz>`: parts with their own picture and state (up to 12). */
   teile?: string[];
+  /** `Text|a.png,b.png`: what Joe checks, 1 to 8; every picture named by one (BK 9131de57). */
+  pruef?: string[];
+  /** Run every check, write and upload nothing; print the request as Joe would see it (§12). */
+  vorschau?: boolean;
   /** Injectable for tests. */
   host?: string;
   fileExists?: (p: string) => boolean;
@@ -337,7 +407,9 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   if (shape) return failWith(deps, shape, BOARD_EXIT.refused);
   const teile = parseTeile(o.teile, o);
   if ('error' in teile) return failWith(deps, teile.error, BOARD_EXIT.refused);
-  const words = jargonIn([aenderung, frage, ...teile.map((t) => t.text ?? '')].join(' '));
+  const pruef = parsePruef(o.pruef, o);
+  if ('error' in pruef) return failWith(deps, pruef.error, BOARD_EXIT.refused);
+  const words = jargonIn([aenderung, frage, ...teile.map((t) => t.text ?? ''), ...pruef.map((x) => x.text)].join(' '));
   if (words.length && !o.trotzdem) {
     return failWith(
       deps,
@@ -357,7 +429,17 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     files.push(abs);
   }
   for (const t of teile) if (t.datei && !files.includes(t.datei)) files.push(t.datei);
+  for (const x of pruef) for (const d of x.dateien) if (!files.includes(d)) files.push(d);
   if (!files.length) return failWith(deps, 'abnahme braucht --datei <bild|video>', BOARD_EXIT.refused);
+  // Every picture named by a check point: refused here, before anything is uploaded.
+  const ohne = files.filter((f) => !pruef.some((x) => x.dateien.includes(f)));
+  if (ohne.length)
+    return failWith(
+      deps,
+      `${ohne.map((f) => f.split('/').pop()).join(', ')}: kein Prüfpunkt nennt ${ohne.length === 1 ? 'dieses Bild' : 'diese Bilder'} (worauf soll Joe achten?): --pruef "Text|${ohne[0].split('/').pop()}"`,
+      BOARD_EXIT.refused
+    );
+  if (o.vorschau) return vorschau(deps, o, { aenderung, frage, technik, teile, pruef, files, host });
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
@@ -386,6 +468,13 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       ...(technik ? { technik } : {}),
       ...(o.trotzdem ? { trotzdem: true } : {}),
       ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
+      pruefpunkte: pruef.map((x) => {
+        const ids = x.dateien.flatMap((d) => {
+          const k = refs.find((r) => r.pfad === d)?.kopie as { id: string } | undefined;
+          return k ? [k.id] : [];
+        });
+        return { text: x.text, ...(ids.length ? { bilder: ids } : {}) };
+      }),
       refs,
     },
   });
@@ -407,9 +496,68 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   }
   out(
     deps,
-    `ok Abnahme-Anfrage (${d.task.slice(0, 8)}) – ${copies.length} Bild(er) – Joe sieht sie unter „Wartet auf dich“${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}`
+    `ok Abnahme-Anfrage (${d.task.slice(0, 8)}) – ${copies.length} Bild(er) – ${pruef.length} Prüfpunkt${pruef.length === 1 ? '' : 'e'} – Joe sieht sie unter „Wartet auf dich“${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}`
   );
   return BOARD_EXIT.ok;
+}
+
+/** `--vorschau`: sizes and types checked here, the server runs every other check; nothing is written. */
+async function vorschau(
+  deps: AgentDeps,
+  o: BoardAbnahmeOptions,
+  a: {
+    aenderung: string;
+    frage: string;
+    technik?: string;
+    teile: TeilEingabe[];
+    pruef: PruefEingabe[];
+    files: string[];
+    host: string;
+  }
+): Promise<number> {
+  const lokal: string[] = [];
+  const size = o.fileSize ?? ((p: string) => statSync(p).size);
+  for (const f of a.files) {
+    let n = 0;
+    try {
+      n = size(f);
+    } catch {
+      lokal.push(`${f}: nicht lesbar`);
+    }
+    if (n > KOPIE_MAX_BYTES) lokal.push(`${f.split('/').pop()}: größer als 10 MB, das Board würde es nicht speichern`);
+  }
+  const typ = (f: string) => KOPIE_TYPES[(f.split('.').pop() ?? '').toLowerCase()];
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(o.task)}/anfrage`,
+    body: {
+      vorschau: true,
+      aenderung: a.aenderung,
+      frage: a.frage,
+      ...(a.technik ? { technik: a.technik } : {}),
+      ...(o.trotzdem ? { trotzdem: true } : {}),
+      ...(a.teile.length
+        ? { teile: a.teile.map((t) => ({ name: t.name, zustand: t.zustand, ...(t.text ? { text: t.text } : {}) })) }
+        : {}),
+      pruefpunkte: a.pruef.map((x) => ({ text: x.text, dateien: x.dateien })),
+      refs: a.files.map((f) => ({ art: 'datei', host: a.host, pfad: f, typ: typ(f) })),
+    },
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { ok: boolean; fehler: string[]; anzeige: string };
+  const fehler = [...lokal, ...d.fehler];
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ ok: !fehler.length, fehler, anzeige: d.anzeige }));
+  } else {
+    out(deps, d.anzeige);
+    out(
+      deps,
+      fehler.length
+        ? `Vorschau: ${fehler.length} Problem(e):\n${fehler.map((f) => `  - ${f}`).join('\n')}`
+        : 'Vorschau ok: so würde Joe die Anfrage sehen (nichts gesendet).'
+    );
+  }
+  return fehler.length ? 1 : BOARD_EXIT.ok;
 }
 
 export interface BoardMeilensteinInfoOptions {
@@ -2228,6 +2376,12 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12)",
       (v: string, prev: string[] = []) => [...prev, v]
     )
+    .option(
+      '--pruef <punkt>',
+      'What Joe checks, one sentence, and the pictures it is about: "Sind die Ringe weg?|l6.png,l7.png" (needed: 1 to 8; every picture named by one). Joe judges each point; approval needs all ok',
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option('--vorschau', 'Check everything and print the request as Joe would see it; nothing is sent or uploaded')
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
     .action(
@@ -2239,6 +2393,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           datei?: string[];
           technik?: string;
           teil?: string[];
+          pruef?: string[];
+          vorschau?: boolean;
           trotzdem?: boolean;
           json?: boolean;
         }
@@ -2251,6 +2407,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             dateien: opts.datei ?? [],
             technik: opts.technik,
             teile: opts.teil,
+            pruef: opts.pruef,
+            vorschau: opts.vorschau,
             trotzdem: opts.trotzdem,
           })
         )

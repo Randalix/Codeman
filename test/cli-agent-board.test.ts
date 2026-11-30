@@ -332,6 +332,57 @@ describe('agent board ls/show', () => {
   });
 });
 
+describe("board show: check points with Joe's last verdict and its origin (§3)", () => {
+  it('lists the points of the newest request; offen without a verdict', async () => {
+    const card = {
+      task: T1,
+      title: 'Kegel-Ringe',
+      abt: 'welt',
+      category: 'wait',
+      dots: ['', 'on', 'on', 'on', 'on', 'wait'],
+      owner: { name: 'welt-w2', session: null },
+      lastActivity: '2026-11-29T09:00:00Z',
+      joeOk: false,
+    };
+    const x = deps({
+      json: {
+        success: true,
+        data: {
+          card,
+          flow: {
+            nodes: [
+              {
+                station: 'abnahme',
+                title: 'Sind die Ringe weg?',
+                state: 'wait',
+                pruefpunkte: [
+                  {
+                    id: 'p1',
+                    text: 'Ringe am Kegel weg?',
+                    urteil: { wert: 'ok', quelle: 'browser-ui', weg: 'domain' },
+                  },
+                  {
+                    id: 'p2',
+                    text: 'Kurve L6 fahrbar?',
+                    urteil: { wert: 'nachbessern', text: 'zu eng', quelle: 'api', weg: 'lokal' },
+                  },
+                  { id: 'p3', text: 'Schilder lesbar?' },
+                ],
+              },
+            ],
+            notes: [],
+          },
+        },
+      },
+    });
+    expect(await agentBoardShow(x.d, '3f2a')).toBe(0);
+    const t = x.out.join('\n');
+    expect(t).toMatch(/P1\s+ok\s+Ringe am Kegel weg\?  \(Joe · domain\)/);
+    expect(t).toMatch(/P2\s+nachbessern Kurve L6 fahrbar\? – zu eng  \(nicht Joe \(API\) · lokal\)/);
+    expect(t).toMatch(/P3\s+offen\s+Schilder lesbar\?$/m);
+  });
+});
+
 describe('board show: imported notes are never open (review K4)', () => {
   it('counts only real open comments', async () => {
     const row = (id: string, extra = {}) => ({
@@ -554,6 +605,7 @@ describe('agent board abnahme (ask Joe)', () => {
     aenderung: 'Kegel ohne Ringe',
     frage: 'Sind die Ringe weg?',
     dateien: ['l6.png'],
+    pruef: ['Sind die Ringe am Kegel weg?|l6.png'],
     host: 'albus',
     cwd: '/work',
     fileExists: () => true,
@@ -568,6 +620,7 @@ describe('agent board abnahme (ask Joe)', () => {
       await agentBoardAbnahme(x.d, {
         ...base,
         teile: ['L6|knapp|l6.png|Die Kurve ist eng.', 'L7|geht nicht||', 'L8|ok|l8.png|'],
+        pruef: ['Sind die Ringe am Kegel weg?|l6.png,l8.png'],
       })
     ).toBe(0);
     const uploads = x.calls.filter((c) => c.path.endsWith('/kopie'));
@@ -604,9 +657,14 @@ describe('agent board abnahme (ask Joe)', () => {
       const id = `c${n}c0c0c0-1111-4222-8333-444455556666`;
       return { status: 200, text: '', json: { success: true, data: { kopie: { ...KOPIE, id } } } as never };
     };
-    expect(await agentBoardAbnahme(x.d, { ...base, dateien: [], teile: ['L6|knapp|l6.png|', 'L8|ok|l8.png|'] })).toBe(
-      0
-    );
+    expect(
+      await agentBoardAbnahme(x.d, {
+        ...base,
+        dateien: [],
+        teile: ['L6|knapp|l6.png|', 'L8|ok|l8.png|'],
+        pruef: ['Ist L6 gut?|l6.png', 'Ist L8 gut?|l8.png'],
+      })
+    ).toBe(0);
     const body = x.calls.find((c) => c.path.endsWith('/anfrage'))!.body as { teile: { bild: string }[] };
     expect(body.teile.map((t) => t.bild)).toEqual([
       'c1c0c0c0-1111-4222-8333-444455556666',
@@ -622,9 +680,12 @@ describe('agent board abnahme (ask Joe)', () => {
       aenderung: 'Kegel ohne Ringe',
       frage: 'Sind die Ringe weg?',
       technik: 'commit a1b2c3d',
+      pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [KOPIE.id] }],
       refs: [{ art: 'datei', host: 'albus', pfad: '/work/l6.png', kopie: KOPIE }],
     });
-    expect(x.out).toEqual(['ok Abnahme-Anfrage (3f2a91c0) – 1 Bild(er) – Joe sieht sie unter „Wartet auf dich“']);
+    expect(x.out).toEqual([
+      'ok Abnahme-Anfrage (3f2a91c0) – 1 Bild(er) – 1 Prüfpunkt – Joe sieht sie unter „Wartet auf dich“',
+    ]);
   });
 
   it('refuses before any request: jargon, two questions, too long, not a picture', async () => {
@@ -633,6 +694,14 @@ describe('agent board abnahme (ask Joe)', () => {
       { frage: 'Passt das? Und das?' },
       { aenderung: 'x'.repeat(81) },
       { dateien: ['fahrt.log'] },
+      // Check points: needed, at most 8, one line, no twice, every picture named, no jargon.
+      { pruef: [] },
+      { pruef: Array.from({ length: 9 }, (_, i) => `Punkt ${i}|l6.png`) },
+      { pruef: ['Zwei\nZeilen|l6.png'] },
+      { pruef: ['Gleich|l6.png', 'Gleich'] },
+      { pruef: ['Ringe weg?'] },
+      { pruef: ['Ist cone_ring.wgsl ok?|l6.png'] },
+      { pruef: ['Ringe weg?|notiz.txt'] },
     ]) {
       const x = routed(ok);
       expect(await agentBoardAbnahme(x.d, { ...base, ...bad })).toBe(BOARD_EXIT.refused);
@@ -653,11 +722,49 @@ describe('agent board abnahme (ask Joe)', () => {
 
   it('no picture could be stored: refused with the hint to shorten or send a still', async () => {
     const x = routed(ok);
-    expect(await agentBoardAbnahme(x.d, { ...base, dateien: ['fahrt.mp4'], fileSize: () => 20 * 1024 * 1024 })).toBe(
-      BOARD_EXIT.refused
-    );
+    expect(
+      await agentBoardAbnahme(x.d, {
+        ...base,
+        dateien: ['fahrt.mp4'],
+        pruef: ['Fährt er sauber?|fahrt.mp4'],
+        fileSize: () => 20 * 1024 * 1024,
+      })
+    ).toBe(BOARD_EXIT.refused);
     expect(x.calls).toHaveLength(0);
     expect(x.err[0]).toContain('Video kürzen (unter 10 MB) oder ein Standbild schicken');
+  });
+
+  it('a picture without a check point is refused before any upload, naming it', async () => {
+    const x = routed(ok);
+    expect(await agentBoardAbnahme(x.d, { ...base, dateien: ['l6.png', 'l7.png'] })).toBe(BOARD_EXIT.refused);
+    expect(x.calls).toHaveLength(0);
+    expect(x.err[0]).toContain('l7.png: kein Prüfpunkt nennt dieses Bild');
+  });
+
+  it('--vorschau: nothing uploaded, the server checks, the view is printed; exit 1 on problems', async () => {
+    const x = routed({
+      status: 200,
+      json: {
+        success: true,
+        data: { ok: true, fehler: [], anzeige: 'Änderung: Kegel ohne Ringe\nFrage: Sind die Ringe weg?' },
+      },
+    });
+    expect(await agentBoardAbnahme(x.d, { ...base, vorschau: true })).toBe(0);
+    expect(x.calls.map((c) => c.path)).toEqual(['/api/board/3f2a/anfrage']);
+    expect(x.calls[0].body).toEqual({
+      vorschau: true,
+      aenderung: 'Kegel ohne Ringe',
+      frage: 'Sind die Ringe weg?',
+      pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', dateien: ['/work/l6.png'] }],
+      refs: [{ art: 'datei', host: 'albus', pfad: '/work/l6.png', typ: 'image/png' }],
+    });
+    expect(x.out.join('\n')).toContain('Vorschau ok');
+    const y = routed({
+      status: 200,
+      json: { success: true, data: { ok: false, fehler: ['dieser Plan ist noch nicht angenommen'], anzeige: 'A' } },
+    });
+    expect(await agentBoardAbnahme(y.d, { ...base, vorschau: true, fileSize: () => 20 * 1024 * 1024 })).toBe(1);
+    expect(y.out.join('\n')).toMatch(/2 Problem\(e\):\n  - l6.png: größer als 10 MB.*\n  - dieser Plan/);
   });
 
   it('a refused request takes its copies back', async () => {
@@ -681,6 +788,7 @@ describe('abnahme/entscheidung: copies refused for an unknown card', () => {
         aenderung: 'Der Himmel ist nachts dunkel',
         frage: 'Ist der Himmel jetzt dunkel?',
         dateien: ['/x/a.png'],
+        pruef: ['Ist der Himmel dunkel?|/x/a.png'],
         ...files,
       })
     ).toBe(BOARD_EXIT.unknown);

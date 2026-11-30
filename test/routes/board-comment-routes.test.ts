@@ -20,7 +20,7 @@ import { BoardService } from '../../src/board/board-service.js';
 import { TwSource } from '../../src/board/tw-source.js';
 import { sessionView } from '../../src/board/board-wiring.js';
 import { CommentMailer, DEBOUNCE_MS, lineFor } from '../../src/board/board-comment-mailer.js';
-import { IMPORT_SESSION, deriveComments } from '../../src/board/board-comments.js';
+import { IMPORT_SESSION, deriveComments, herkunft } from '../../src/board/board-comments.js';
 import { IMPORT_AUTOR } from '../../src/board/board-import.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
@@ -545,5 +545,12 @@ describe('board annotations', () => {
       joe(T2, 'noch nicht');
       expect(m2.tick({ flush: true }).sent).toHaveLength(0);
     });
+  });
+
+  it('Review Spieltest 1 K1: the origin of a comment carries its way (domain or lokal)', () => {
+    expect(herkunft({ autor: null, quelle: 'browser-ui', weg: 'domain' })).toBe('Herkunft: Joe (Browser) · domain');
+    expect(herkunft({ autor: null, klick: { quelle: 'api', weg: 'lokal' } })).toBe('Herkunft: nicht Joe (API) · lokal');
+    expect(herkunft({ autor: null, quelle: 'browser-ui' })).toBe('Herkunft: Joe (Browser)');
+    expect(herkunft({ autor: { session: 's', name: 'welt-w2' }, weg: 'domain' })).toBe('Herkunft: Session welt-w2');
   });
 });
