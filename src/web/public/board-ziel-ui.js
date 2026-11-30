@@ -750,24 +750,16 @@ Object.assign(CodemanApp.prototype, {
 
   /** The live session a board.json name or id prefix means (the area's lead), or null (none, or ambiguous). */
   _boardZielSession(wer) {
-    const key = String(wer || '')
-      .trim()
-      .toLowerCase();
-    if (!key) return null;
-    const all = [...(this.sessions?.values?.() ?? [])];
-    // Like the server's matchRolle: the exact name or the name without " (…)" / ": …"; two candidates = nobody.
-    const kurz = (n) => {
-      const l = String(n || '').toLowerCase();
-      const cut = [l.indexOf(' ('), l.indexOf(':')].filter((i) => i >= 0);
-      return (cut.length ? l.slice(0, Math.min(...cut)) : l).trim();
-    };
-    // An id-shaped entry means ids only: no session takes it by naming itself after the id.
-    if (/^[0-9a-f-]{8,}$/.test(key)) {
-      const byId = all.filter((s) => String(s.id).toLowerCase().startsWith(key));
-      return byId.length === 1 ? { id: byId[0].id, name: byId[0].name || byId[0].id.slice(0, 8) } : null;
-    }
-    const byName = all.filter((s) => (s.name || '').toLowerCase() === key || kurz(s.name) === key);
-    return byName.length === 1 ? { id: byName[0].id, name: byName[0].name } : null;
+    // The rule lives in board-ui.js (`boardRolleTraeger`, like the server's matchRolle); two candidates = nobody.
+    const t = boardRolleTraeger(wer, this.sessions?.values?.());
+    if (t.length !== 1) return null;
+    // An id-shaped entry may have a session without a name: its short id then.
+    const idForm = BOARD_ROLLEN_ID_RE.test(
+      String(wer || '')
+        .trim()
+        .toLowerCase()
+    );
+    return { id: t[0].id, name: idForm ? t[0].name || t[0].id.slice(0, 8) : t[0].name };
   },
 
   _boardZielNeuAufgabe() {

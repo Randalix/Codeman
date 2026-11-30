@@ -56,6 +56,33 @@ function boardEl(tag, cls, txt) {
   return e;
 }
 
+/** An id or id prefix (8+ hex characters and dashes), as board.json may name a role holder (ROLLEN_ID_RE, board-service.ts). */
+const BOARD_ROLLEN_ID_RE = /^[0-9a-f-]{8,}$/;
+
+/** A session's name without its suffix " (…)" / ": …", lower case (`rollenName`, board-service.ts). */
+function boardRolleName(name) {
+  const l = String(name || '').toLowerCase();
+  const cut = [l.indexOf(' ('), l.indexOf(':')].filter((i) => i >= 0);
+  return (cut.length ? l.slice(0, Math.min(...cut)) : l).trim();
+}
+
+/**
+ * THE role rule of the browser, the same as `rollenTraeger` in board-service.ts (G0c): the sessions a role entry of
+ * board.json (`leitung`, an area's lead) can mean. An id-shaped entry means ids only (a session must not take the
+ * role by naming itself after the holder's id): the session id starts with it. Otherwise the name, compared in lower
+ * case, equals it or equals it without the suffix. Returns the LIST, so "two candidates" (ambiguous: nobody has the
+ * role) can be told from "none". Every place that turns such an entry into a session uses this one function.
+ */
+function boardRolleTraeger(wer, sessions) {
+  const key = String(wer || '')
+    .trim()
+    .toLowerCase();
+  if (!key) return [];
+  const alle = [...(sessions ?? [])];
+  if (BOARD_ROLLEN_ID_RE.test(key)) return alle.filter((s) => String(s.id).toLowerCase().startsWith(key));
+  return alle.filter((s) => String(s.name || '').toLowerCase() === key || boardRolleName(s.name) === key);
+}
+
 /** A long technical title cut at a word (the full one goes into the tooltip). */
 function boardKurzTitelUi(t, max = 90) {
   const str = String(t || '').trim();
