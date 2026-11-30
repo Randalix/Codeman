@@ -150,7 +150,7 @@ Object.assign(CodemanApp.prototype, {
     kopf.append(zu);
     z.append(kopf);
     const inhalt = boardEl('div', 'pb-zettel-inhalt');
-    const src = this._boardZettelBild(begriff.bild);
+    const src = this._boardZettelBild(begriff.bild, begriff.knoten);
     if (src) {
       const img = boardEl('img');
       img.alt = begriff.name;
@@ -175,11 +175,21 @@ Object.assign(CodemanApp.prototype, {
     anker.after(z);
   },
 
-  /** The picture of a term: a board copy as `<task>/<copy id>`; a bare copy id has no card and shows nothing. */
-  _boardZettelBild(bild) {
-    if (typeof bild !== 'string' || !bild.includes('/')) return null;
-    const [task, id] = bild.split('/');
-    if (!task || !id) return null;
-    return boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`);
+  /**
+   * The picture of a term: a milestone copy id of the theme (`GET …/meilenstein/:key/kopie/:id`, what
+   * the server sends), or a board copy as `<task>/<copy id>`.
+   */
+  _boardZettelBild(bild, knoten) {
+    if (typeof bild !== 'string' || !bild) return null;
+    if (bild.includes('/')) {
+      const [task, id] = bild.split('/');
+      if (!task || !id) return null;
+      return boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`);
+    }
+    const projekt = this._boardProjekt?.();
+    if (!projekt || typeof knoten !== 'string' || !knoten.startsWith('punkt:')) return null;
+    return boardUrl(
+      `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(knoten.slice(6))}/kopie/${encodeURIComponent(bild)}`
+    );
   },
 });

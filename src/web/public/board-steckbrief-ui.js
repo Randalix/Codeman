@@ -176,7 +176,11 @@ Object.assign(CodemanApp.prototype, {
     // Fields in the area's order; an empty one says so.
     const dl = boardEl('dl', 'pb-sb-felder');
     for (const f of d.felder) {
-      const dt = boardEl('dt', null, f.label);
+      const dt = boardEl(
+        'dt',
+        null,
+        f.key === 'beispiel' && d.beispielLevel?.name ? `Am Beispiel ${d.beispielLevel.name}` : f.label
+      );
       const dd = boardEl('dd', f.aktuell ? null : 'offen');
       if (f.aktuell) {
         dd.append(this._boardFeldWert ? this._boardFeldWert(f, d) : boardEl('span', 'pb-sb-wert', f.aktuell.wert));

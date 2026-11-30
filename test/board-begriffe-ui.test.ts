@@ -131,10 +131,14 @@ describe('the card below the text', () => {
     expect(acts.nextElementSibling!.classList.contains('pb-zettel')).toBe(true);
   });
 
-  it('a bare copy id shows no picture; a text without a term has no buttons', () => {
+  it('a bare copy id is a milestone copy of the theme; no theme, no picture; a text without a term has no buttons', () => {
     const { app } = boot();
     app._board.begriffe.liste = [B('Slalom', 'punkt:s', { bild: 'c1c1c1c1-1111-4222-8333-444455556666' })];
     expect(app._boardZettelBild('c1c1c1c1-1111-4222-8333-444455556666')).toBeNull();
+    app._boardProjekt = () => 'neon';
+    expect(app._boardZettelBild('c1c1c1c1-1111-4222-8333-444455556666', 'punkt:vg-gegenverkehr')).toBe(
+      '/api/board/projekt/neon/meilenstein/vg-gegenverkehr/kopie/c1c1c1c1-1111-4222-8333-444455556666'
+    );
     expect(app._boardBText('p', null, 'nichts hier').querySelector('.pb-begriff')).toBeNull();
   });
 });

@@ -80,13 +80,13 @@ Object.assign(CodemanApp.prototype, {
     const id = boardZielId(t.ziel);
     if (!id) {
       const leer = boardEl('span', 'pb-link-leer', t.wort);
-      leer.title = 'Link ins Leere: dieses Ziel gibt es nicht';
+      leer.title = t.hinweis || 'Link ins Leere: dieses Ziel gibt es nicht';
       return leer;
     }
     const b = boardEl('button', 'pb-link pb-textlink', t.wort);
     b.type = 'button';
     b.dataset.ziel = id;
-    const name = typeof t.ziel === 'object' ? t.ziel?.name : null;
+    const name = t.name || (typeof t.ziel === 'object' ? t.ziel?.name : null);
     if (name) b.title = name;
     b.onclick = () => this._boardBaumGoto?.(id);
     return b;
@@ -190,6 +190,26 @@ Object.assign(CodemanApp.prototype, {
           boardEl('small', null, ` ${[w.quelle, w.ts ? boardTime(w.ts, true) : null].filter(Boolean).join(' · ')}`)
         );
         sec.append(q);
+      }
+      body.append(sec);
+    }
+    // What the texts of this theme point at, and what points at it (derived, origin Text).
+    if (d.links?.length) {
+      const sec = boardEl('div', 'pb-thema-links');
+      sec.append(boardEl('h3', null, `Verweise (${d.links.length})`));
+      for (const l of d.links) {
+        const row = boardEl('div', 'pb-thema-link');
+        const b = boardEl('button', 'pb-btn pb-baum-bzb');
+        b.type = 'button';
+        b.append(
+          boardEl('span', null, `↗ ${l.artName}: ${l.zielName ?? l.hinweis ?? '?'}`),
+          boardEl('small', null, `Text${l.quelle ? ` · ${l.quelle}` : ''}${l.zielArt ? ` · ${l.zielArt}` : ''}`)
+        );
+        const id = boardZielId(l.ziel);
+        if (id) b.onclick = () => this._boardBaumGoto?.(id);
+        else b.disabled = true;
+        row.append(b);
+        sec.append(row);
       }
       body.append(sec);
     }

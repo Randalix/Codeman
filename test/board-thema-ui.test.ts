@@ -44,9 +44,9 @@ const steckbrief = (over: Record<string, unknown> = {}) => ({
     feld('kurz', 'Kurz gesagt', 'Autos kommen entgegen.'),
     feld('genauer', 'Genauer', 'Nur im Brems-Slalom, nicht in Überholzonen, siehe Gegenverkehr.', [
       'Nur im ',
-      { ziel: { id: 'punkt:vg-slalom', name: 'Brems-Slalom', art: 'unterpunkt' }, wort: 'Brems-Slalom' },
+      { ziel: 'punkt:vg-slalom', wort: 'Brems-Slalom', name: 'Der Brems-Slalom', art: 'unterpunkt' },
       ', nicht in ',
-      { ziel: null, wort: 'Überholzonen' },
+      { ziel: null, wort: 'Überholzonen', hinweis: 'Link ins Leere: vg-ueberholzone' },
       ', siehe Gegenverkehr.',
     ]),
     feld('beispiel', 'Am Beispiel Level 7', null),
@@ -69,7 +69,33 @@ const steckbrief = (over: Record<string, unknown> = {}) => ({
     },
     { ref: 'kommentar:xx', ts: '2026-11-30T07:00:00Z', text: null, quelle: 'Kommentar' },
   ],
-  links: [],
+  beispielLevel: { key: 'lv-07', name: 'Level 7' },
+  links: [
+    {
+      id: 'text:abc',
+      richtung: 'aus',
+      art: 'verweist',
+      artName: 'verweist auf',
+      ziel: 'punkt:vg-slalom',
+      zielName: 'Brems-Slalom',
+      zielArt: 'unterpunkt',
+      herkunft: 'text',
+      quelle: 'genauer',
+      bestaetigt: null,
+    },
+    {
+      id: 'text:def',
+      richtung: 'ein',
+      art: 'verweist',
+      artName: 'erwähnt in',
+      ziel: null,
+      zielName: null,
+      herkunft: 'text',
+      quelle: 'kurz',
+      bestaetigt: null,
+      hinweis: 'Link ins Leere: x',
+    },
+  ],
   ...over,
 });
 
@@ -197,7 +223,17 @@ describe('theme profile', () => {
     expect(app._boardBaumGoto).toHaveBeenCalledWith('punkt:vg-slalom');
     const leer = wrap.querySelector('.pb-link-leer') as HTMLElement;
     expect(leer.textContent).toBe('Überholzonen');
-    expect(leer.title).toContain('Link ins Leere');
+    expect(leer.title).toBe('Link ins Leere: vg-ueberholzone');
+    expect(link.title).toBe('Der Brems-Slalom');
+    expect(wrap.querySelector('.pb-sb-felder dt:nth-of-type(3)')!.textContent).toBe('Am Beispiel Level 7');
+    const ver = [...wrap.querySelectorAll('.pb-thema-link button')] as HTMLButtonElement[];
+    expect(ver.map((v) => v.textContent)).toEqual([
+      '↗ verweist auf: Brems-SlalomText · genauer · unterpunkt',
+      '↗ erwähnt in: Link ins Leere: xText · kurz',
+    ]);
+    expect(ver[1].disabled).toBe(true);
+    ver[0].click();
+    expect(app._boardBaumGoto).toHaveBeenLastCalledWith('punkt:vg-slalom');
     // "Gegenverkehr" in the text is the theme's own term: no card; the dead-link word is no term hit either
     expect(wrap.querySelectorAll('.pb-sb-felder .pb-begriff').length).toBe(0);
   });
