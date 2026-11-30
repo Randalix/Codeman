@@ -24,7 +24,7 @@
  */
 
 const PUNKT_SEITE_KEY_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
-const PUNKT_SEITE_HASH_RE = /^#\/p\/([^/]+)(?:\/([a-z]+))?$/;
+const PUNKT_SEITE_HASH_RE = /^#\/p\/([^/]+)(?:\/([a-z][a-z0-9-]{0,31}))?$/;
 const PUNKT_SEITE_ABSCHNITTE = [
   ['jetzt', 'Jetzt wichtig'],
   ['steckbrief', 'Steckbrief'],
@@ -215,6 +215,8 @@ Object.assign(CodemanApp.prototype, {
   },
 
   _boardPunktSpringe(abschnitt) {
+    // An old address to the Steckbrief lands on the fields on a page built from blocks (board-seite-ui.js).
+    if (abschnitt === 'steckbrief' && document.getElementById('pbPs-merkmale')) abschnitt = 'merkmale';
     const el = document.getElementById(`pbPs-${abschnitt}`);
     // A section inside a closed "Mehr" of a level page: open it first, or there is nothing to scroll to.
     const zu = el?.closest?.('details');
@@ -265,6 +267,16 @@ Object.assign(CodemanApp.prototype, {
       box.append(seite);
       for (const det of seite.querySelectorAll('details')) if (offen.has(det.dataset.ps)) det.open = true;
       sammel.scrollTop = scroll;
+      return true;
+    }
+    // A milestone with an area: the page is built from blocks (board-seite-ui.js), the area's `seite` or the standard.
+    const bs = this._boardSeiteBau?.(n, hit, s.seite.abschnitt);
+    if (bs) {
+      seite.append(bs.leib);
+      box.append(seite);
+      for (const det of seite.querySelectorAll('details')) if (offen.has(det.dataset.ps)) det.open = true;
+      bs.main.scrollTop = scroll;
+      this._boardPunktBeobachte(bs.main, bs.nav);
       return true;
     }
     const nav = boardEl('nav', 'pb-ps-nav');
@@ -405,9 +417,15 @@ Object.assign(CodemanApp.prototype, {
     return null;
   },
 
-  _boardPunkt_unterpunkte(sec, n) {
-    const kinder = n.kinder.filter((k) => k.id.startsWith('punkt:') && k.haupt !== false);
-    if (!kinder.length) sec.append(boardEl('p', 'pb-note', 'Keine Unterpunkte.'));
+  /**
+   * `opt` (page builder, board-seite-ui.js; without it everything is as before): `nur` 'meilensteine' | 'ohne-meilensteine'
+   * narrows the children, `stand` adds the state pill, `leerWeg` leaves out the "none" note (the block drops the section).
+   */
+  _boardPunkt_unterpunkte(sec, n, opt = {}) {
+    let kinder = n.kinder.filter((k) => k.id.startsWith('punkt:') && k.haupt !== false);
+    if (opt.nur === 'meilensteine') kinder = kinder.filter((k) => k.art === 'meilenstein');
+    else if (opt.nur === 'ohne-meilensteine') kinder = kinder.filter((k) => k.art !== 'meilenstein');
+    if (!kinder.length && !opt.leerWeg) sec.append(boardEl('p', 'pb-note', 'Keine Unterpunkte.'));
     const ul = boardEl('ul', 'pb-ps-liste');
     for (const k of kinder) {
       const li = boardEl('li');
@@ -416,6 +434,7 @@ Object.assign(CodemanApp.prototype, {
       a.append(boardEl('span', 'pb-baum-art', k.artName ?? BAUM_ART[k.art] ?? ''), boardEl('span', null, ` ${k.name}`));
       if (k.zaehler?.offen || k.zaehler?.erledigt)
         a.append(boardEl('small', 'pb-mono', ` ${k.zaehler.offen} offen · ${k.zaehler.erledigt} erledigt`));
+      if (opt.stand && k.status) a.append(boardEl('span', `pb-pill${k.status === 'fertig' ? ' ok' : ''}`, k.status));
       a.onclick = () => this._boardPunktOeffnen(k.id.slice(6));
       li.append(a);
       ul.append(li);
