@@ -1489,6 +1489,35 @@ export async function agentBoardZeige(deps: AgentDeps, task: string): Promise<nu
   return BOARD_EXIT.ok;
 }
 
+/**
+ * Hand a not yet accepted plan on to a lead of an area of its project (area key, or the lead's name or
+ * id) or back to the coordinator. Only the project's coordinator or the session the plan is assigned to.
+ */
+export async function agentBoardWeitergeben(deps: AgentDeps, plan: string, an: string): Promise<number> {
+  const wer = an.trim();
+  if (!wer || wer.length > 100 || [...wer].some((c) => c.charCodeAt(0) < 0x20))
+    return failWith(deps, 'an: ein Bereich (z.B. verkehr) oder Name/Id seiner Leitung', BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(plan.trim())}/weitergeben`,
+    body: { an: wer },
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as {
+    task: string;
+    an: { session: string; name: string };
+    posted?: { ok?: boolean } | null;
+    cc?: { ok?: boolean } | null;
+  };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else
+    out(
+      deps,
+      `ok Plan ${d.task.slice(0, 8)} weitergegeben an ${d.an.name}${d.posted?.ok === false ? ' (kein Mailbox-Post möglich)' : ': Auftrag in der Mailbox'}${d.cc?.ok ? ', cc GF' : ''}`
+    );
+  return BOARD_EXIT.ok;
+}
+
 /** Move a card to another project folder (coordinator of the target, or Joe in the board). */
 export async function agentBoardProjekt(deps: AgentDeps, task: string, nach: string): Promise<number> {
   const n = nach.trim();
@@ -2543,6 +2572,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--json', 'Machine-readable output')
     .action((task: string, projekt: string, opts: { json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardProjekt(deps, task, projekt))
+    );
+
+  board
+    .command('weitergeben <plan> <an>')
+    .description(
+      "Hand a plan (not yet accepted) on to a lead of an area of its project (area key like verkehr, or the lead's name or id) or back to the coordinator. Only the coordinator or the session it is assigned to; the recipient gets the order in its mailbox"
+    )
+    .option('--json', 'Machine-readable output')
+    .action((plan: string, an: string, opts: { json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardWeitergeben(deps, plan, an))
     );
 
   board

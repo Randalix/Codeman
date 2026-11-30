@@ -28,6 +28,7 @@ import {
   agentBoardEntscheidung,
   agentBoardMeilenstein,
   agentBoardMeilensteinInfo,
+  agentBoardWeitergeben,
   agentBoardEntscheid,
   agentBoardPunkt,
   agentBoardBeziehung,
@@ -495,6 +496,7 @@ describe('agent board commands', () => {
       'liste',
       'zeige',
       'projekt',
+      'weitergeben',
       'annehmen',
       'ursache',
       'befund',
@@ -1114,6 +1116,41 @@ describe('agent board meilenstein-info', () => {
     expect(x.out[0]).toBe(
       'ok Steckbrief neon/lv-06 – Felder: strecke, verkehr – Satz für Joe – 1 Bild(er) – 1 Teil(e)'
     );
+  });
+
+  it('weitergeben: posts the recipient, prints who got it; refusals and bad input', async () => {
+    const ok = routed({
+      status: 200,
+      json: {
+        success: true,
+        data: {
+          task: 'f00df00d-0000-4000-8000-000000000000',
+          an: { session: 'c', name: 'gameplay-leitung (Huff)' },
+          posted: { to: 'c', ok: true },
+          cc: null,
+        },
+      },
+    });
+    expect(await agentBoardWeitergeben(ok.d, 'f00df00d', 'verkehr')).toBe(0);
+    expect(ok.calls[0]).toMatchObject({
+      method: 'POST',
+      path: '/api/board/f00df00d/weitergeben',
+      body: { an: 'verkehr' },
+    });
+    expect(ok.out[0]).toBe('ok Plan f00df00d weitergegeben an gameplay-leitung (Huff): Auftrag in der Mailbox');
+    const nein = routed({
+      status: 403,
+      json: {
+        success: false,
+        error: 'the coordinator of neon or the session it is assigned to hands it on',
+        errorCode: 'FORBIDDEN',
+      },
+    });
+    expect(await agentBoardWeitergeben(nein.d, 'f00df00d', 'verkehr')).not.toBe(0);
+    expect(nein.err.join(' ')).toContain('coordinator');
+    const leer = routed();
+    expect(await agentBoardWeitergeben(leer.d, 'f00df00d', '  ')).toBe(BOARD_EXIT.refused);
+    expect(leer.calls).toHaveLength(0);
   });
 
   it('a long field (over 300, up to 2000) goes to the server, which sets the limit; its refusal is shown', async () => {

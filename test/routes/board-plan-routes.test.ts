@@ -238,6 +238,75 @@ describe('board plan phase', () => {
     expect(card.owner).toMatchObject({ name: 'ui-w1', session: { id: OTHER } });
   });
 
+  it("weitergeben: coordinator or assignee hands a draft to a lead of the project (area key, name, id) or back; never Joe's word", async () => {
+    const LEAD = 'cccccccc-3333-4333-8333-333333333333';
+    const lead = createMockSession(LEAD) as unknown as { name: string };
+    lead.name = 'gameplay-leitung (Huff)';
+    h.ctx.sessions.set(LEAD, lead as never);
+    const bereich = (key: string, leitung: string | null) => ({
+      key,
+      name: key,
+      leitung,
+      abteilungen: [],
+      meilensteine: [],
+    });
+    (h.deps.service as unknown as { projects: () => unknown }).projects = () => ({
+      standard: 'neon',
+      legacy: false,
+      list: [
+        {
+          key: 'neon',
+          name: 'Neon',
+          koordinator: 'koord',
+          gf: null,
+          twProjekt: 'neon',
+          ordner: [],
+          abteilungen: ['welt'],
+          abteilungenSessions: { praefixe: {}, ausnahmen: {} },
+          bereiche: [bereich('verkehr', 'gameplay-leitung'), bereich('ui', OTHER), bereich('leer', null)],
+        },
+      ],
+    });
+    const id = await draft();
+    const geben = (an: unknown, headers: Record<string, string> = asAgent(KOORD)) =>
+      h.app.inject({ method: 'POST', url: `/api/board/${id}/weitergeben`, headers, payload: { an } });
+    // Joe uses "Zuweisen" in the board; a session that is neither coordinator nor assignee is refused.
+    expect((await geben('verkehr', asUi)).statusCode).toBe(403);
+    expect((await geben('verkehr', asAgent(AGENT))).statusCode).toBe(403);
+    expect((await geben('')).statusCode).toBe(400);
+    // Area key → its lead (name with suffix); posted to the lead, cc GF, an order with the sender named.
+    const r = await geben('verkehr');
+    expect(r.statusCode).toBe(200);
+    expect(r.json().data).toMatchObject({
+      an: { session: LEAD, name: 'gameplay-leitung (Huff)' },
+      posted: { to: LEAD },
+      cc: { to: GF },
+    });
+    const e = h.store.read(id).at(-1);
+    expect(e).toMatchObject({ station: 'zuweisung', autor: { session: KOORD, name: 'koord' }, an: { session: LEAD } });
+    expect(e?.klick).toBeUndefined();
+    const text = agentInbox.unseen(LEAD)[0].text;
+    expect(text).toContain(`codeman agent board annehmen ${id.slice(0, 8)}`);
+    expect(text).toContain('Weitergegeben von koord');
+    expect(text).toContain('kein Joe-Wort');
+    expect((await geben('verkehr')).statusCode).toBe(409); // already assigned to that lead
+    // Not a lead of the project (an ordinary session), an area without a lead, nobody by that name.
+    expect((await geben(AGENT)).statusCode).toBe(409);
+    expect((await geben('leer')).statusCode).toBe(409);
+    expect((await geben('niemand')).statusCode).toBe(409);
+    // The assignee (now the lead) hands it on by the other lead's id, then back to the coordinator.
+    const weiter = await geben(OTHER.slice(0, 8), asAgent(LEAD));
+    expect(weiter.json().data.an).toEqual({ session: OTHER, name: 'ui-w1' });
+    expect((await geben('verkehr', asAgent(LEAD))).statusCode).toBe(403); // no longer the assignee
+    const zurueck = await geben('koord', asAgent(OTHER));
+    expect(zurueck.json().data.an).toEqual({ session: KOORD, name: 'koord' });
+    const card = (await h.app.inject({ method: 'GET', url: `/api/board/${id}` })).json().data.card;
+    expect(card.plan.an).toMatchObject({ session: KOORD });
+    // Accepted: no more handing on.
+    h.store.append({ task: id, station: 'annahme', text: 'x', autor: { session: KOORD, name: 'koord' }, tw: TWNEW });
+    expect((await geben('verkehr')).statusCode).toBe(409);
+  });
+
   it('a copy made on the draft still shows on the accepted task card; the card limit counts both', async () => {
     const id = await draft();
     await h.app.inject({ method: 'POST', url: `/api/board/${id}/zuweisen`, headers: asUi, payload: { an: OTHER } });

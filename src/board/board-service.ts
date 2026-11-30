@@ -250,6 +250,11 @@ export class BoardService {
     return !!b?.leitung && matchRolle(b.leitung, this.sessions())?.id === sessionId;
   }
 
+  /** The live session a role name or id prefix means (matchRolle), or null. */
+  sessionDerRolle(wer: string): BoardSessionView | null {
+    return matchRolle(wer, this.sessions());
+  }
+
   /** The live session of an area's lead (`leitung`), or null (none configured, none running, or the name is ambiguous). */
   leitungOf(projekt: string, bereich: string): BoardSessionView | null {
     const b = this.projects()

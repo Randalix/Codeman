@@ -110,6 +110,21 @@ export function registerBoardPlanRoutes(
     return { card: { ...d.card, task: draftId }, flow: d.flow, entries, plan };
   };
 
+  /** The order a recipient of a draft gets in its mailbox; `herkunft` is the last line. */
+  const auftragText = (d: { card: BoardCard; plan: BoardEntry }, herkunft: string): string => {
+    const id8 = d.card.task.slice(0, 8);
+    // Joe's own draft title, never a title an agent entry set on the card.
+    const titel = d.plan.titel ?? d.plan.text.split('\n')[0];
+    const files = (d.plan.plan?.anhaenge ?? []).length;
+    return (
+      `[Board-Auftrag] Plan ${id8} „${titel}“${d.card.abt ? ` (Abteilung ${d.card.abt})` : ''}\n` +
+      `${d.plan.text === titel ? '' : `${d.plan.text.slice(0, 600)}\n`}` +
+      `Annehmen legt die Taskwarrior-Aufgabe über deinen Wrapper an: codeman agent board annehmen ${id8}` +
+      `${files ? ` · ${files} Anhang/Anhänge im Board` : ''}\n` +
+      herkunft
+    );
+  };
+
   const validLinks = (raw: unknown, self: string): string[] | null => {
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) return null;
@@ -407,21 +422,114 @@ export function registerBoardPlanRoutes(
         klick: origin(req),
         an: { session: to.id, name: to.name },
       });
-      const id8 = d.card.task.slice(0, 8);
-      // Joe's own draft title, never a title an agent entry set on the card.
-      const titel = d.plan.titel ?? d.plan.text.split('\n')[0];
-      const files = (d.plan.plan?.anhaenge ?? []).length;
-      const text =
-        `[Board-Auftrag] Plan ${id8} „${titel}“${d.card.abt ? ` (Abteilung ${d.card.abt})` : ''}\n` +
-        `${d.plan.text === titel ? '' : `${d.plan.text.slice(0, 600)}\n`}` +
-        `Annehmen legt die Taskwarrior-Aufgabe über deinen Wrapper an: codeman agent board annehmen ${id8}` +
-        `${files ? ` · ${files} Anhang/Anhänge im Board` : ''}\n` +
-        `(Zuweisung per Board, Herkunft ${entry.klick?.quelle} (Angabe, kein Beweis). Ein normaler Auftrag, kein Joe-Wort für Merge/Deploy/Löschen.)`;
+      const text = auftragText(
+        d,
+        `(Zuweisung per Board, Herkunft ${entry.klick?.quelle} (Angabe, kein Beweis). Ein normaler Auftrag, kein Joe-Wort für Merge/Deploy/Löschen.)`
+      );
       const posted = postTo(to.id, text, deps);
       let cc: PostResult | null = null;
       // The copy stays inside the card's project: its gf or coordinator, never another project's.
       const gf = deps.gf?.(cardProjekt(d.card)) ?? deps.koordinator?.(cardProjekt(d.card)) ?? null;
       if (gf && gf.id !== to.id) cc = postTo(gf.id, `${text}\n(cc GF: zugewiesen an ${to.name})`, deps);
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: d.card.task });
+      return { success: true, data: { task: d.card.task, an: entry.an, posted, cc } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  /**
+   * `codeman agent board weitergeben <plan> <an>`: the project's coordinator, or the session the draft is
+   * assigned to, hands a not yet accepted draft on to a lead of an area of the same project (an area key,
+   * or the lead's name or id) or back to the coordinator. Same entry and mailbox order as Joe's assignment,
+   * with the session as author instead of a click. Never Joe's word.
+   */
+  app.post('/api/board/:task/weitergeben', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const body = (req.body ?? {}) as { an?: unknown };
+    const from = deps.caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'handing on comes from a Codeman session (codeman agent board weitergeben); Joe assigns in the board'
+      );
+    }
+    const wer = typeof body.an === 'string' ? body.an.trim() : '';
+    if (!wer || wer.length > 100) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'an: an area key, or the name or id of its lead');
+    }
+    const d = await draftOf(typed, reply);
+    if ('error' in d) return d.error;
+    // Sync re-read: the draft's current state, not the one the card view was built from.
+    const plan = deriveFlow(deps.store.read(d.card.task)).plan;
+    if (plan?.angenommen) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, `already accepted by ${plan.angenommen.name}`);
+    }
+    if (d.card.projektUnklar) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'project unclear (not in board.json): Joe assigns it');
+    }
+    const projekt = cardProjekt(d.card) as string;
+    const k = deps.koordinator?.(projekt) ?? null;
+    if (k?.id !== from && plan?.an?.session !== from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        `the coordinator of ${projekt} or the session it is assigned to hands it on${plan?.an ? ` (now: ${plan.an.name})` : ''}`
+      );
+    }
+    // The recipient: an area's lead (by area key, or a name/id that is a lead) or the coordinator.
+    const bereiche = deps.service.projects().list.find((p) => p.key === projekt)?.bereiche ?? [];
+    const leads = bereiche.map((b) => deps.service.leitungOf(projekt, b.key)).filter((s): s is BoardSessionView => !!s);
+    const area = bereiche.find((b) => b.key === wer.toLowerCase());
+    const to = area ? deps.service.leitungOf(projekt, area.key) : deps.service.sessionDerRolle(wer);
+    if (!to) {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        area
+          ? `area ${area.key} has no running lead (none in board.json, not running, or the name is ambiguous)`
+          : `${wer}: no running session (or the name is ambiguous)`
+      );
+    }
+    if (to.id !== k?.id && !leads.some((s) => s.id === to.id)) {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        `${to.name} is neither a lead of an area of ${projekt} nor its coordinator`
+      );
+    }
+    if (plan?.an?.session === to.id) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, `already assigned to ${to.name}`);
+    }
+    if (!deps.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const self = ctx.sessions.get(from);
+    const name = self?.name ?? from.slice(0, 8);
+    try {
+      const { entry } = deps.store.append({
+        task: d.card.task,
+        station: 'zuweisung',
+        text: `Weitergegeben an ${to.name}`,
+        autor: { session: from, name, ...(self?.remote?.hostId ? { host: self.remote.hostId } : {}) },
+        ort: 'Board (weitergeben)',
+        an: { session: to.id, name: to.name },
+      });
+      const text = auftragText(
+        d,
+        `(Weitergegeben von ${name} per Board. Ein normaler Auftrag, kein Joe-Wort für Merge/Deploy/Löschen.)`
+      );
+      const posted = postTo(to.id, text, deps);
+      let cc: PostResult | null = null;
+      const gf = deps.gf?.(projekt) ?? k ?? null;
+      if (gf && gf.id !== to.id && gf.id !== from)
+        cc = postTo(gf.id, `${text}\n(cc GF: weitergegeben an ${to.name})`, deps);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: d.card.task });
       return { success: true, data: { task: d.card.task, an: entry.an, posted, cc } };
     } catch (err) {
