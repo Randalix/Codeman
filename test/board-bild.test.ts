@@ -232,11 +232,11 @@ describe('Exif Orientation survives, everything else of the Exif goes', () => {
     const i = b.indexOf(Buffer.from('Exif\0\0'));
     return i < 0 ? null : exifOrientationOf(b.subarray(i));
   };
-  // Reads the tag the way a viewer does: the new APP1 is big-endian with one entry.
+  // Reads the tag the way a viewer does: the new APP1 is little-endian with one entry.
   const exifOrientationOf = (seg: Buffer): number | null => {
     const t = seg.subarray(6);
-    if (t.toString('latin1', 0, 2) !== 'MM' || t.readUInt16BE(8) !== 1) return null;
-    return t.readUInt16BE(10) === 0x0112 ? t.readUInt16BE(18) : null;
+    if (t.toString('latin1', 0, 2) !== 'II' || t.readUInt16LE(8) !== 1) return null;
+    return t.readUInt16LE(10) === 0x0112 ? t.readUInt16LE(18) : null;
   };
 
   it.each([2, 3, 6, 8])('orientation %i is kept (little-endian input), GPS is gone', (o) => {
@@ -246,6 +246,11 @@ describe('Exif Orientation survives, everything else of the Exif goes', () => {
     // The new segment holds exactly one IFD0 entry: its length is the minimal 34.
     const at = r.data.indexOf(Buffer.from('Exif\0\0'));
     expect(r.data.readUInt16BE(at - 2)).toBe(34);
+    // Nothing of the original APP1 is left but this segment: no GPS pointer, no Make-like text.
+    const seg = r.data.subarray(at - 4, at - 2 + 34);
+    expect(seg.toString('hex')).toBe(
+      `ffe100224578696600004949` + `2a00080000000100` + `1201030001000000` + `0${o}00` + `0000` + `00000000`
+    );
   });
 
   it('big-endian input works too; orientation 1 writes no Exif at all', () => {

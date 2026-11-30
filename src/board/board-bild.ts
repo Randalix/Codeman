@@ -86,13 +86,14 @@ export function exifOrientation(seg: Buffer): number | null {
   return null;
 }
 
-/** A new APP1 that holds the Orientation tag and nothing else (big-endian TIFF, one IFD0 entry). */
+/** A new APP1 that holds the Orientation tag and nothing else (little-endian TIFF "II*\0", one IFD0 entry). */
 function orientationSegment(v: number): Buffer {
   const payload = Buffer.concat([
     Buffer.from('Exif\0\0', 'latin1'),
-    Buffer.from('MM\x00\x2a\x00\x00\x00\x08', 'latin1'),
-    Buffer.from([0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, v, 0x00, 0x00]),
-    Buffer.alloc(4), // no next IFD
+    Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]), // II, 42, IFD0 at 8
+    Buffer.from([0x01, 0x00]), // one entry
+    Buffer.from([0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, v, 0x00, 0x00, 0x00]), // 0x0112 SHORT x1
+    Buffer.alloc(4), // no next IFD (no IFD1, no thumbnail), no ExifIFD or GPS pointer
   ]);
   const head = Buffer.alloc(4);
   head[0] = 0xff;
