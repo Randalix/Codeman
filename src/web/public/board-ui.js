@@ -27,6 +27,19 @@
 
 const BOARD_ENABLED_KEY = 'codeman-board-enabled';
 /** The selected project, per device (board.json `projekte`; default: the server's standard). */
+/**
+ * Unwraps the API envelope of a body read from a `_api` response, as `_apiJson` does: `{ success: true, data }` gives
+ * `data`, `{ success: false }` gives null, a bare body (an old fake, a legacy route) stays as it is. The server wraps
+ * every /api answer, so whoever reads `res.json()` itself must go through this.
+ */
+function boardApiEntpacken(body) {
+  if (body && typeof body === 'object') {
+    if (body.success === false) return null;
+    if (body.success === true && 'data' in body) return body.data;
+  }
+  return body;
+}
+
 const BOARD_PROJEKT_KEY = 'codeman-board-projekt';
 const BOARD_SSE_DEBOUNCE_MS = 400;
 const BOARD_ST = ['plan', 'ursache', 'befund', 'fix', 'beleg', 'abnahme'];

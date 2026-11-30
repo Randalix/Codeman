@@ -21,15 +21,6 @@ const BOARD_SB_WARTEN_MS = 10_000;
 /** After a 5xx or a network failure: the one automatic retry comes after this. */
 const BOARD_SB_NOCHMAL_MS = 2_000;
 
-/** The envelope of a board answer: `{ success: true, data }` gives data, `{ success: false }` nothing, a bare body itself. */
-function boardSbEntpacken(body) {
-  if (body && typeof body === 'object') {
-    if (body.success === false) return null;
-    if (body.success === true && 'data' in body) return body.data;
-  }
-  return body;
-}
-
 Object.assign(CodemanApp.prototype, {
   /** Open the profile of milestone `key` of the shown project. */
   _boardSteckbriefOpen(key) {
@@ -102,7 +93,7 @@ Object.assign(CodemanApp.prototype, {
     let d = null;
     if (res?.ok) {
       try {
-        d = boardSbEntpacken(await res.json());
+        d = boardApiEntpacken(await res.json());
       } catch {
         d = null;
       }

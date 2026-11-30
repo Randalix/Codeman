@@ -119,7 +119,9 @@ Object.assign(CodemanApp.prototype, {
       else if (res.status === 404) {
         let b = null;
         try {
-          b = await res.json();
+          // The server wraps every /api answer: the reason sits in `data.error` (or `error` in a bare body).
+          const roh = await res.json();
+          b = boardApiEntpacken(roh) ?? roh;
         } catch {
           /* no body */
         }
@@ -127,7 +129,7 @@ Object.assign(CodemanApp.prototype, {
       } else if (!res.ok) e.z = 'fehler';
       else {
         try {
-          e.k = await res.json();
+          e.k = boardApiEntpacken(await res.json());
           e.z = e.k?.bild && e.k?.welt && Array.isArray(e.k?.route) ? 'ok' : 'fehler';
         } catch {
           e.z = 'fehler';
