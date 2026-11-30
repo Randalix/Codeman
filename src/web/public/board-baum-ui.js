@@ -454,6 +454,7 @@ Object.assign(CodemanApp.prototype, {
     head.append(pills);
     pane.append(head);
     this._boardBaumNeuKnoepfe?.(pane, n);
+    this._boardBaumBezugEl?.(pane, n);
 
     if (b.steckbrief && n.art === 'meilenstein' && this._boardSteckbriefEl) {
       const sb = this._boardSteckbriefEl();
