@@ -376,8 +376,12 @@ Object.assign(CodemanApp.prototype, {
     const q = boardEl('div', 'pb-fuer-frage');
     q.append(boardEl('span', 'pb-fuer-art', n.anfrage ? 'Abnahme-Anfrage' : 'Abnahme'));
     if (n.anfrage) {
-      q.append(boardEl('b', null, n.anfrage.aenderung), boardEl('p', null, n.anfrage.frage));
-    } else q.append(boardEl('p', null, n.joe || n.title));
+      q.append(
+        boardEl('b', null, n.anfrage.aenderung),
+        this._boardBText ? this._boardBText('p', null, n.anfrage.frage) : boardEl('p', null, n.anfrage.frage)
+      );
+    } else
+      q.append(this._boardBText ? this._boardBText('p', null, n.joe || n.title) : boardEl('p', null, n.joe || n.title));
     body.append(q);
     if (n.fixSeitAnfrage)
       body.append(
@@ -434,17 +438,25 @@ Object.assign(CodemanApp.prototype, {
     const q = boardEl('div', 'pb-fuer-frage');
     q.append(boardEl('span', 'pb-fuer-art', 'Entscheidung'));
     if (typeof boardEntKontext === 'function') {
-      const k = boardEntKontext(c, this._boardCurrent?.()?.entscheidungen, e, { ohneKarte: true });
+      const k = boardEntKontext(c, this._boardCurrent?.()?.entscheidungen, e, {
+        ohneKarte: true,
+        bText: (tag, cls, t, o) => (this._boardBText ? this._boardBText(tag, cls, t, o) : boardEl(tag, cls, t)),
+      });
       if (k.childNodes.length) q.append(k);
     }
-    q.append(boardEl('p', null, e.frage));
+    q.append(this._boardBText ? this._boardBText('p', null, e.frage) : boardEl('p', null, e.frage));
     body.append(q);
     const opts = boardEl('div', 'pb-fuer-opts');
     e.optionen.forEach((o, i) => {
       const btn = boardEl('button', `pb-btn pb-fuer-opt${o.key === e.empfehlung ? ' empf' : ''}`);
       btn.type = 'button';
       btn.dataset.key = o.key;
-      btn.append(boardEl('span', 'pb-fuer-nr', i < 9 ? String(i + 1) : '·'), boardEl('span', null, o.text));
+      btn.append(
+        boardEl('span', 'pb-fuer-nr', i < 9 ? String(i + 1) : '·'),
+        this._boardBText
+          ? this._boardBText('span', null, o.text, { inButton: true, anker: () => opts })
+          : boardEl('span', null, o.text)
+      );
       if (o.key === e.empfehlung) btn.append(boardEl('span', 'pb-fuer-empf', 'Empfehlung des Agenten'));
       btn.onclick = () => {
         btn.disabled = true;

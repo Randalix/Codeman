@@ -119,10 +119,15 @@ Object.assign(CodemanApp.prototype, {
 
     // The sentence for Joe.
     if (d.joe) {
-      const j = boardEl('p', 'pb-sb-joe', d.joe.wert);
+      const j = this._boardBText
+        ? this._boardBText('p', 'pb-sb-joe', d.joe.wert, { ohne: d.thema ? `punkt:${d.key}` : null })
+        : boardEl('p', 'pb-sb-joe', d.joe.wert);
       j.append(boardEl('small', null, ` – ${d.joe.autor}, vor ${boardAge(d.joe.ts)}`));
       body.append(j);
     }
+
+    // A theme: text state, "Stimmt so", who answers (board-thema-ui.js).
+    this._boardThemaKopf?.(body, d);
 
     // Current pictures with their parts.
     const media = boardEl('div', 'pb-sb-bilder');
@@ -174,7 +179,7 @@ Object.assign(CodemanApp.prototype, {
       const dt = boardEl('dt', null, f.label);
       const dd = boardEl('dd', f.aktuell ? null : 'offen');
       if (f.aktuell) {
-        dd.append(boardEl('span', 'pb-sb-wert', f.aktuell.wert));
+        dd.append(this._boardFeldWert ? this._boardFeldWert(f, d) : boardEl('span', 'pb-sb-wert', f.aktuell.wert));
         if (f.aktuell.uebersteuert) dd.append(boardEl('span', 'pb-sb-mark', 'Fachbegriffe übersteuert'));
         dd.append(boardEl('small', 'pb-sb-her', `${f.aktuell.autor}, vor ${boardAge(f.aktuell.ts)}`));
       } else dd.append(boardEl('span', 'pb-sb-wert', 'noch offen'));
@@ -189,6 +194,9 @@ Object.assign(CodemanApp.prototype, {
       k.append(boardEl('b', null, 'Konzept: '), document.createTextNode(d.konzept));
       body.append(k);
     }
+
+    // A theme: Joe's words, how it came about, the questions about it.
+    this._boardThemaFuss?.(body, d);
 
     // Decisions filed under this milestone (index, Block 7): Joe's clicks and answers apart from
     // what was recorded automatically (import, extractor), which never reads as his click.

@@ -23,7 +23,15 @@
 
 const BAUM_HISTORIE_MAX = 40;
 const BAUM_BEZUG_FALTEN_AB = 3;
-const BAUM_HERKUNFT = { board: 'Board', joe: 'Joe', agent: 'Agent', berechnet: 'berechnet', vorschlag: 'Vorschlag' };
+const BAUM_HERKUNFT = {
+  board: 'Board',
+  joe: 'Joe',
+  agent: 'Agent',
+  berechnet: 'berechnet',
+  vorschlag: 'Vorschlag',
+  text: 'Text',
+};
+const BAUM_STAND = { entwurf: 'Entwurf', luecke: 'Lücke', joe_ok: 'Joe: stimmt so' };
 const BAUM_ART = {
   bereich: 'Bereich',
   meilenstein: 'Meilenstein',
@@ -78,13 +86,29 @@ Object.assign(CodemanApp.prototype, {
     if (b.view === 'baum') this._renderBoard();
   },
 
+  /**
+   * Jump to a node from anywhere (a link in a text, a term's card): into the tree view, the node
+   * unfolded and selected. A target the tree does not hold (a decision, a wiki page) says so.
+   */
+  async _boardBaumGoto(id) {
+    const b = this._board;
+    if (b.view !== 'baum') {
+      b.view = 'baum';
+      b.steckbrief = null;
+      if (!b.baum?.data) await this._boardBaumLoad();
+    }
+    if (!b.baum?.idx) await this._boardBaumLoad();
+    if (!b.baum?.idx) return;
+    this._boardBaumSpringe(id, b.baum.sel);
+  },
+
   /** What the selection needs besides the tree: a milestone's Steckbrief, a finished card's detail. */
   _boardBaumSelected(render = true) {
     const b = this._board;
     const s = b.baum;
     const hit = s?.sel ? s.idx?.byKey.get(s.sel) : null;
     const n = hit?.node;
-    if (n?.art === 'meilenstein' && n.id.startsWith('punkt:')) {
+    if ((n?.art === 'meilenstein' || n?.thema) && n.id.startsWith('punkt:')) {
       const key = n.id.slice(6);
       if (b.steckbrief?.key !== key) {
         b.steckbrief = { key, data: null, error: null };
@@ -186,6 +210,11 @@ Object.assign(CodemanApp.prototype, {
       kopf.append(boardEl('span', 'pb-baum-t', n.name));
       row.append(kopf);
       const meta = boardEl('span', 'pb-baum-meta');
+      if (n.thema) {
+        meta.append(boardEl('span', 'pb-pill pb-thema-badge', 'Thema'));
+        if (n.textStand)
+          meta.append(boardEl('span', `pb-pill stand-${n.textStand}`, BAUM_STAND[n.textStand] ?? n.textStand));
+      }
       if (n.art === 'karte' && !n.haupt) meta.append(boardEl('span', 'pb-pill', 'Bezug'));
       else if (n.art === 'karte' && n.status)
         meta.append(boardEl('span', `pb-pill ${n.status === 'fertig' ? 'ok' : ''}`, n.status));

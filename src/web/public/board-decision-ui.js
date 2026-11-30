@@ -19,11 +19,13 @@
  */
 function boardEntKontext(card, list, e, opts = {}) {
   const box = boardEl('div', 'pb-ent-kontext');
+  // Terms unfold in the agent's own words (title, background); the caller hands its text builder.
+  const text = opts.bText || ((tag, cls, t) => boardEl(tag, cls, t));
   // "Für dich" already shows the card's title big above the decision: there only the agent's own heading.
   const kartentitel = opts.ohneKarte ? '' : card?.titelJoe?.text || card?.title || '';
-  if (e.titel || kartentitel) box.append(boardEl('h4', 'pb-ent-titel', e.titel || kartentitel));
+  if (e.titel || kartentitel) box.append(text('h4', 'pb-ent-titel', e.titel || kartentitel));
   if (e.titel && kartentitel) box.append(boardEl('p', 'pb-ent-karte', `Karte: ${kartentitel}`));
-  if (e.worum) box.append(boardEl('p', 'pb-ent-worum', e.worum));
+  if (e.worum) box.append(text('p', 'pb-ent-worum', e.worum));
   const vorher = (list || []).filter((x) => x.id !== e.id && x.antwort && x.ts < e.ts).pop();
   if (vorher) {
     const o = vorher.optionen.find((x) => x.key === vorher.antwort.option);
@@ -66,7 +68,8 @@ Object.assign(CodemanApp.prototype, {
     top.append(boardEl('span', null, 'Entscheidung'));
     if (e.ts) top.append(boardEl('span', 'pb-mono', boardTime(e.ts, false)));
     if (e.autor?.name) top.append(boardEl('span', null, e.autor.name));
-    el.append(top, boardEntKontext(d.card, d.entscheidungen, e), boardEl('p', 'pb-frage', e.frage));
+    const bText = (tag, cls, t, o) => (this._boardBText ? this._boardBText(tag, cls, t, o) : boardEl(tag, cls, t));
+    el.append(top, boardEntKontext(d.card, d.entscheidungen, e, { bText }), bText('p', 'pb-frage', e.frage));
     const pics = e.teile?.length ? [] : (e.refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
     if (e.teile?.length)
       el.append(boardTeileEl(d.card.task, e.teile, e.refs, (list, k) => this._boardOpenLightbox?.(list, k)));
@@ -112,7 +115,8 @@ Object.assign(CodemanApp.prototype, {
     }
     const acts = boardEl('div', 'pb-actions');
     for (const o of e.optionen) {
-      const b = boardEl('button', `pb-btn${o.key === e.empfehlung ? ' primary' : ''}`, o.text);
+      const b = boardEl('button', `pb-btn${o.key === e.empfehlung ? ' primary' : ''}`);
+      b.append(bText('span', null, o.text, { inButton: true, anker: () => acts }));
       b.type = 'button';
       if (o.key === e.empfehlung) b.title = 'Empfehlung des Agenten';
       b.onclick = () => {
