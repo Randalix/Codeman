@@ -13,7 +13,7 @@
  */
 
 import type { BoardEntry, BoardStore } from './board-store.js';
-import { deriveDecisions, openDecisions, type BoardEntscheidung } from './board-decisions.js';
+import { deriveDecisions, gehandeltNach, openDecisions, type BoardEntscheidung } from './board-decisions.js';
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
@@ -815,7 +815,9 @@ export class BoardService {
       card,
       flow: deriveFlow(entries, { now: this.now() }),
       kommentare: deriveComments(entries),
-      entscheidungen: deriveDecisions(entries),
+      entscheidungen: deriveDecisions(entries).map((d) =>
+        d.antwort ? { ...d, gehandelt: gehandeltNach(entries, d.antwort.ts) } : d
+      ),
     };
   }
 }

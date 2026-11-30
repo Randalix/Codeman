@@ -359,6 +359,8 @@ Object.assign(CodemanApp.prototype, {
     const a = boardPfadLesen(String(url || '').split(/[?#]/)[0]);
     if (!a) return false;
     this._boardEnabledOverride = true;
+    // Like an address: the header chip must not pin the state to "on" for good.
+    this._boardVonAdresse = true;
     this.applyBoardVisibility();
     const b = this._board;
     if (b?.open) {

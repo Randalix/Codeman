@@ -24,6 +24,7 @@ import type { BoardEntry, BoardStore } from './board-store.js';
 import { bezugFeld, bezugOhneFeld, type EntscheidStore } from './board-entscheide.js';
 import { gilt, type PunktStore } from './board-punkte.js';
 import { istGeloescht } from './board-karte.js';
+import { antwortKette } from './board-decisions.js';
 
 export type IndexArt = 'entscheid' | 'klick' | 'board-entscheidung' | 'beziehung';
 
@@ -173,7 +174,10 @@ export class BoardIndex {
       const refs = new Set<string>([`karte:${task}`, ...(kartenBezug.get(task) ?? [])]);
       const ms = latestMs(entries);
       if (ms) refs.add(`punkt:${ms}`);
+      // Only the answer that is valid now: a line Joe replaced is history, not the card's word.
+      const kette = antwortKette(entries);
       for (const e of entries) {
+        if (e.station === 'entschieden' && kette.get(e.id)?.ersetztDurch) continue;
         const eintrag = cardEintrag(e);
         if (!eintrag) continue;
         for (const r of refs) add(r, r === `karte:${task}` ? eintrag : { ...eintrag, ueber: `karte:${task}` });

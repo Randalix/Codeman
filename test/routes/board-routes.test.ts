@@ -1472,3 +1472,187 @@ describe('board milestones (meilenstein) and the project map', () => {
     expect(list.cards.map((c: { task: string }) => c.task)).not.toContain('aaaaaaaa-1111-4222-8333-444455556666');
   });
 });
+
+describe('board decisions: Joe changes an answer (aendert)', () => {
+  let h: Harness;
+  const CHEF = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  beforeEach(async () => {
+    agentInbox.resetForTests();
+    h = await createHarness(undefined, () =>
+      loadProjects({
+        projekte: {
+          neon: {
+            tw_projekt: 'neon',
+            bereiche: [
+              { key: 'welt', name: 'Welt', abteilungen: ['welt'], leitung: 'welt-chef' },
+              { key: 'release', name: 'Release' },
+            ],
+            koordinator: 'gf',
+          },
+        },
+      })
+    );
+    const base = h.ctx.sessions.get(AGENT) as unknown as Record<string, unknown>;
+    h.ctx.sessions.set(CHEF, { ...base, id: CHEF, name: 'welt-chef' } as never);
+    h.ctx.sessions.set(KOORD, { ...base, id: KOORD, name: 'gf' } as never);
+  });
+  afterEach(async () => {
+    await h.app.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+  const ask = async () =>
+    (
+      await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/entscheidung',
+        headers: asAgent,
+        payload: {
+          frage: 'Welche Farbe soll der Himmel nachts haben?',
+          optionen: [
+            { key: 'a', text: 'Dunkelblau' },
+            { key: 'b', text: 'Schwarz mit Sternen' },
+          ],
+        },
+      })
+    ).json().data.id as string;
+  const answer = (id: string, payload: Record<string, unknown>, headers: Record<string, string> = asUi) =>
+    h.app.inject({ method: 'POST', url: `/api/board/entscheidung/${id}/antwort`, headers, payload });
+  const detail = async () => (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+  const validId = async () => (await detail()).entscheidungen[0].antwort.id as string;
+  const mail = (id: string) => agentInbox.unseen(id).map((m) => m.text);
+
+  it('without aendert a second answer stays a 409; with the valid id the change is a new line, nothing overwritten', async () => {
+    const q = await ask();
+    expect((await answer(q, { option: 'a' })).statusCode).toBe(200);
+    expect((await answer(q, { option: 'b' })).statusCode).toBe(409);
+    const erste = await validId();
+    const r = await answer(q, { option: 'b', aendert: erste });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().data.geaendert).toBe(true);
+    const lines = h.store.read(T1).filter((e) => e.station === 'entschieden');
+    expect(lines).toHaveLength(2);
+    expect(lines[0].wahl).toMatchObject({ option: 'a' });
+    expect(lines[1]).toMatchObject({ aendert: erste, wahl: { option: 'b' }, klick: { quelle: 'browser-ui' } });
+    const a = (await detail()).entscheidungen[0].antwort;
+    expect(a).toMatchObject({ id: lines[1].id, option: 'b' });
+    expect(a.frueher).toEqual([expect.objectContaining({ option: 'a', text: 'Dunkelblau' })]);
+    // The owner (and asker) hear: old → new, with the question id.
+    expect(mail(AGENT).at(-1)).toBe(
+      `[Board-Entscheidung geändert] 3f2a91c0 entscheid:${q.slice(0, 8)} Welche Farbe soll der Himmel nachts haben?: Joe hat geändert: a) Dunkelblau → b) Schwarz mit Sternen (Ereignis ${lines[1].id.slice(0, 8)}) | Herkunft: Joe (Browser) · lokal`
+    );
+  });
+
+  it('a change that is not allowed: unanswered 409, stale aendert 409, same choice 400, withdrawn 409, bad id 400', async () => {
+    const q = await ask();
+    expect((await answer(q, { option: 'a', aendert: 'a1a1a1a1-1111-4222-8333-444455556666' })).statusCode).toBe(409);
+    await answer(q, { option: 'a' });
+    const erste = await validId();
+    expect((await answer(q, { option: 'a', aendert: erste })).statusCode).toBe(400);
+    expect((await answer(q, { text: 'Anderes', aendert: 'nope' })).statusCode).toBe(400);
+    expect((await answer(q, { option: 'b', aendert: erste })).statusCode).toBe(200);
+    // Two tabs: the second still holds the first id.
+    expect((await answer(q, { option: 'a', aendert: erste })).statusCode).toBe(409);
+    // Own words: the same words again are no change.
+    const zweite = await validId();
+    expect((await answer(q, { text: 'Violett', aendert: zweite })).statusCode).toBe(200);
+    expect((await answer(q, { text: 'Violett', aendert: await validId() })).statusCode).toBe(400);
+    // A withdrawn question takes no answer at all.
+    const q2 = await ask();
+    const w = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/zurueckziehen',
+      headers: asAgent,
+      payload: { ziel: q2, grund: 'Erledigt' },
+    });
+    expect(w.statusCode).toBe(200);
+    // Neither a first answer nor a change is taken.
+    expect((await answer(q2, { option: 'a' })).statusCode).toBe(409);
+    expect((await answer(q2, { option: 'a', aendert: erste })).statusCode).toBe(409);
+  });
+
+  it('header 403 and the click limit stay: a change counts as a click', async () => {
+    const q = await ask();
+    await answer(q, { option: 'a' });
+    expect((await answer(q, { option: 'b', aendert: await validId() }, { ...asUi, ...asAgent })).statusCode).toBe(403);
+    await h.app.close();
+    h = await createHarness(new BoardRateLimiter(1, 60_000));
+    const q3 = await ask();
+    expect((await answer(q3, { option: 'a' })).statusCode).toBe(200);
+    expect((await answer(q3, { option: 'b', aendert: await validId() })).statusCode).toBe(429);
+  });
+
+  it('somebody acted after the answer: the lead of the department and the GF get a copy, once each', async () => {
+    const q = await ask();
+    await answer(q, { option: 'a' });
+    await sleep(5);
+    h.store.append({
+      task: T1,
+      station: 'fix',
+      text: 'Himmel gefärbt',
+      refs: [{ art: 'commit', sha: '9e1f2a7' }],
+      autor: { session: AGENT, name: 'welt-w2' },
+    });
+    const r = await answer(q, { option: 'b', aendert: await validId() });
+    expect(r.statusCode).toBe(200);
+    const d = r.json().data;
+    expect(d.cc).toEqual([
+      { rolle: 'leitung', an: CHEF },
+      { rolle: 'gf', an: KOORD },
+    ]);
+    for (const id of [CHEF, KOORD]) {
+      const m = mail(id);
+      expect(m).toHaveLength(1);
+      expect(m[0]).toMatch(
+        /^\[Board-Entscheidung geändert\] .* → b\) Schwarz mit Sternen .* · welt-w2 hat schon danach gehandelt: fix \d\d:\d\d$/
+      );
+    }
+    // The owner got the plain line, not the extra.
+    expect(mail(AGENT).at(-1)).not.toContain('hat schon danach gehandelt');
+  });
+
+  it("nobody acted (only comments, quiet notes, Joe's own clicks): no copies; the detail says gehandelt: null", async () => {
+    const q = await ask();
+    await answer(q, { option: 'a' });
+    await sleep(5);
+    h.store.append({ task: T1, station: 'kommentar', text: 'Frage dazu', autor: { session: AGENT, name: 'welt-w2' } });
+    h.store.append({
+      task: T1,
+      station: 'notiz',
+      text: 'leise',
+      autor: { session: AGENT, name: 'welt-w2' },
+      leise: true,
+    });
+    h.store.append({ task: T1, station: 'notiz', text: 'Joes Notiz', autor: null });
+    expect((await detail()).entscheidungen[0].gehandelt).toBeNull();
+    const r = await answer(q, { option: 'b', aendert: await validId() });
+    expect(r.json().data.cc).toEqual([]);
+    expect(mail(CHEF)).toEqual([]);
+    expect(mail(KOORD)).toEqual([]);
+  });
+
+  it('the lead or the GF cannot be found (not running, ambiguous): no copy, the reason is in cc', async () => {
+    h.ctx.sessions.delete(CHEF);
+    const base = h.ctx.sessions.get(AGENT) as unknown as Record<string, unknown>;
+    h.ctx.sessions.set('ffffffff-6666-4666-8666-666666666666', {
+      ...base,
+      id: 'ffffffff-6666-4666-8666-666666666666',
+      name: 'gf',
+    } as never);
+    const q = await ask();
+    await answer(q, { option: 'a' });
+    await sleep(5);
+    h.store.append({
+      task: T1,
+      station: 'fix',
+      text: 'F',
+      refs: [{ art: 'commit', sha: '9e1f2a7' }],
+      autor: { session: AGENT, name: 'welt-w2' },
+    });
+    const r = await answer(q, { option: 'b', aendert: await validId() });
+    expect(r.json().data.cc).toEqual([
+      { rolle: 'leitung', an: null, grund: expect.any(String) },
+      { rolle: 'gf', an: null, grund: expect.any(String) },
+    ]);
+  });
+});

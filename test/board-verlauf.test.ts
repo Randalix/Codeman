@@ -632,3 +632,64 @@ describe('Verlauf eines Punkts', () => {
     );
   });
 });
+
+describe('Verlauf: Joe changed an answer (aendert)', () => {
+  const f = [info('m1', '2026-11-10T08:00:00.000Z', { verkehr: 'dicht' })];
+  const frage = eintrag(T3, 'entscheidung', '2026-11-11T08:00:00.000Z', {
+    entscheidung: { optionen: [{ key: 'a', text: 'A' }] } as never,
+  });
+  const a1 = eintrag(T3, 'entschieden', '2026-11-11T09:00:00.000Z', {
+    ref: frage.id,
+    wahl: { option: 'a', text: 'Erste' },
+    autor: null,
+    klick: { quelle: 'browser-ui' },
+  });
+  const a2 = eintrag(T3, 'entschieden', '2026-11-11T10:00:00.000Z', {
+    ref: frage.id,
+    aendert: a1.id,
+    wahl: { text: 'Zweite' },
+    autor: null,
+    klick: { quelle: 'browser-ui' },
+  });
+  const q = (extra: Partial<VerlaufQuellen> = {}) =>
+    quellen({
+      msInfo: f,
+      karten: [{ task: T3, meilenstein: 'lv-6-10' }],
+      protokolle: { [T3]: [frage, a1, a2] },
+      ...extra,
+    });
+
+  it('the replaced answer stays in the history marked "ersetzt durch", and never counts for "veraltet?"', () => {
+    const v = deriveVerlauf(q());
+    expect(v.eintraege.find((e) => e.id === `karte:${a1.id}`)).toMatchObject({
+      art: 'board-entscheidung',
+      ersetztDurch: a2.id,
+    });
+    expect(v.eintraege.find((e) => e.id === `karte:${a2.id}`)?.ersetztDurch).toBeUndefined();
+    expect(v.veraltet).toHaveLength(1);
+    expect(v.veraltet[0].durch).toMatchObject({ id: a2.id, text: 'Zweite' });
+    // Without the second line the first one is the candidate, as before.
+    const alt = deriveVerlauf(
+      quellen({ msInfo: f, karten: [{ task: T3, meilenstein: 'lv-6-10' }], protokolle: { [T3]: [frage, a1] } })
+    );
+    expect(alt.veraltet[0].durch).toMatchObject({ id: a1.id });
+  });
+
+  it('a chain end that names an old answer id hangs on the valid answer of the same question', () => {
+    const v = deriveVerlauf(
+      q({
+        entscheide: [ent('d1', '2026-11-01T10:00:00.000Z', ['punkt:lv-07'])],
+        beziehungen: [bez('b1', `entscheid:${a1.id}`, 'entscheid:d1', { art: 'ersetzt', herkunft: 'joe' })],
+      })
+    );
+    expect(v.ersetzt).toEqual([{ id: 'b1', von: `entscheid:${a2.id}`, nach: 'entscheid:d1', gilt: true }]);
+    // The question id stays as it is (stable).
+    const k = deriveVerlauf(
+      q({
+        entscheide: [ent('d1', '2026-11-01T10:00:00.000Z', ['punkt:lv-07'])],
+        beziehungen: [bez('b2', `entscheid:${frage.id}`, 'entscheid:d1', { art: 'ersetzt', herkunft: 'joe' })],
+      })
+    );
+    expect(k.ersetzt).toEqual([{ id: 'b2', von: `entscheid:${frage.id}`, nach: 'entscheid:d1', gilt: true }]);
+  });
+});

@@ -332,6 +332,56 @@ describe('agent board ls/show', () => {
   });
 });
 
+describe('board show: a decision Joe answered or changed', () => {
+  const dec = (antwort: unknown) => ({
+    id: 'e1e1e1e1-1111-4222-8333-444455556666',
+    frage: 'Welche Farbe soll der Himmel nachts haben?',
+    optionen: [{ key: 'a', text: 'Dunkelblau' }],
+    antwort,
+  });
+  const show = async (entscheidungen: unknown[]) => {
+    const x = deps({
+      json: {
+        success: true,
+        data: {
+          card: { task: T1, title: 'Himmel', category: 'run', dots: [], owner: null },
+          flow: { nodes: [], notes: [] },
+          entscheidungen,
+        },
+      },
+    });
+    expect(await agentBoardShow(x.d, '3f2a')).toBe(0);
+    return x.out.join('\n');
+  };
+
+  it('shows the valid answer; "(geändert, vorher: …)" only after a change; open and withdrawn ones are not listed', async () => {
+    const einfach = await show([
+      dec({ id: 'x1', option: 'a', text: 'Dunkelblau', ts: '2026-11-30T10:00:00.000Z', frueher: [] }),
+    ]);
+    expect(einfach).toMatch(/entscheid e1e1e1e1 Welche Farbe.*: Joe: a\) Dunkelblau$/m);
+    expect(einfach).not.toContain('geändert');
+    const geaendert = await show([
+      dec({
+        id: 'x2',
+        text: 'Violett',
+        ts: '2026-11-30T11:00:00.000Z',
+        frueher: [
+          { option: 'a', text: 'Dunkelblau', ts: '2026-11-30T10:00:00.000Z' },
+          { text: 'Rot', ts: '2026-11-30T10:30:00.000Z' },
+        ],
+      }),
+    ]);
+    expect(geaendert).toContain('Joe: Anderes: Violett (geändert, vorher: Anderes: Rot · 2026-11-30 10:30)');
+    expect(geaendert).not.toContain('Dunkelblau');
+    expect(
+      await show([
+        dec(null),
+        { ...dec({ id: 'x', text: 't', ts: '2026-11-30T10:00:00.000Z' }), zurueckgezogen: { grund: 'g' } },
+      ])
+    ).not.toContain('entscheid ');
+  });
+});
+
 describe("board show: check points with Joe's last verdict and its origin (§3)", () => {
   it('lists the points of the newest request; offen without a verdict', async () => {
     const card = {

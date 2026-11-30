@@ -7,7 +7,8 @@
  * ("Im Projekt: Bereich ◆ Meilenstein → … → Release") with a link into the project view.
  *
  * Keys (outside text fields): j/k next/previous, a arms "Abnehmen" and Enter confirms it, n opens
- * the reason field, 1–9 picks a decision option, m opens an annotation.
+ * the reason field, 1–9 MARK a decision option (Enter then confirms it, Esc lifts the mark), m opens
+ * an annotation. "← Vorige Frage" goes back to the questions Joe answered in this tab ("Ändern").
  *
  * The focused card is the board's selected card (`_board.task`), so answers reuse the same
  * calls as the project view (_boardClick, _boardAnswerDecision, boardPost). Same rules as
@@ -40,6 +41,8 @@ Object.assign(CodemanApp.prototype, {
   _boardFuerPick() {
     const b = this._board;
     if (b.view !== 'fuer') return;
+    // Looking at an answered question ("← Vorige Frage"): the queue does not move the card away.
+    if (this._boardFuerRueck()) return;
     const q = this._boardFuerQueue();
     if (q.some((c) => c.task === b.task)) {
       b.fuerAt = q.findIndex((c) => c.task === b.task);
@@ -171,20 +174,23 @@ Object.assign(CodemanApp.prototype, {
       count(cards.filter((c) => c.category === 'stuck').length, 'hängt')
     );
     main.append(z);
-    const card = q.find((c) => c.task === b.task);
+    const rueck = this._boardFuerRueck();
+    const card = rueck ? cards.find((c) => c.task === rueck.task) : q.find((c) => c.task === b.task);
     if (!card) {
       const done = boardEl('div', 'pb-fuer-card pb-fuer-fertig');
       done.append(
         boardEl('h2', null, 'Alles erledigt ✓'),
         boardEl('p', 'pb-note', 'Nichts wartet mehr auf dich. Die Agenten haben deine Antworten.')
       );
+      const zur = this._boardFuerZurueckKnopf();
+      if (zur) done.append(zur);
       main.append(done);
     } else main.append(this._boardFuerCard(card));
     main.append(
       boardEl(
         'p',
         'pb-fuer-keys',
-        'j/k nächste/vorige · a abnehmen (Enter bestätigt) · n nachbessern · 1–9 Option · m Anmerkung'
+        'j/k nächste/vorige · a abnehmen (Enter bestätigt) · n nachbessern · 1–9 Option markieren (Enter bestätigt, Esc hebt auf) · m Anmerkung'
       )
     );
     this._boardFuerSide(side, q, cards);
@@ -248,7 +254,9 @@ Object.assign(CodemanApp.prototype, {
     if (!q.length) return;
     const k = (i + q.length) % q.length;
     b.fuerAt = k;
-    if (q[k].task === b.task) return;
+    const warRueck = b.fuerRueckPos >= 0;
+    b.fuerRueckPos = -1;
+    if (q[k].task === b.task && !warRueck) return;
     b.task = q[k].task;
     b.nid = null;
     b.fuerOpen = null;
@@ -294,6 +302,65 @@ Object.assign(CodemanApp.prototype, {
     return ok;
   },
 
+  /** The answered question being looked at ("← Vorige Frage"): { task, id }, or null in the queue. */
+  _boardFuerRueck() {
+    const b = this._board;
+    return b?.fuerRueckPos >= 0 ? (b.fuerZurueck?.[b.fuerRueckPos] ?? null) : null;
+  },
+
+  /** The decision a card shows: the one looked back at, else the one that waits. */
+  _boardFuerEnt(c, d) {
+    const list = d.entscheidungen || [];
+    const rueck = this._boardFuerRueck();
+    if (rueck) return list.find((e) => e.id === rueck.id) || null;
+    if (c.wartet?.art !== 'entscheidung') return null;
+    return list.find((e) => e.id === c.wartet.id) || list.find((e) => !e.antwort && !e.zurueckgezogen) || null;
+  },
+
+  /** "← Vorige Frage": null while there is nothing earlier (a stack of this tab's answers, at most 20). */
+  _boardFuerZurueckKnopf() {
+    const b = this._board;
+    const z = b.fuerZurueck || [];
+    const pos = b.fuerRueckPos >= 0 ? b.fuerRueckPos : z.length;
+    if (!z.length || pos <= 0) return null;
+    const btn = boardEl('button', 'pb-btn pb-fuer-zurueck', '← Vorige Frage');
+    btn.type = 'button';
+    btn.onclick = () => this._boardFuerVorige();
+    return btn;
+  },
+
+  _boardFuerVorige() {
+    const b = this._board;
+    const z = b.fuerZurueck || [];
+    const pos = b.fuerRueckPos >= 0 ? b.fuerRueckPos : z.length;
+    if (pos <= 0) return;
+    b.fuerRueckPos = pos - 1;
+    b.fuerOpen = null;
+    const e = z[b.fuerRueckPos];
+    if (b.task !== e.task) {
+      b.task = e.task;
+      b.nid = null;
+      this._boardRenderFuer();
+      this._loadBoardDetail();
+    } else this._boardRenderFuer();
+  },
+
+  /** "Weiter →": back to the queue. */
+  _boardFuerWeiter() {
+    const b = this._board;
+    b.fuerRueckPos = -1;
+    b.fuerOpen = null;
+    // The queue is worked oldest first: continue at its start.
+    const q = this._boardFuerQueue();
+    if (q.length) {
+      b.task = q[0].task;
+      b.fuerAt = 0;
+      b.nid = null;
+    } else this._boardFuerPick();
+    this._boardRenderFuer();
+    this._loadBoardDetail();
+  },
+
   _boardFuerCard(c) {
     const b = this._board;
     const d = this._boardCurrent();
@@ -302,12 +369,9 @@ Object.assign(CodemanApp.prototype, {
       el.append(this._boardFuerThumb(c, 'pb-fuer-big'), boardEl('p', 'pb-note pb-fuer-body', 'Lädt …'));
       return el;
     }
-    const node = c.wartet.art === 'abnahme' ? d.flow.nodes.find((n) => n.id === d.flow.waitNodeId) : null;
-    const ent =
-      c.wartet.art === 'entscheidung'
-        ? (d.entscheidungen || []).find((e) => e.id === c.wartet.id) ||
-          (d.entscheidungen || []).find((e) => !e.antwort && !e.zurueckgezogen)
-        : null;
+    const rueck = this._boardFuerRueck();
+    const node = !rueck && c.wartet?.art === 'abnahme' ? d.flow.nodes.find((n) => n.id === d.flow.waitNodeId) : null;
+    const ent = this._boardFuerEnt(c, d);
     // Pictures: the request's (or the decision's), parts as tiles, else the card's thumbnail.
     const media = boardEl('div', 'pb-fuer-media');
     const teile = node?.anfrage?.teile || ent?.teile;
@@ -344,13 +408,21 @@ Object.assign(CodemanApp.prototype, {
           boardEl(
             'div',
             'pb-fuer-big pb-fuer-ohne',
-            c.wartet.art === 'abnahme' ? 'Kein Bild an der Anfrage.' : 'Ohne Bild.'
+            c.wartet?.art === 'abnahme' ? 'Kein Bild an der Anfrage.' : 'Ohne Bild.'
           )
         );
     }
     el.append(media);
     const body = boardEl('div', 'pb-fuer-body');
     const head = boardEl('div', 'pb-fuer-head');
+    const zur = this._boardFuerZurueckKnopf();
+    if (zur) head.append(zur);
+    if (rueck) {
+      const weiter = boardEl('button', 'pb-btn pb-fuer-weiter', 'Weiter →');
+      weiter.type = 'button';
+      weiter.onclick = () => this._boardFuerWeiter();
+      head.append(weiter);
+    }
     head.append(this._boardAgentEl(c.owner));
     if (c.abt) head.append(boardEl('span', 'pb-pill', c.abt));
     if (c.offeneAnmerkungen)
@@ -464,11 +536,47 @@ Object.assign(CodemanApp.prototype, {
     }
     q.append(this._boardBText ? this._boardBText('p', null, e.frage) : boardEl('p', null, e.frage));
     body.append(q);
+    let bisher = null;
+    if (e.antwort) {
+      // An answered question ("← Vorige Frage"): the answer, and "Ändern" opens the options again.
+      body.append(
+        boardEl(
+          'p',
+          'pb-ent-a',
+          `Deine Antwort: ${boardEntAntwortText(e, e.antwort)} · ${boardTime(e.antwort.ts, true)}`
+        )
+      );
+      const vor = e.antwort.frueher?.[e.antwort.frueher.length - 1];
+      if (vor)
+        body.append(
+          boardEl('p', 'pb-note', `(geändert, vorher: ${boardEntAntwortText(e, vor)} · ${boardTime(vor.ts, true)})`)
+        );
+      if (e.zurueckgezogen || !this._entAendern?.[e.id]) {
+        if (!e.zurueckgezogen) {
+          const chg = boardEl('button', 'pb-btn pb-ent-aendern', 'Ändern');
+          chg.type = 'button';
+          chg.onclick = () => {
+            b.fuerOpen = null;
+            (this._entAendern ||= {})[e.id] = true;
+            this._boardRenderFuer();
+          };
+          body.append(chg);
+        }
+        this._boardFuerEntFuss(body, c, e);
+        return;
+      }
+      bisher = boardEntAlsWahl(e.antwort);
+    }
     const opts = boardEl('div', 'pb-fuer-opts');
+    const markiere = (wahl) => {
+      this._boardEntWaehlen(e.id, wahl);
+      ok.sync();
+    };
     e.optionen.forEach((o, i) => {
       const btn = boardEl('button', `pb-btn pb-fuer-opt${o.key === e.empfehlung ? ' empf' : ''}`);
       btn.type = 'button';
       btn.dataset.key = o.key;
+      btn.dataset.entOpt = o.key;
       btn.append(
         boardEl('span', 'pb-fuer-nr', i < 9 ? String(i + 1) : '·'),
         this._boardBText
@@ -476,26 +584,73 @@ Object.assign(CodemanApp.prototype, {
           : boardEl('span', null, o.text)
       );
       if (o.key === e.empfehlung) btn.append(boardEl('span', 'pb-fuer-empf', 'Empfehlung des Agenten'));
-      btn.onclick = () => {
-        btn.disabled = true;
-        this._boardFuerAnswered(() => this._boardAnswerDecision(e.id, { option: o.key }));
-      };
+      if (bisher?.option === o.key) btn.append(boardEl('span', 'pb-ent-bisher', 'bisher'));
+      btn.onclick = () => markiere({ option: o.key });
       opts.append(btn);
     });
     const other = boardEl('button', 'pb-btn pb-fuer-opt');
     other.type = 'button';
+    other.dataset.entOpt = '*';
     other.append(boardEl('span', 'pb-fuer-nr', '…'), boardEl('span', null, 'Anderes …'));
-    other.onclick = () => this._boardFuerOpen('anderes');
+    other.onclick = () => {
+      // Open: the field's text is the choice; a click on "Anderes" marks / lifts it like an option.
+      if (b.fuerOpen !== 'anderes') return this._boardFuerOpen('anderes');
+      const t = document.getElementById('pbFuer-anderes')?.value.trim();
+      if (t) markiere({ text: t });
+      else document.getElementById('pbFuer-anderes')?.focus();
+    };
     opts.append(other);
     body.append(opts);
     const weg = this._boardWegKnopfFrage?.(e.id);
     if (weg) body.append(weg);
-    if (b.fuerOpen === 'anderes')
-      body.append(
-        this._boardFuerText(c, 'anderes', 'Deine Antwort in eigenen Worten', 'Antwort senden', async (text) =>
-          this._boardFuerAnswered(() => this._boardAnswerDecision(e.id, { text }), c.task)
-        )
-      );
+    const ok = this._boardEntBestaetigenEl(e, {
+      root: opts,
+      bisher,
+      onSend: (payload) => this._boardFuerAnswered(() => this._boardAnswerDecision(e.id, payload, c.task), c.task),
+    });
+    if (b.fuerOpen === 'anderes' || this._boardEntWahl(e.id)?.text !== undefined) {
+      if (b.fuerOpen !== 'anderes') b.fuerOpen = 'anderes';
+      const lab = boardEl('label', 'pb-field');
+      lab.htmlFor = 'pbFuer-anderes';
+      lab.append(boardEl('span', null, 'Deine Antwort in eigenen Worten'));
+      const ta = boardEl('textarea', 'pb-input');
+      ta.id = 'pbFuer-anderes';
+      ta.dataset.fuer = 'anderes';
+      ta.dataset.task = c.task;
+      ta.rows = 3;
+      ta.maxLength = 500;
+      ta.value = (b.fuerDrafts || {})[`${c.task}:anderes`] || this._boardEntWahl(e.id)?.text || '';
+      // Text in the field IS the choice; an empty field gives it up. Nothing is sent from here.
+      ta.oninput = () => {
+        b.fuerDrafts = { ...(b.fuerDrafts || {}), [`${c.task}:anderes`]: ta.value };
+        const v = ta.value.trim();
+        if (v) (this._entWahl ||= {})[e.id] = { text: v };
+        else if (this._boardEntWahl(e.id)?.text !== undefined) delete this._entWahl[e.id];
+        ok.sync();
+      };
+      lab.append(ta);
+      body.append(lab);
+    }
+    const sendRow = boardEl('div', 'pb-fuer-acts');
+    sendRow.append(ok);
+    if (bisher) {
+      const cancel = boardEl('button', 'pb-btn', 'Abbrechen');
+      cancel.type = 'button';
+      cancel.onclick = () => {
+        this._boardEntZuruecksetzen(e.id);
+        b.fuerOpen = null;
+        this._boardRenderFuer();
+      };
+      sendRow.append(cancel);
+    }
+    body.append(sendRow);
+    ok.sync();
+    this._boardFuerEntFuss(body, c, e);
+  },
+
+  /** The foot of a decision card: annotation, the checker's flag, the note. */
+  _boardFuerEntFuss(body, c, e) {
+    const b = this._board;
     const acts = boardEl('div', 'pb-fuer-acts');
     const anm = boardEl('button', 'pb-btn', '💬 Anmerkung');
     anm.type = 'button';
@@ -641,16 +796,42 @@ Object.assign(CodemanApp.prototype, {
   _boardFuerKeys(ev) {
     const b = this._board;
     const q = this._boardFuerQueue();
-    const c = q.find((x) => x.task === b.task);
+    const rueck = this._boardFuerRueck();
+    const c = rueck ? (b.list?.cards ?? []).find((x) => x.task === rueck.task) : q.find((x) => x.task === b.task);
     if (ev.key === 'j' || ev.key === 'k') {
       this._boardFuerGo((b.fuerAt ?? 0) + (ev.key === 'j' ? 1 : -1));
       return true;
     }
     if (!c) return false;
-    if (ev.key === 'a' && c.wartet.art === 'abnahme') {
+    const art = rueck ? 'entscheidung' : c.wartet?.art;
+    const tag = ev.target?.tagName;
+    if (ev.key === 'a' && art === 'abnahme') {
       const btn = document.getElementById('pbFuerApprove');
       if (btn && !btn.classList.contains('confirm')) btn.click();
       return true;
+    }
+    if (ev.key === 'Enter' && art === 'entscheidung') {
+      // Confirms a marked choice, but only where Enter means nothing else: never on a button, link
+      // or field, which do their own thing (Weiter, Ändern, Anmerkung), never both (Review K2).
+      if (/^(BUTTON|A|INPUT|TEXTAREA|SELECT)$/.test(tag || '')) return false;
+      const ok = document.querySelector('#pbFuer .pb-ent-bestaetigen');
+      if (ok && !ok.disabled) {
+        ev.preventDefault();
+        ok.click();
+        return true;
+      }
+      return false;
+    }
+    if (ev.key === 'Escape' && art === 'entscheidung') {
+      const d = this._boardCurrent?.();
+      const e = d ? this._boardFuerEnt(c, d) : null;
+      if (e && this._boardEntWahl(e.id)) {
+        this._boardEntWaehlen(e.id, null);
+        ev.preventDefault();
+        this._boardRenderFuer();
+        return true;
+      }
+      return false;
     }
     if (ev.key === 'Enter') {
       const btn = document.getElementById('pbFuerApprove');
@@ -664,7 +845,7 @@ Object.assign(CodemanApp.prototype, {
       }
       return false;
     }
-    if (ev.key === 'n' && c.wartet.art === 'abnahme') {
+    if (ev.key === 'n' && art === 'abnahme') {
       if (b.fuerOpen !== 'grund') this._boardFuerOpen('grund');
       ev.preventDefault();
       return true;
@@ -674,7 +855,8 @@ Object.assign(CodemanApp.prototype, {
       ev.preventDefault();
       return true;
     }
-    if (/^[1-9]$/.test(ev.key) && c.wartet.art === 'entscheidung') {
+    if (/^[1-9]$/.test(ev.key) && art === 'entscheidung') {
+      // Only marks (a second press lifts it); "Bestätigen" or Enter sends.
       const btn = document.querySelectorAll('#pbFuer .pb-fuer-opt[data-key]')[Number(ev.key) - 1];
       if (btn && !btn.disabled) btn.click();
       return true;

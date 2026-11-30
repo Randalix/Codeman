@@ -302,14 +302,18 @@ Object.assign(CodemanApp.prototype, {
     const text = e.art === 'feld' && e.text === '' ? '(geleert)' : e.text;
     li.append(boardEl('p', 'pb-ps-ve-text', `${text}${e.unveraendert ? ' (bestätigt, unverändert)' : ''}`));
     if (e.datum) li.append(boardEl('small', 'pb-mono', `gesagt am ${e.datum}`));
+    // A changed answer stays in the history, marked; it no longer counts for "veraltet?".
+    if (e.ersetztDurch) li.append(boardEl('small', 'pb-mono', `ersetzt durch ${e.ersetztDurch.slice(0, 8)}`));
     // "abgelöst durch" only from `ersetzt` relations (never guessed from times); a proposal grey with ✓/✕.
     // An answer at a card is the end of a chain by its answer id or by its question id (P1).
     const enden = (x) =>
       x.art === 'entscheid'
         ? [x.id]
-        : x.art === 'board-entscheidung'
-          ? [`entscheid:${x.id.slice(6)}`, ...(x.frage ? [`entscheid:${x.frage}`] : [])]
-          : [];
+        : x.art === 'board-entscheidung' && x.ersetztDurch
+          ? []
+          : x.art === 'board-entscheidung'
+            ? [`entscheid:${x.id.slice(6)}`, ...(x.frage ? [`entscheid:${x.frage}`] : [])]
+            : [];
     const eigene = enden(e);
     for (const k of v.ersetzt.filter((x) => eigene.includes(x.nach))) {
       const neu = v.eintraege.find((x) => enden(x).includes(k.von));

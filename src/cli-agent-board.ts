@@ -175,6 +175,33 @@ interface KommentarRow {
 const kommentarLine = (k: KommentarRow) =>
   `  ${k.id.slice(0, 8)} ${k.status.padEnd(7)} ${k.autor ? k.autor.name : 'Joe'}: ${k.text.replace(/\s+/g, ' ').slice(0, 120)}${k.antworten.length ? ` (${k.antworten.length} Antw.)` : ''}${k.bilder?.length ? ` | Bilder: ${k.bilder.join(', ')}` : ''}`;
 
+interface EntscheidungRow {
+  id: string;
+  frage: string;
+  zurueckgezogen?: unknown;
+  antwort: {
+    id: string;
+    text: string;
+    option?: string;
+    ts: string;
+    frueher?: { text: string; option?: string; ts: string }[];
+  } | null;
+}
+
+/** An answered decision: the valid answer, and the one before it when Joe changed his mind. */
+function entscheidungLine(d: EntscheidungRow): string | null {
+  if (!d.antwort || d.zurueckgezogen) return null;
+  const flat = (t: string, n: number) => {
+    const one = t.replace(/\s+/g, ' ').trim();
+    return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+  };
+  const wahl = (a: { text: string; option?: string }) =>
+    a.option ? `${a.option}) ${flat(a.text, 80)}` : `Anderes: ${flat(a.text, 80)}`;
+  const vor = d.antwort.frueher?.[d.antwort.frueher.length - 1];
+  const geaendert = vor ? ` (geändert, vorher: ${wahl(vor)} · ${vor.ts.slice(0, 16).replace('T', ' ')})` : '';
+  return `  entscheid ${d.id.slice(0, 8)} ${flat(d.frage, 50)}: Joe: ${wahl(d.antwort)}${geaendert}`;
+}
+
 export async function agentBoardShow(deps: AgentDeps, task: string, options: { kurz?: boolean } = {}): Promise<number> {
   const res = await deps.request(deps.ctx, { method: 'GET', path: `/api/board/${encodeURIComponent(task)}` });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
@@ -182,6 +209,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
     card: CardRow;
     flow: { nodes: FlowNodeRow[]; notes: unknown[] };
     kommentare?: KommentarRow[];
+    entscheidungen?: EntscheidungRow[];
   };
   if (deps.json) {
     deps.io.out(JSON.stringify(data, null, 2));
@@ -228,6 +256,10 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   if (pl.length) {
     out(deps, '  prüfpunkte (Joes Urteil je Punkt; abnehmen geht erst, wenn alle ok sind):');
     for (const l of pl) out(deps, l);
+  }
+  for (const d of data.entscheidungen ?? []) {
+    const l = entscheidungLine(d);
+    if (l) out(deps, l);
   }
   if (data.flow.notes.length) out(deps, `  notizen  ${data.flow.notes.length}`);
   if (offen.length) out(deps, `  anmerk.  ${offen.length} offen (codeman agent board anmerkungen)`);
@@ -2799,7 +2831,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('beziehung <von> <art> <nach>')
     .description(
-      'Relate two things: punkt:<key>, karte:<uuid>, entscheid:<id>, bereich:<key>; the target may be wiki:<pfad>. Kinds: bezieht_sich_auf, kommt_vorbei_an, fuehrt_durch, faehrt_ueber, liegt_in, haengt_ab_von, entscheidung_zu, verweist, verkehr, ersetzt (board.json may add). From your card it counts at once; between other things it is a proposal until the area\'s lead confirms. ersetzt: entscheid:<neu> ersetzt entscheid:<alt>, only between two decisions (a recorded one, or Joe\'s answer at a card by its entry id); an agent only proposes it, Joe or the coordinator confirms (shown as "abgelöst durch")'
+      'Relate two things: punkt:<key>, karte:<uuid>, entscheid:<id>, bereich:<key>; the target may be wiki:<pfad>. Kinds: bezieht_sich_auf, kommt_vorbei_an, fuehrt_durch, faehrt_ueber, liegt_in, haengt_ab_von, entscheidung_zu, verweist, verkehr, ersetzt (board.json may add). From your card it counts at once; between other things it is a proposal until the area\'s lead confirms. ersetzt: entscheid:<neu> ersetzt entscheid:<alt>, only between two decisions (a recorded one, or Joe\'s answer at a card: name the QUESTION id, entscheid:<frage-id>, which stays when he changes the answer; an answer id is mapped to the valid answer of its question); an agent only proposes it, Joe or the coordinator confirms (shown as "abgelöst durch")'
     )
     .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
     .option('--warum <text>', 'Why, one sentence (at most 300 characters)')

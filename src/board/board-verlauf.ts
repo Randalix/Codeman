@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import type { BoardEntry, BoardAuthor } from './board-store.js';
 import type { Entscheid } from './board-entscheide.js';
 import { bezugFeld, bezugOhneFeld } from './board-entscheide.js';
+import { antwortKette, type AntwortGlied } from './board-decisions.js';
 import type { MsFeldDef, MsInfoEntry } from './board-ms-info.js';
 import {
   elternGrund,
@@ -72,6 +73,8 @@ export interface VerlaufEintrag {
   station?: string;
   /** art board-entscheidung: the question it answers (its id is also an `entscheid:` end). */
   frage?: string;
+  /** art board-entscheidung: the answer line that replaced this one (Joe changed his answer); never counts for "veraltet?". */
+  ersetztDurch?: string;
 }
 
 export interface VeraltetHinweis {
@@ -327,7 +330,10 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
   const kartenUeber = new Map(karten.map((k) => [k.task, k.ueber]));
   /** Card answers by Joe's click (for §4) and every answer id (an `entscheid:` end of the chain). */
   const antworten: { id: string; frage: string; ts: string; text: string; ueber: string; joe: boolean }[] = [];
+  /** Every answer line of the cards with its chain (one rule, board-decisions.ts). */
+  const kette = new Map<string, AntwortGlied>();
   for (const k of karten) {
+    for (const [id, g] of antwortKette(k.p)) kette.set(id, g);
     const liste = k.p.filter((e) => KARTEN_STATIONEN.has(e.station)).slice(-VERLAUF_JE_KARTE);
     for (const e of liste) {
       const antwort = e.station === 'entschieden' && !!e.wahl;
@@ -340,7 +346,9 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
       const browser = e.klick?.quelle === 'browser-ui';
       const joeKlick = KOMMENTAR.has(e.station) ? browser && e.autor === null : browser;
       const text = antwort ? (e.wahl?.text ?? '') : e.station === 'bearbeitet' ? bearbeitetText(e) : e.text;
-      if (antwort) antworten.push({ id: e.id, frage: e.ref ?? '', ts: e.ts, text, ueber: k.ueber, joe: joeKlick });
+      const ersetztDurch = antwort ? kette.get(e.id)?.ersetztDurch : undefined;
+      if (antwort && !ersetztDurch)
+        antworten.push({ id: e.id, frage: e.ref ?? '', ts: e.ts, text, ueber: k.ueber, joe: joeKlick });
       add({
         art,
         id: `karte:${e.id}`,
@@ -353,6 +361,7 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
         ueber: k.ueber,
         station: e.station,
         ...(antwort && e.ref ? { frage: e.ref } : {}),
+        ...(ersetztDurch ? { ersetztDurch } : {}),
       });
     }
   }
@@ -532,9 +541,15 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
     ...eintraege.filter((x) => x.art === 'entscheid').map((x) => x.id),
     ...antworten.flatMap((a) => [`entscheid:${a.id}`, ...(a.frage ? [`entscheid:${a.frage}`] : [])]),
   ]);
+  // A chain end that names an answer line hangs on the valid answer of that question after a change (W2).
+  const abbilden = (ende: string): string => {
+    const g = ende.startsWith('entscheid:') ? kette.get(ende.slice(10)) : undefined;
+    return g ? `entscheid:${g.gueltig}` : ende;
+  };
   const ersetzt: ErsetztKante[] = q.beziehungen
-    .filter((b) => b.art === 'ersetzt' && (ids.has(b.von) || ids.has(b.nach)))
-    .map((b) => ({ id: b.id, von: b.von, nach: b.nach, gilt: gilt(b) }));
+    .filter((b) => b.art === 'ersetzt')
+    .map((b) => ({ id: b.id, von: abbilden(b.von), nach: abbilden(b.nach), gilt: gilt(b) }))
+    .filter((b) => ids.has(b.von) || ids.has(b.nach));
 
   return { knoten: ref, eintraege, veraltet, ersetzt, gekuerzt };
 }

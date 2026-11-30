@@ -78,7 +78,15 @@ const detail = (task: string) =>
               { key: 'b', text: 'Dunkel' },
             ],
             refs: [],
-            antwort: { option: 'b', text: 'Dunkel', ts: '2026-11-28T10:00:00Z', quelle: 'browser-ui' },
+            antwort: {
+              id: 'a1',
+              option: 'b',
+              text: 'Dunkel',
+              ts: '2026-11-28T10:00:00Z',
+              quelle: 'browser-ui',
+              frueher: [],
+            },
+            gehandelt: { station: 'fix', autor: 'welt-w2', ts: '2026-11-28T12:00:00Z', text: 'Himmel gefärbt' },
           },
           {
             id: 'e2',
@@ -247,8 +255,116 @@ describe('"Für dich" start view', () => {
     );
     await key('m');
     expect(doc.getElementById('pbFuer-anm')).not.toBeNull();
+    // 2 only marks: nothing is sent before Enter / "Bestätigen".
     await key('2');
-    expect(posts[0]).toEqual({ url: '/api/board/entscheidung/e2/antwort', body: { option: 'b' } });
+    expect(posts).toHaveLength(0);
+    const second = doc.querySelectorAll('.pb-fuer-opt[data-key]')[1];
+    expect(second.classList.contains('selected')).toBe(true);
+    expect(second.getAttribute('aria-pressed')).toBe('true');
+    expect(doc.querySelector('.pb-ent-bestaetigen')!.textContent).toBe('Bestätigen: Schwarz');
+    await key('Enter');
+    expect(posts).toEqual([{ url: '/api/board/entscheidung/e2/antwort', body: { option: 'b' } }]);
+  });
+
+  it('decision keys: 2 twice lifts the mark, Esc lifts it, Enter without a mark sends nothing', async () => {
+    const { doc, posts, key } = await boot();
+    await key('j');
+    const ok = () => doc.querySelector('.pb-ent-bestaetigen') as HTMLButtonElement;
+    expect(ok().disabled).toBe(true);
+    await key('Enter');
+    expect(posts).toHaveLength(0);
+    await key('2');
+    await key('2');
+    expect(ok().disabled).toBe(true);
+    await key('1');
+    expect(ok().textContent).toBe('Bestätigen: Blau');
+    await key('Escape');
+    expect(ok().disabled).toBe(true);
+    expect(doc.querySelector('.pb-fuer-opt.selected')).toBeNull();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('Enter on a focused button does its own thing, never also "Bestätigen" (preventDefault when it confirms)', async () => {
+    const { doc, posts, key, win, tick } = await boot();
+    await key('j');
+    await key('2');
+    const anm = [...doc.querySelectorAll('.pb-fuer-acts button')].find((x) => x.textContent === '💬 Anmerkung')!;
+    (anm as HTMLElement).focus();
+    anm.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    for (let i = 0; i < 5; i++) await tick();
+    expect(posts).toHaveLength(0);
+    (anm as HTMLElement).blur();
+    const ev = new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    doc.dispatchEvent(ev);
+    for (let i = 0; i < 5; i++) await tick();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('"Anderes": the text is the choice, no "Antwort senden"; "Bestätigen" sends it', async () => {
+    const { doc, posts, key, win, tick } = await boot();
+    await key('j');
+    (doc.querySelector('.pb-fuer-opt:not([data-key])') as HTMLButtonElement).click();
+    const ta = doc.getElementById('pbFuer-anderes') as HTMLTextAreaElement;
+    expect([...doc.querySelectorAll('button')].some((b) => b.textContent === 'Antwort senden')).toBe(false);
+    ta.value = 'Violett';
+    ta.dispatchEvent(new win.Event('input'));
+    expect((doc.querySelector('.pb-ent-bestaetigen') as HTMLElement).textContent).toBe('Bestätigen: Anderes');
+    expect(posts).toHaveLength(0);
+    (doc.querySelector('.pb-ent-bestaetigen') as HTMLButtonElement).click();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(posts).toEqual([{ url: '/api/board/entscheidung/e2/antwort', body: { text: 'Violett' } }]);
+  });
+
+  it('the mark survives a re-render of the card', async () => {
+    const { app, doc, key } = await boot();
+    await key('j');
+    await key('1');
+    app._boardRenderFuer();
+    expect(doc.querySelector('.pb-fuer-opt.selected')!.getAttribute('data-key')).toBe('a');
+    expect((doc.querySelector('.pb-ent-bestaetigen') as HTMLElement).textContent).toBe('Bestätigen: Blau');
+  });
+
+  it('"← Vorige Frage": shows the answered question with "Ändern"; the change carries aendert and the warning', async () => {
+    const { app, doc, posts, tick } = await boot();
+    expect([...doc.querySelectorAll('button')].some((b) => b.textContent === '← Vorige Frage')).toBe(false);
+    app._board.fuerZurueck = [{ task: U(2), id: 'e1' }];
+    app._boardRenderFuer();
+    const zur = [...doc.querySelectorAll('button')].find((b) => b.textContent === '← Vorige Frage') as HTMLElement;
+    zur.click();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(doc.querySelector('.pb-fuer-card h2')!.textContent).toBe('Karte 2');
+    expect(doc.querySelector('.pb-ent-a')!.textContent).toMatch(/^Deine Antwort: Dunkel · /);
+    expect(doc.querySelector('.pb-fuer-opt')).toBeNull();
+    (doc.querySelector('.pb-ent-aendern') as HTMLButtonElement).click();
+    const opts = doc.querySelectorAll('.pb-fuer-opt[data-key]');
+    expect(opts[1].textContent).toContain('bisher');
+    expect(doc.querySelector('.pb-ent-ok .pb-note.warn')!.textContent).toMatch(
+      /welt-w2 hat schon danach gehandelt: fix/
+    );
+    (opts[1] as HTMLButtonElement).click();
+    expect((doc.querySelector('.pb-ent-bestaetigen') as HTMLButtonElement).disabled).toBe(true);
+    (opts[0] as HTMLButtonElement).click();
+    (doc.querySelector('.pb-ent-bestaetigen') as HTMLButtonElement).click();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(posts).toEqual([{ url: '/api/board/entscheidung/e1/antwort', body: { option: 'a', aendert: 'a1' } }]);
+    // "Weiter →" leads back to the queue.
+    (doc.querySelector('.pb-fuer-weiter') as HTMLButtonElement).click();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(app._board.fuerRueckPos).toBe(-1);
+    expect(doc.querySelector('.pb-fuer-card h2')!.textContent).toBe('Karte 1');
+  });
+
+  it('every confirmed answer lands on the stack (at most 20)', async () => {
+    const { app, doc, key, tick } = await boot();
+    await key('j');
+    await key('1');
+    (doc.querySelector('.pb-ent-bestaetigen') as HTMLButtonElement | null)?.click();
+    for (let i = 0; i < 5; i++) await tick();
+    expect(app._board.fuerZurueck).toEqual([{ task: U(2), id: 'e2' }]);
+    for (let i = 0; i < 25; i++) await app._boardAnswerDecision(`x${i}`, { option: 'a' }, U(2));
+    expect(app._board.fuerZurueck).toHaveLength(20);
+    expect(app._board.fuerZurueck[19].id).toBe('x24');
   });
 
   it('"im Projekt zeigen" switches to the project view with the card selected', async () => {

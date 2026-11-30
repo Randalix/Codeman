@@ -186,3 +186,56 @@ describe('BoardIndex', () => {
     );
   });
 });
+
+describe('BoardIndex: a changed answer', () => {
+  it("only the valid answer of a question stands in the card's list (the replaced line is dropped)", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'board-index-'));
+    try {
+      const store = new BoardStore(dir);
+      store.projektFor = () => 'neon';
+      const index = new BoardIndex({ store, entscheide: new EntscheidStore(dir), punkte: new PunktStore(dir) }, dir);
+      const frage = store.append({
+        task: T1,
+        station: 'entscheidung',
+        text: 'Welche Farbe?',
+        entscheidung: {
+          optionen: [
+            { key: 'a', text: 'Blau' },
+            { key: 'b', text: 'Schwarz' },
+          ],
+        },
+        autor: W,
+      }).entry;
+      const klick = { quelle: 'browser-ui' as const, weg: 'lokal' as const };
+      const a1 = store.append({
+        task: T1,
+        station: 'entschieden',
+        text: 'Blau',
+        ref: frage.id,
+        wahl: { option: 'a', text: 'Blau' },
+        autor: null,
+        klick,
+      }).entry;
+      expect(
+        index
+          .zu('neon', `karte:${T1}`)
+          .filter((e) => e.art === 'board-entscheidung')
+          .map((e) => e.text)
+      ).toEqual(['Blau']);
+      const a2 = store.append({
+        task: T1,
+        station: 'entschieden',
+        text: 'Schwarz',
+        ref: frage.id,
+        aendert: a1.id,
+        wahl: { option: 'b', text: 'Schwarz' },
+        autor: null,
+        klick,
+      }).entry;
+      const liste = index.zu('neon', `karte:${T1}`).filter((e) => e.art === 'board-entscheidung');
+      expect(liste.map((e) => [e.id, e.text])).toEqual([[a2.id, 'Schwarz']]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

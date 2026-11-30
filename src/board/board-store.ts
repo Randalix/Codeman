@@ -202,6 +202,8 @@ export interface BoardEntry {
   entscheidung?: BoardEntscheidungFelder;
   /** entschieden: Joe's choice (ref = the decision's id). */
   wahl?: { option?: string; text: string };
+  /** entschieden: the earlier answer (an entschieden line of the same decision) this one replaces. */
+  aendert?: string;
   /** urteil: Joe's verdict on one check point (ref = the request's id). */
   urteil?: BoardUrteil;
   /** meilenstein: the card's milestone key (null clears it) and "folgt aus" cards (full uuids). */
@@ -663,6 +665,8 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     const x = normalizeWahl(e.wahl);
     if (!('error' in x)) entry.wahl = x;
   }
+  if (typeof e.aendert === 'string' && UUID_RE.test(e.aendert) && entry.station === 'entschieden')
+    entry.aendert = e.aendert;
   if (e.urteil !== undefined) {
     const x = normalizeUrteil(e.urteil);
     if (!('error' in x)) entry.urteil = x;
@@ -732,6 +736,8 @@ export interface AppendInput {
   anfrageId?: string;
   entscheidung?: unknown;
   wahl?: unknown;
+  /** entschieden only: the answer line this one replaces (same decision, same card). */
+  aendert?: string;
   urteil?: unknown;
   meilenstein?: unknown;
   plan?: unknown;
@@ -1263,6 +1269,14 @@ export class BoardStore {
       throw new BoardInputError('entscheidung needs its options');
     if (input.station === 'entschieden' && (!entry.wahl || !input.ref))
       throw new BoardInputError('entschieden needs the choice and the decision');
+    if (input.aendert !== undefined) {
+      if (input.station !== 'entschieden') throw new BoardInputError('aendert only with entschieden');
+      if (!UUID_RE.test(input.aendert)) throw new BoardInputError('aendert must be an entry id');
+      const alt = existing.find((x) => x.id === input.aendert);
+      if (!alt || alt.station !== 'entschieden' || alt.ref !== input.ref)
+        throw new BoardInputError('aendert must be an answer to the same decision on this card');
+      entry.aendert = input.aendert;
+    }
     if (input.station === 'zurueckgezogen' && (!input.ref || !input.autor))
       throw new BoardInputError('zurueckgezogen needs the request and a session');
     if (input.station === 'urteil' && (!entry.urteil || !input.ref))

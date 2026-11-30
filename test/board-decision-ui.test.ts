@@ -47,43 +47,166 @@ const open = {
   antwort: null,
 };
 
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const bestaetigen = (box: HTMLElement) => box.querySelector('.pb-ent-bestaetigen') as HTMLButtonElement;
+const knopf = (box: HTMLElement, text: string) =>
+  [...box.querySelectorAll('button')].find((b) => b.textContent === text) as HTMLButtonElement;
+
 describe('decisions in the board UI', () => {
-  it('one button per option, the recommendation marked, an option click answers', async () => {
+  it('one button per option, the recommendation marked; a click marks, only "Bestätigen" sends, once', async () => {
     const { box, calls } = boot([open]);
     expect(box.hidden).toBe(false);
     expect(box.querySelector('.pb-frage')!.textContent).toBe(open.frage);
-    const btns = [...box.querySelectorAll('button')];
-    expect(btns.map((b) => b.textContent)).toEqual(['Dunkelblau', 'Schwarz mit Sternen', 'Anderes …']);
-    expect(btns[1].classList.contains('primary')).toBe(true);
-    btns[1].click();
-    await new Promise((r) => setTimeout(r, 0));
+    const opts = [...box.querySelectorAll<HTMLButtonElement>('[data-ent-opt]')];
+    expect(opts.map((b) => b.textContent)).toEqual(['Dunkelblau', 'Schwarz mit Sternen', 'Anderes …']);
+    expect(opts[1].classList.contains('primary')).toBe(true);
+    expect(bestaetigen(box).disabled).toBe(true);
+    expect(bestaetigen(box).textContent).toBe('Bestätigen');
+    opts[1].click();
+    await tick();
+    expect(calls).toEqual([]);
+    expect(opts[1].classList.contains('selected')).toBe(true);
+    expect(opts[1].getAttribute('aria-pressed')).toBe('true');
+    expect(bestaetigen(box).disabled).toBe(false);
+    expect(bestaetigen(box).textContent).toBe('Bestätigen: Schwarz mit Sternen');
+    bestaetigen(box).click();
+    bestaetigen(box).click();
+    await tick();
     expect(calls).toEqual([{ url: `/api/board/entscheidung/${open.id}/antwort`, body: { option: 'b' } }]);
   });
 
-  it('"Anderes …" opens a text field (≤ 500) and sends own words', async () => {
+  it('the mark can be lifted (same option again), switched, and survives a re-render', () => {
+    const { app, box } = boot([open]);
+    const opt = (k: string) => box.querySelector(`[data-ent-opt="${k}"]`) as HTMLButtonElement;
+    opt('a').click();
+    opt('a').click();
+    expect(opt('a').classList.contains('selected')).toBe(false);
+    expect(bestaetigen(box).disabled).toBe(true);
+    opt('a').click();
+    opt('b').click();
+    expect(opt('a').getAttribute('aria-pressed')).toBe('false');
+    expect(opt('b').getAttribute('aria-pressed')).toBe('true');
+    app._boardRenderDecisions();
+    expect(opt('b').classList.contains('selected')).toBe(true);
+    expect(bestaetigen(box).textContent).toBe('Bestätigen: Schwarz mit Sternen');
+  });
+
+  it('a failed send keeps the mark and frees the button', async () => {
+    const { app, box, doc } = boot([open]);
+    (doc.defaultView as any).fetch = vi.fn(async () => ({
+      ok: false,
+      json: async () => ({ success: false, error: 'x' }),
+    }));
+    (box.querySelector('[data-ent-opt="a"]') as HTMLButtonElement).click();
+    bestaetigen(box).click();
+    await tick();
+    expect(app._boardEntWahl(open.id)).toEqual({ option: 'a' });
+    expect(bestaetigen(box).disabled).toBe(false);
+  });
+
+  it('"Anderes …": text in the field is the choice; no "Antwort senden"; ≤ 500', async () => {
     const { box, calls } = boot([open]);
-    (box.querySelectorAll('button')[2] as HTMLButtonElement).click();
+    knopf(box, 'Anderes …').click();
     const ta = box.querySelector('textarea') as HTMLTextAreaElement;
     expect(ta.maxLength).toBe(500);
+    expect(knopf(box, 'Antwort senden')).toBeUndefined();
     ta.value = 'Nur bei Vollmond';
-    ([...box.querySelectorAll('button')].find((b) => b.textContent === 'Antwort senden') as HTMLButtonElement).click();
-    await new Promise((r) => setTimeout(r, 0));
+    ta.dispatchEvent(new (ta.ownerDocument.defaultView as any).Event('input'));
+    expect(bestaetigen(box).textContent).toBe('Bestätigen: Anderes');
+    expect(knopf(box, 'Anderes …').classList.contains('selected')).toBe(true);
+    expect(calls).toEqual([]);
+    bestaetigen(box).click();
+    await tick();
     expect(calls[0].body).toEqual({ text: 'Nur bei Vollmond' });
   });
 
-  it('"Anderes …" text survives a re-render', () => {
+  it('"Anderes …" text survives a re-render and is still the choice', () => {
     const { app, box } = boot([open]);
-    (box.querySelectorAll('button')[2] as HTMLButtonElement).click();
-    (box.querySelector('textarea') as HTMLTextAreaElement).value = 'Halb';
+    knopf(box, 'Anderes …').click();
+    const ta = box.querySelector('textarea') as HTMLTextAreaElement;
+    ta.value = 'Halb';
+    ta.dispatchEvent(new (ta.ownerDocument.defaultView as any).Event('input'));
     app._boardRenderDecisions();
     expect((box.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Halb');
+    expect(bestaetigen(box).disabled).toBe(false);
   });
 
-  it('answered: no buttons, the answer shows; none: the box is hidden', () => {
-    const { box } = boot([{ ...open, antwort: { option: 'a', text: 'Dunkelblau', ts: '2026-11-29T10:05:00Z' } }]);
-    expect(box.querySelectorAll('button')).toHaveLength(0);
+  it('answered: no option buttons, the answer shows with "Ändern"; none: the box is hidden', () => {
+    const { box } = boot([
+      { ...open, antwort: { id: 'x1', option: 'a', text: 'Dunkelblau', ts: '2026-11-29T10:05:00Z', frueher: [] } },
+    ]);
+    expect(box.querySelectorAll('[data-ent-opt]')).toHaveLength(0);
+    expect([...box.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Ändern']);
     expect(box.querySelector('.pb-ent-a')!.textContent).toMatch(/^Deine Antwort: Dunkelblau · /);
     expect(boot([]).box.hidden).toBe(true);
+  });
+});
+
+describe('changing an answer ("Ändern")', () => {
+  const ANT = 'a1a1a1a1-1111-4222-8333-444455556666';
+  const beantwortet = (extra: Record<string, unknown> = {}, antwort: Record<string, unknown> = {}) => ({
+    ...open,
+    antwort: { id: ANT, option: 'a', text: 'Dunkelblau', ts: '2026-11-29T10:05:00Z', frueher: [], ...antwort },
+    ...extra,
+  });
+
+  it('"Ändern" shows the options with "bisher"; the old choice can not be confirmed again; "Abbrechen" leaves all as it was', () => {
+    const { box } = boot([beantwortet()]);
+    knopf(box, 'Ändern').click();
+    expect(box.querySelectorAll('[data-ent-opt]')).toHaveLength(3);
+    expect(box.querySelector('[data-ent-opt="a"]')!.textContent).toContain('bisher');
+    (box.querySelector('[data-ent-opt="a"]') as HTMLButtonElement).click();
+    expect(bestaetigen(box).disabled).toBe(true);
+    knopf(box, 'Abbrechen').click();
+    expect(box.querySelectorAll('[data-ent-opt]')).toHaveLength(0);
+    expect(knopf(box, 'Ändern')).toBeDefined();
+  });
+
+  it('confirming sends the new choice with aendert = the valid answer id, once; the toast says change', async () => {
+    const { app, box, calls } = boot([beantwortet()]);
+    const toasts: string[] = [];
+    app._boardToast = (t: string) => toasts.push(t);
+    knopf(box, 'Ändern').click();
+    (box.querySelector('[data-ent-opt="b"]') as HTMLButtonElement).click();
+    expect(calls).toEqual([]);
+    bestaetigen(box).click();
+    await tick();
+    expect(calls).toEqual([{ url: `/api/board/entscheidung/${open.id}/antwort`, body: { option: 'b', aendert: ANT } }]);
+    expect(toasts[0]).toMatch(/^Änderung gespeichert/);
+  });
+
+  it('shows "(geändert, vorher: …)" once changed', () => {
+    const { box } = boot([
+      beantwortet(
+        {},
+        {
+          option: 'b',
+          text: 'Schwarz mit Sternen',
+          frueher: [{ option: 'a', text: 'Dunkelblau', ts: '2026-11-29T10:01:00Z' }],
+        }
+      ),
+    ]);
+    expect(box.textContent).toContain('(geändert, vorher: Dunkelblau');
+  });
+
+  it('warns above "Bestätigen" when somebody acted after the answer (text only)', () => {
+    const g = { station: 'fix', autor: 'welt-w2', ts: '2026-11-29T11:00:00Z', text: '<b>Himmel</b> gefärbt' };
+    const { box } = boot([beantwortet({ gehandelt: g })]);
+    expect(box.querySelector('.pb-ent-ok .pb-note.warn')).toBeNull();
+    knopf(box, 'Ändern').click();
+    const w = box.querySelector('.pb-ent-ok .pb-note.warn') as HTMLElement;
+    expect(w.textContent).toMatch(/^⚠ welt-w2 hat schon danach gehandelt: fix · /);
+    expect(w.textContent).toContain('<b>Himmel</b> gefärbt');
+    expect(w.textContent).toContain('Deine Änderung geht auch an die Leitung und die GF.');
+    expect(w.querySelector('b')).toBeNull();
+    // The warning stands above the button.
+    const ok = box.querySelector('.pb-ent-ok')!;
+    expect(ok.firstElementChild).toBe(w);
+  });
+
+  it('a withdrawn question has no "Ändern"', () => {
+    const { box } = boot([{ ...beantwortet(), zurueckgezogen: { grund: 'x', von: 'a', ts: '2026-11-29T10:06:00Z' } }]);
+    expect(knopf(box, 'Ändern')).toBeUndefined();
   });
 });
 

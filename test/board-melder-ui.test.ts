@@ -121,6 +121,16 @@ describe('notification click into the board', () => {
     expect(app._board.projekt).toBe('welt');
   });
 
+  it('a notification click sets the address flag, so the header chip does not pin the board "on" (Review K2)', async () => {
+    const { app } = await boot();
+    app._boardVonAdresse = false;
+    expect(app._boardAusMeldung('/board/welt')).toBe(true);
+    expect(app._boardVonAdresse).toBe(true);
+    app._boardVonAdresse = false;
+    expect(app._boardAusMeldung('/?session=abc')).toBe(false);
+    expect(app._boardVonAdresse).toBe(false);
+  });
+
   it('a url that is not a board address is left to the session branch', async () => {
     const { app } = await boot();
     expect(app._boardAusMeldung('/?session=abc')).toBe(false);

@@ -64,7 +64,7 @@ import {
 } from '../../board/board-store.js';
 import { sendFileBody } from './file-routes.js';
 import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS } from '../../board/joe-text.js';
-import { deriveDecisions, openDecisions } from '../../board/board-decisions.js';
+import { deriveDecisions, gehandeltNach, openDecisions } from '../../board/board-decisions.js';
 import type {
   BoardCard,
   BoardDetail,
@@ -882,7 +882,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   // The answer goes to the card's owner (else the asker) as one mailbox line; never Joe's word for gates.
   app.post('/api/board/entscheidung/:id/antwort', async (req, reply) => {
     const { id: typed } = req.params as { id: string };
-    const body = (req.body ?? {}) as { option?: unknown; text?: unknown };
+    const body = (req.body ?? {}) as { option?: unknown; text?: unknown; aendert?: unknown };
     if (parentHeader(req)) {
       reply.code(403);
       return createErrorResponse(
@@ -921,13 +921,34 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         return createErrorResponse(ApiErrorCode.INVALID_INPUT, `Anderes: ${why}`);
       }
     }
-    if (d.antwort) {
-      reply.code(409);
-      return createErrorResponse(ApiErrorCode.CONFLICT, 'already answered');
+    // `aendert` = Joe changes the answer that is valid now (the id he saw). Without it the first answer stays final.
+    const aendert = typeof body.aendert === 'string' ? body.aendert : undefined;
+    if (body.aendert !== undefined && (!aendert || !/^[0-9a-f-]{36}$/.test(aendert))) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'aendert must be the id of the answer to change');
     }
     if (d.zurueckgezogen) {
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Frage ist zurückgezogen, hier ist nichts mehr zu tun');
+    }
+    if (aendert === undefined && d.antwort) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'already answered');
+    }
+    if (aendert !== undefined) {
+      if (!d.antwort) {
+        reply.code(409);
+        return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Frage ist noch nicht beantwortet, nichts zu ändern');
+      }
+      if (aendert !== d.antwort.id) {
+        reply.code(409);
+        return createErrorResponse(ApiErrorCode.CONFLICT, 'die Antwort hat sich inzwischen geändert');
+      }
+      const gleich = option ? d.antwort.option === option.key : !d.antwort.option && d.antwort.text === own;
+      if (gleich) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'das ist schon die gültige Antwort');
+      }
     }
     if (!limiter.take(klickSchluessel(clickOrigin(req), klickWeg(req.raw.socket.remoteAddress, req.headers.host)))) {
       reply.code(429);
@@ -935,13 +956,19 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
     // Re-check without an await before the append: two answers racing must not both land.
     const jetzt = deriveDecisions(deps.store.read(d.task)).find((x) => x.id === d.id);
-    if (jetzt?.antwort || jetzt?.zurueckgezogen) {
+    if (aendert === undefined ? jetzt?.antwort : jetzt?.antwort?.id !== aendert) {
       reply.code(409);
       return createErrorResponse(
         ApiErrorCode.CONFLICT,
-        jetzt.antwort ? 'already answered' : 'diese Frage ist zurückgezogen'
+        aendert === undefined ? 'already answered' : 'die Antwort hat sich inzwischen geändert'
       );
     }
+    if (jetzt?.zurueckgezogen) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Frage ist zurückgezogen');
+    }
+    const alt = aendert !== undefined ? d.antwort : null;
+    const gehandelt = alt ? gehandeltNach(deps.store.read(d.task), alt.ts) : null;
     const ua = req.headers['user-agent'];
     try {
       const text = option ? option.text : own;
@@ -952,6 +979,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         autor: null,
         ref: d.id,
         wahl: { text, ...(option ? { option: option.key } : {}) },
+        ...(aendert !== undefined ? { aendert } : {}),
         ort: 'Board (Entscheidung)',
         klick: {
           quelle: clickOrigin(req),
@@ -965,13 +993,45 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         return one.length > n ? `${one.slice(0, n - 1)}…` : one;
       };
       const antwort = option ? `${option.key}) ${flat(option.text, 200)}` : `Anderes: ${flat(own, 500)}`;
-      const line = `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Ereignis ${entry.id.slice(0, 8)}) | ${herkunft(entry)}`;
+      const fmtAlt = alt
+        ? alt.option
+          ? `${alt.option}) ${flat(alt.text, 200)}`
+          : `Anderes: ${flat(alt.text, 500)}`
+        : '';
+      const line = alt
+        ? `[Board-Entscheidung geändert] ${card.task.slice(0, 8)} entscheid:${d.id.slice(0, 8)} ${flat(d.frage, 80)}: Joe hat geändert: ${fmtAlt} → ${antwort} (Ereignis ${entry.id.slice(0, 8)}) | ${herkunft(entry)}`
+        : `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Ereignis ${entry.id.slice(0, 8)}) | ${herkunft(entry)}`;
       // The owner hears it; the asker too when it is someone else or the owner's session is gone.
       const owner = card.owner?.session;
       const to = owner && owner.status !== 'gone' ? owner.id : null;
       const posted = to ? postTo(to, line, deps) : null;
       const asker = d.autor?.session;
       const copy = asker && asker !== to ? postTo(asker, line, deps) : null;
+      // Someone already acted on the old answer: the department lead and the GF hear it too (once each).
+      const cc: { rolle: 'leitung' | 'gf'; an: string | null; grund?: string }[] = [];
+      const auchAn: PostResult[] = [];
+      if (gehandelt) {
+        const zusatz = `${line} · ${gehandelt.autor ?? 'jemand'} hat schon danach gehandelt: ${gehandelt.station} ${gehandelt.ts.slice(11, 16)}`;
+        const schon = new Set([to, asker].filter((x): x is string => !!x));
+        const bereich = deps.service
+          .projects()
+          .list.find((x) => x.key === card.projekt)
+          ?.bereiche.find((b) => card.abt && (b.key === card.abt || b.abteilungen.includes(card.abt)));
+        const leitung = bereich ? deps.service.leitungOf(card.projekt, bereich.key) : null;
+        const gf = deps.service.gfOf(card.projekt);
+        for (const [rolle, s, fehlt] of [
+          ['leitung', leitung, bereich ? 'Leitung nicht eindeutig oder läuft nicht' : 'Karte hat keinen Bereich'],
+          ['gf', gf, 'GF nicht eingestellt, nicht eindeutig oder läuft nicht'],
+        ] as const) {
+          if (!s) cc.push({ rolle, an: null, grund: fehlt });
+          else if (!schon.has(s.id)) {
+            schon.add(s.id);
+            const r = postTo(s.id, zusatz, deps);
+            auchAn.push(r);
+            cc.push({ rolle, an: s.id, ...(r.ok ? {} : { grund: r.reason }) });
+          } else cc.push({ rolle, an: s.id, grund: 'hat sie schon' });
+        }
+      }
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
       return {
         success: true,
@@ -980,7 +1040,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           task: card.task,
           quelle: entry.klick?.quelle,
           posted: posted ?? copy,
-          ...(posted && copy ? { auchAn: copy } : {}),
+          // A change lists every further recipient (asker, lead, GF); an answer keeps the single copy.
+          ...(alt
+            ? { geaendert: true, auchAn: [...(posted && copy ? [copy] : []), ...auchAn], cc }
+            : posted && copy
+              ? { auchAn: copy }
+              : {}),
         },
       };
     } catch (err) {

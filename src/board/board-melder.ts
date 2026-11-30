@@ -3,7 +3,7 @@
  *
  * Every few minutes the server wakes the melder. It looks at the board's own files only (no Taskwarrior:
  * review-benachrichtigung.md W1) and collects what waits for Joe: a card's open approval request
- * (`abnahme:<node>`) and every open decision (`entscheid:<id>`). Something NEW in that set sends one
+ * (`abnahme:<node>`) and every open decision (`entscheid:<id>`, whatever the card's category). Something NEW in that set sends one
  * gathered Web Push, at most every 15 minutes; the same state is never sent twice. What was withdrawn,
  * answered or deleted simply drops out of the set. The first run (no state file) only remembers the
  * current set, so going live does not announce the whole backlog. The text carries counts, never card
@@ -39,9 +39,8 @@ export function wartendAufKarte(entries: readonly BoardEntry[], now: number): st
   );
   const out: string[] = [];
   if (flow.waitNodeId) out.push(`abnahme:${flow.waitNodeId}`);
-  if (flow.category !== 'plan' && flow.category !== 'ok') {
-    for (const d of openDecisions(deriveDecisions(entries))) out.push(`entscheid:${d.id}`);
-  }
+  // Every open decision waits, on a plan or ok card too, as "Für dich" lists it (Review K1).
+  for (const d of openDecisions(deriveDecisions(entries))) out.push(`entscheid:${d.id}`);
   return out;
 }
 

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BoardEntry, BoardStore } from '../src/board/board-store.js';
 import type { BoardConfig } from '../src/board/tw-source.js';
+import { deriveFlow } from '../src/board/board-flow.js';
 import { MELDER_EVENT, Melder, melderText, wartendAufKarte } from '../src/board/board-melder.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
@@ -150,6 +151,20 @@ describe('board-melder', () => {
     expect(wartendAufKarte([kopf, offen], Date.now())).toHaveLength(1);
     expect(
       wartendAufKarte([kopf, offen, e(A, 'geloescht', { geloescht: { grund: 'doppelt' } } as never)], Date.now())
+    ).toEqual([]);
+  });
+
+  it('an open decision waits on a plan card and on an approved card too, like "Für dich" (Review K1)', () => {
+    const draft = e(A, 'plan', { text: 'Plan\nBeschreibung', plan: {} } as never);
+    const frage = entscheidung(A);
+    expect(deriveFlow([draft], { now: Date.now() }).category).toBe('plan');
+    expect(wartendAufKarte([draft, frage], Date.now())).toEqual([`entscheid:${frage.id}`]);
+    // Answered: nothing waits.
+    expect(
+      wartendAufKarte(
+        [draft, frage, e(A, 'entschieden', { ref: frage.id, wahl: { option: 'a', text: 'A' } } as never)],
+        Date.now()
+      )
     ).toEqual([]);
   });
 
