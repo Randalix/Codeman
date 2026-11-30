@@ -255,6 +255,34 @@ describe('Verlauf eines Punkts', () => {
     expect(v.eintraege.filter((e) => e.station === 'abnahme')).toHaveLength(1);
   });
 
+  it('BK db786f62: an edit of the card keeps the older text in the history; a verdict counts as a click', () => {
+    const p: BoardEntry[] = [
+      eintrag(T1, 'bearbeitet', '2026-11-03T10:00:00.000Z', {
+        text: 'text',
+        bearbeitet: { text: 'Neuer Text', alt: { text: 'Alter Text' } },
+      }),
+      eintrag(T1, 'bearbeitet', '2026-11-03T11:00:00.000Z', {
+        text: 'titel, abt',
+        bearbeitet: { titel: 'Neu', abt: 'level', alt: { titel: 'Alt', abt: 'welt' } },
+      }),
+      eintrag(T1, 'urteil', '2026-11-03T12:00:00.000Z', {
+        autor: null,
+        text: 'p1 nachbessern',
+        urteil: { punkt: 'p1', wert: 'nachbessern' },
+        klick: { quelle: 'browser-ui' },
+      }),
+    ];
+    const v = deriveVerlauf(quellen({ karten: [{ task: T1, meilenstein: 'lv-07' }], protokolle: { [T1]: p } }));
+    const b = v.eintraege.filter((e) => e.station === 'bearbeitet').map((e) => e.text);
+    expect(b).toEqual(
+      expect.arrayContaining([
+        'Text geändert. Vorher: „Alter Text“',
+        'Titel geändert. Vorher: „Alt“ · Abteilung welt → level',
+      ])
+    );
+    expect(v.eintraege.find((e) => e.station === 'urteil')).toMatchObject({ art: 'klick', joeKlick: true });
+  });
+
   it('K4: more than 50 cards → the 50 most recently changed, gekuerzt', () => {
     const karten = Array.from({ length: 55 }, (_, i) => ({
       task: `${String(i).padStart(8, '0')}-1111-4111-8111-111111111111`,

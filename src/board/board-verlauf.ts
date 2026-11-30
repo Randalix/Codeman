@@ -201,8 +201,22 @@ const KARTEN_STATIONEN = new Set([
   'antwort',
   // Joe's verdict on a check point (Review Prüfpunkte W2): a click, joeKlick only from the browser.
   'urteil',
+  // An edit of the card (title, text, department): the older version stays readable here (BK db786f62).
+  'bearbeitet',
 ]);
 const KOMMENTAR = new Set(['kommentar', 'antwort']);
+
+/** "Text geändert. Vorher: „…“" – what an edit changed, with the older version (≤ 300). */
+function bearbeitetText(e: BoardEntry): string {
+  const b = e.bearbeitet;
+  if (!b) return e.text;
+  const kurz = (t: string) => (t.length > 300 ? `${t.slice(0, 299)}…` : t);
+  const teile: string[] = [];
+  if (b.titel !== undefined) teile.push(`Titel geändert${b.alt.titel ? `. Vorher: „${kurz(b.alt.titel)}“` : ''}`);
+  if (b.text !== undefined) teile.push(`Text geändert${b.alt.text ? `. Vorher: „${kurz(b.alt.text)}“` : ''}`);
+  if (b.abt !== undefined) teile.push(`Abteilung ${b.alt.abt ?? '–'} → ${b.abt}`);
+  return teile.join(' · ') || e.text;
+}
 
 /** The cards at the point: its own (milestone), related in force, and those of an ancestor (§5). */
 export function kartenAmPunkt(
@@ -319,7 +333,7 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
             : 'karte';
       const browser = e.klick?.quelle === 'browser-ui';
       const joeKlick = KOMMENTAR.has(e.station) ? browser && e.autor === null : browser;
-      const text = antwort ? (e.wahl?.text ?? '') : e.text;
+      const text = antwort ? (e.wahl?.text ?? '') : e.station === 'bearbeitet' ? bearbeitetText(e) : e.text;
       if (antwort) antworten.push({ id: e.id, frage: e.ref ?? '', ts: e.ts, text, ueber: k.ueber, joe: joeKlick });
       add({
         art,

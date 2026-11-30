@@ -216,4 +216,23 @@ describe('check points in the board UI', () => {
     expect(m).toMatch(/@media \(max-width: 699px\) \{\s*\.pb-pruef-punkt \{\s*grid-template-columns: 1fr;/);
     expect(m).toMatch(/\.pb-pruef-btn \{\s*min-height: 44px;/);
   });
+
+  it('BK db786f62: the card text (board bearbeiten --text) on top, as text, in "Für dich" and the head', async () => {
+    const { app, doc } = await boot();
+    const text = 'Zeile 1\n<b>fett</b>';
+    card.karte = { text } as never;
+    try {
+      app._board.task = T;
+      app._board.detail = (await app._apiJson(`/api/board/${T}`)) as never;
+      const h =
+        doc.getElementById('pbHead') ?? doc.body.appendChild(Object.assign(doc.createElement('div'), { id: 'pbHead' }));
+      app._renderBoardHead();
+      expect(h.querySelector('.pb-karte-text')!.textContent).toBe(text);
+      expect(h.querySelector('b')).toBeNull();
+      const el = app._boardFuerCard({ ...card, karte: { text } }) as HTMLElement;
+      expect(el.querySelector('.pb-karte-text')!.textContent).toBe(text);
+    } finally {
+      delete (card as { karte?: unknown }).karte;
+    }
+  });
 });

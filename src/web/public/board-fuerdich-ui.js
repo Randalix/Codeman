@@ -358,6 +358,7 @@ Object.assign(CodemanApp.prototype, {
       );
     body.append(head, boardEl('h2', null, c.titelJoe?.text || c.title));
     if (c.titelJoe) body.append(boardEl('p', 'pb-tsub', c.title));
+    if (d?.card?.karte?.text) body.append(boardEl('p', 'pb-karte-text', d.card.karte.text));
     const pfad = boardEl('div', 'pb-fuer-pfad');
     pfad.id = 'pbFuerPfad';
     body.append(pfad);

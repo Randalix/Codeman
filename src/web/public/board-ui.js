@@ -1005,6 +1005,8 @@ Object.assign(CodemanApp.prototype, {
       sub.append(boardEl('span', 'pb-tby', ` · Titel von ${c.titelJoe.autor}`));
       h.append(sub);
     }
+    // The card's own text (`board bearbeiten --text`, BK db786f62): on top, older versions in the history.
+    if (c.karte?.text) h.append(boardEl('p', 'pb-karte-text', c.karte.text));
     const acts = boardEl('div', 'pb-actions');
     const w = d.flow.nodes.find((n) => n.state === 'wait');
     if (w) {

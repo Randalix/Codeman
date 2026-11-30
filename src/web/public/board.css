@@ -3305,3 +3305,13 @@ button.pb-bild-tile:focus-visible {
     justify-content: center;
   }
 }
+
+/* The card's own text (board bearbeiten --text): on top of the card, kept as written */
+.pb-karte-text {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12em;
+  overflow: auto;
+  line-height: 1.4;
+}
