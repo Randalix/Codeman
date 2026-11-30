@@ -30,7 +30,12 @@ function boardEntKontext(card, list, e, opts = {}) {
     const v = boardEl('div', 'pb-ent-vorher');
     v.append(
       boardEl('p', null, `Vorher gefragt: ${vorher.frage}`),
-      boardEl('p', null, `Deine Antwort: ${o ? o.text : vorher.antwort.text}`)
+      // Only a click in the browser is Joe's own; anything else came by a direct API call.
+      boardEl(
+        'p',
+        null,
+        `${vorher.antwort.quelle === 'browser-ui' ? 'Deine Antwort' : 'Antwort (direkter API-Aufruf)'}: ${o ? o.text : vorher.antwort.text}`
+      )
     );
     box.append(v);
   }

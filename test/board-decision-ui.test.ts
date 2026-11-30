@@ -93,7 +93,7 @@ describe('decision context (titel, worum, the answer before)', () => {
     id: 'e0e0e0e0-1111-4222-8333-444455556666',
     ts: '2026-11-28T10:00:00Z',
     frage: 'Soll der Himmel nachts dunkler werden?',
-    antwort: { option: 'a', text: 'Dunkelblau', ts: '2026-11-28T11:00:00Z' },
+    antwort: { option: 'a', text: 'Dunkelblau', ts: '2026-11-28T11:00:00Z', quelle: 'browser-ui' },
   };
   it("heads with the agent's titel, names the card, shows the background and the earlier answer", () => {
     const { box } = boot([vorher, { ...open, titel: 'Nachthimmel', worum: 'Der Himmel ist zu hell.' }], {
@@ -116,9 +116,17 @@ describe('decision context (titel, worum, the answer before)', () => {
     expect(k.querySelector('.pb-ent-worum')).toBeNull();
     expect(k.querySelector('.pb-ent-vorher')).toBeNull();
   });
+  it("an answer that did not come from Joe's click in the browser is not called his", () => {
+    for (const quelle of ['api', undefined]) {
+      const { box } = boot([{ ...vorher, antwort: { option: 'a', text: 'Dunkelblau', ts: 't', quelle } }, open]);
+      expect(box.querySelector('.pb-ent.wait .pb-ent-vorher')!.textContent).toBe(
+        'Vorher gefragt: Soll der Himmel nachts dunkler werden?Antwort (direkter API-Aufruf): Dunkelblau'
+      );
+    }
+  });
   it('an answer in own words shows as written; text is never HTML', () => {
     const { box } = boot([
-      { ...vorher, antwort: { text: '<b>lieber grau</b>', ts: '2026-11-28T11:00:00Z' } },
+      { ...vorher, antwort: { text: '<b>lieber grau</b>', ts: '2026-11-28T11:00:00Z', quelle: 'browser-ui' } },
       { ...open, worum: '<img src=x onerror=alert(1)>' },
     ]);
     const k = box.querySelector('.pb-ent.wait .pb-ent-kontext')!;

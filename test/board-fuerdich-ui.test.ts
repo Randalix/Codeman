@@ -78,7 +78,7 @@ const detail = (task: string) =>
               { key: 'b', text: 'Dunkel' },
             ],
             refs: [],
-            antwort: { option: 'b', text: 'Dunkel', ts: '2026-11-28T10:00:00Z' },
+            antwort: { option: 'b', text: 'Dunkel', ts: '2026-11-28T10:00:00Z', quelle: 'browser-ui' },
           },
           {
             id: 'e2',
