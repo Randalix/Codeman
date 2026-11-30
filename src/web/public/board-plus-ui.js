@@ -127,7 +127,10 @@ Object.assign(CodemanApp.prototype, {
       sec.append(kopf);
       const quelle = boardEl('p', 'pb-note pb-wiki-quelle');
       quelle.append(document.createTextNode(`${w.pfad ?? ''}${w.abschnitt ? ` · ${w.abschnitt}` : ''}`));
-      if (w.veraltet === true) quelle.append(boardEl('span', 'pb-pill warn pb-wiki-veraltet', 'veraltet'));
+      if (w.veraltet === true) {
+        quelle.append(boardEl('span', 'pb-pill warn pb-wiki-veraltet', 'veraltet'));
+        quelle.append(boardEl('span', 'pb-wiki-hinweis', 'Seite seitdem geändert'));
+      }
       if (w.seitenStatus) quelle.append(boardEl('span', 'pb-pill', String(w.seitenStatus)));
       sec.append(quelle);
       const text = boardEl('div', 'pb-wiki-text');
@@ -152,33 +155,42 @@ Object.assign(CodemanApp.prototype, {
     const sec = boardEl('div', 'pb-vorschlaege');
     sec.append(boardEl('h3', null, `Vorschläge (${liste.length})`));
     sec.append(boardEl('p', 'pb-note', 'Noch nicht bestätigt: Sie zählen erst, wenn eine Leitung zustimmt.'));
+    const projektVon = (d) => d.projekt ?? this._boardProjekt?.();
+    const post = async (v, was, ok, ab, meldung) => {
+      ok.disabled = true;
+      ab.disabled = true;
+      const r = await boardPost(
+        `/api/board/projekt/${encodeURIComponent(projektVon(d))}/beziehung/${encodeURIComponent(v.id)}/${was}`,
+        {}
+      );
+      if (!r.ok) {
+        ok.disabled = false;
+        ab.disabled = false;
+        this._boardToast?.(`Nicht gespeichert: ${r.error}`);
+        return;
+      }
+      this._boardToast?.(meldung);
+      this._boardSteckbriefLoad?.();
+    };
     for (const v of liste) {
       const row = boardEl('div', 'pb-vorschlag');
       row.append(boardEl('span', 'pb-pill warn', 'Vorschlag'));
-      const id = typeof v.zielKnoten === 'string' ? v.zielKnoten : typeof v.ziel === 'string' ? v.ziel : null;
-      const go = boardEl('button', 'pb-link', `${v.artName ?? v.art ?? 'bezieht'}: ${v.zielName ?? v.ziel ?? '?'}`);
+      // The proposal ties another node (a card, a decision) to this theme: its name leads, a card jumps.
+      const id = typeof v.von === 'string' ? v.von : null;
+      const art = v.vonArt === 'entscheidung' ? 'Entscheidung' : v.vonArt === 'karte' ? 'Karte' : '';
+      const go = boardEl('button', 'pb-link', `${art ? `${art}: ` : ''}${v.vonName ?? v.von ?? '?'}`);
       go.type = 'button';
-      if (id && !id.startsWith('wiki:')) go.onclick = () => this._boardBaumGoto?.(id);
+      if (id && id.startsWith('karte:')) go.onclick = () => this._boardBaumGoto?.(id);
       else go.disabled = true;
       row.append(go);
+      if (v.warum) row.append(boardEl('small', 'pb-vorschlag-warum', v.warum));
       const ok = boardEl('button', 'pb-btn pb-vorschlag-ok', 'Bestätigen');
       ok.type = 'button';
-      ok.onclick = async () => {
-        ok.disabled = true;
-        const projekt = d.projekt ?? this._boardProjekt?.();
-        const r = await boardPost(
-          `/api/board/projekt/${encodeURIComponent(projekt)}/beziehung/${encodeURIComponent(v.id)}/bestaetigen`,
-          {}
-        );
-        if (!r.ok) {
-          ok.disabled = false;
-          this._boardToast?.(`Nicht gespeichert: ${r.error}`);
-          return;
-        }
-        this._boardToast?.('Bestätigt: der Bezug zählt jetzt.');
-        this._boardSteckbriefLoad?.();
-      };
-      row.append(ok);
+      const ab = boardEl('button', 'pb-btn pb-vorschlag-ab', 'Ablehnen');
+      ab.type = 'button';
+      ok.onclick = () => post(v, 'bestaetigen', ok, ab, 'Bestätigt: der Bezug zählt jetzt.');
+      ab.onclick = () => post(v, 'ablehnen', ok, ab, 'Abgelehnt: der Vorschlag kommt nicht wieder.');
+      row.append(ok, ab);
       sec.append(row);
     }
     body.append(sec);

@@ -2923,3 +2923,11 @@ button.pb-bild-tile:focus-visible {
   min-height: 44px;
   margin-inline-start: auto;
 }
+.pb-vorschlag-warum,
+.pb-wiki-hinweis {
+  color: var(--pb-ink-2);
+  font-size: 12px;
+}
+.pb-vorschlag-ab {
+  min-height: 44px;
+}

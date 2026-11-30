@@ -156,6 +156,7 @@ describe('wiki excerpt', () => {
     expect(sec.querySelector('h3')!.textContent).toMatch(/^Aus dem Wiki · Stand /);
     expect(sec.querySelector('.pb-wiki-quelle')!.textContent).toContain('Neon/Plan.md · Gegenverkehr');
     expect(sec.querySelector('.pb-wiki-veraltet')!.textContent).toBe('veraltet');
+    expect(sec.querySelector('.pb-wiki-hinweis')!.textContent).toBe('Seite seitdem geändert');
     expect(sec.querySelector('.pb-wiki-kopf')!.textContent).toBe('Regel');
     expect(sec.querySelector('.pb-wiki-text p:not(.pb-wiki-kopf)')!.textContent).toBe('Autos <b>kommen</b> entgegen.');
     expect(sec.querySelector('b')).toBeNull();
@@ -177,42 +178,79 @@ describe('proposals', () => {
   const v = [
     {
       id: 'ber:abc123',
-      art: 'bezieht',
+      von: 'karte:1a874519-1111-4222-8333-444455556666',
+      nach: 'punkt:vg-slalom',
+      art: 'bezieht_sich_auf',
       artName: 'bezieht sich auf',
-      ziel: 'punkt:vg-slalom',
-      zielName: 'Brems-Slalom',
-      zielKnoten: 'punkt:vg-slalom',
       herkunft: 'berechnet',
+      bestaetigt: false,
+      vonName: 'Neue Strecken L6 bis L10',
+      vonArt: 'karte',
+      treffer: 'Slalom',
+      warum: 'Titel nennt „Slalom“',
+    },
+    {
+      id: 'ber:def456',
+      von: 'entscheid:45c3756b',
+      nach: 'punkt:vg-slalom',
+      art: 'bezieht_sich_auf',
+      artName: 'bezieht sich auf',
+      herkunft: 'berechnet',
+      bestaetigt: false,
+      vonName: 'Nur im Slalom?',
+      vonArt: 'entscheidung',
+      treffer: 'Slalom',
+      warum: 'Titel nennt „Slalom“',
     },
   ];
 
-  it('listed apart with "Vorschlag"; the name jumps; Bestätigen posts to the relation', async () => {
-    const { wrap, win, app } = boot(sb({ vorschlaege: v }));
-    expect(wrap.querySelector('.pb-vorschlaege h3')!.textContent).toBe('Vorschläge (1)');
-    expect(wrap.querySelector('.pb-vorschlag .pb-pill')!.textContent).toBe('Vorschlag');
-    (wrap.querySelector('.pb-vorschlag .pb-link') as HTMLButtonElement).click();
-    expect(app._boardBaumGoto).toHaveBeenCalledWith('punkt:vg-slalom');
-    (wrap.querySelector('.pb-vorschlag-ok') as HTMLButtonElement).click();
-    await vi.waitFor(() => expect(win.fetch).toHaveBeenCalled());
-    const [url, init] = win.fetch.mock.calls[0];
-    expect(url).toBe('/api/board/projekt/neon/beziehung/ber%3Aabc123/bestaetigen');
-    expect(init.method).toBe('POST');
-    expect(init.headers['X-Codeman-Board-Ui']).toBe('1');
-    await vi.waitFor(() => expect(app._boardSteckbriefLoad).toHaveBeenCalled());
+  it('listed apart with "Vorschlag", the other end named; a card jumps, a decision does not', () => {
+    const { wrap, app } = boot(sb({ vorschlaege: v }));
+    expect(wrap.querySelector('.pb-vorschlaege h3')!.textContent).toBe('Vorschläge (2)');
+    const rows = [...wrap.querySelectorAll('.pb-vorschlag')];
+    expect(rows[0].querySelector('.pb-pill')!.textContent).toBe('Vorschlag');
+    expect(rows.map((r) => r.querySelector('.pb-link')!.textContent)).toEqual([
+      'Karte: Neue Strecken L6 bis L10',
+      'Entscheidung: Nur im Slalom?',
+    ]);
+    expect(rows[0].querySelector('.pb-vorschlag-warum')!.textContent).toBe('Titel nennt „Slalom“');
+    (rows[0].querySelector('.pb-link') as HTMLButtonElement).click();
+    expect(app._boardBaumGoto).toHaveBeenCalledWith('karte:1a874519-1111-4222-8333-444455556666');
+    expect((rows[1].querySelector('.pb-link') as HTMLButtonElement).disabled).toBe(true);
   });
-  it('a refusal (not your area) says so and keeps the button', async () => {
+
+  it('Bestätigen and Ablehnen post to their routes, then the profile reloads', async () => {
+    for (const [cls, was, text] of [
+      ['.pb-vorschlag-ok', 'bestaetigen', 'Bestätigt'],
+      ['.pb-vorschlag-ab', 'ablehnen', 'Abgelehnt'],
+    ]) {
+      const { wrap, win, app } = boot(sb({ vorschlaege: v }));
+      (wrap.querySelector(cls) as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(win.fetch).toHaveBeenCalled());
+      const [url, init] = win.fetch.mock.calls[0];
+      expect(url).toBe(`/api/board/projekt/neon/beziehung/ber%3Aabc123/${was}`);
+      expect(init.method).toBe('POST');
+      expect(init.headers['X-Codeman-Board-Ui']).toBe('1');
+      await vi.waitFor(() => expect(app._boardSteckbriefLoad).toHaveBeenCalled());
+      expect(app._boardToast.mock.calls[0][0]).toContain(text);
+    }
+  });
+
+  it('a refusal (not your area) says so and keeps both buttons', async () => {
     const { wrap, app } = boot(sb({ vorschlaege: v }), async () => ({
       ok: false,
       status: 403,
       json: async () => ({ success: false, error: 'Das darf nur die Leitung' }),
     }));
     const ok = wrap.querySelector('.pb-vorschlag-ok') as HTMLButtonElement;
-    ok.click();
+    const ab = wrap.querySelector('.pb-vorschlag-ab') as HTMLButtonElement;
+    ab.click();
     await vi.waitFor(() => expect(app._boardToast).toHaveBeenCalled());
     expect(app._boardToast.mock.calls[0][0]).toContain('Das darf nur die Leitung');
-    expect(ok.disabled).toBe(false);
+    expect([ok.disabled, ab.disabled]).toEqual([false, false]);
     expect(app._boardSteckbriefLoad).not.toHaveBeenCalled();
   });
+
   it('no proposals: no section', () => {
     expect(boot(sb()).wrap.querySelector('.pb-vorschlaege')).toBeNull();
   });
