@@ -3196,3 +3196,112 @@ button.pb-bild-tile:focus-visible {
     display: none;
   }
 }
+
+/* Check points of an approval request (board-pruef-ui.js, vertrag-pruefpunkte §6) */
+.pb-pruef {
+  margin: 12px 0;
+}
+.pb-pruef-kopf {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.pb-pruef-stand {
+  font-family: var(--pb-f-mono);
+  font-size: 12px;
+}
+.pb-pruef-liste {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.pb-pruef-punkt {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--pb-rule);
+  border-left: 4px solid var(--pb-rule);
+  border-radius: 6px;
+  background: var(--pb-sheet);
+}
+.pb-pruef-punkt.ok {
+  border-left-color: var(--pb-ok);
+}
+.pb-pruef-punkt.nachbessern {
+  border-left-color: var(--pb-bad);
+}
+.pb-pruef-zeile {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pb-pruef-id {
+  font-family: var(--pb-f-mono);
+  font-weight: 600;
+}
+.pb-pruef-knoepfe {
+  display: flex;
+  gap: 4px;
+}
+.pb-pruef-btn {
+  min-width: 44px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pb-pruef-btn[aria-pressed='true'].ok {
+  background: var(--pb-ok);
+  color: var(--pb-paper);
+}
+.pb-pruef-btn[aria-pressed='true'].nachbessern {
+  background: var(--pb-bad);
+  color: var(--pb-paper);
+}
+.pb-pruef-btn[aria-pressed='true'].offen {
+  background: var(--pb-warn);
+  color: var(--pb-ink);
+}
+.pb-pruef-feld,
+.pb-pruef-satz,
+.pb-pruef-wer {
+  grid-column: 1 / -1;
+}
+.pb-pruef-feld {
+  display: grid;
+  gap: 6px;
+}
+.pb-pruef-feld[hidden] {
+  display: none;
+}
+.pb-pruef-wer {
+  font-size: 12px;
+  color: var(--pb-sleep);
+}
+.pb-pruef-wer.pb-herkunft-rot {
+  color: var(--pb-bad);
+  font-weight: 600;
+}
+.pb-btn.pb-pruef-gesperrt {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+@media (max-width: 699px) {
+  .pb-pruef-punkt {
+    grid-template-columns: 1fr;
+  }
+  .pb-pruef-knoepfe {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .pb-pruef-btn {
+    min-height: 44px;
+    justify-content: center;
+  }
+}

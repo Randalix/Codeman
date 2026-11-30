@@ -393,16 +393,30 @@ Object.assign(CodemanApp.prototype, {
       body.append(
         boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${n.anfrage.uebersteuert.join(', ')}`)
       );
+    // Check points (board-pruef-ui.js): judged here too, approval only when every one is ok.
+    if (n.pruefpunkte?.length && this._boardPruefFuer) body.append(this._boardPruefFuer(d, n));
+    const pruefRest = typeof boardPruefHinweis === 'function' ? boardPruefHinweis(n.pruefpunkte) : '';
     const acts = boardEl('div', 'pb-fuer-acts');
     const ok = boardEl('button', 'pb-btn primary', 'Abnehmen');
     ok.type = 'button';
     ok.id = 'pbFuerApprove';
+    if (pruefRest) {
+      ok.disabled = true;
+      ok.textContent = `Abnehmen (${pruefRest})`;
+      ok.classList.add('pb-pruef-gesperrt');
+    }
     this._boardArmConfirm(ok, () =>
       this._boardFuerAnswered(() => this._boardClick('abnahme', 'Board (Für dich)'), c.task)
     );
     const back = boardEl('button', 'pb-btn danger', '↩ Nachbessern');
     back.type = 'button';
-    back.onclick = () => this._boardFuerOpen('grund');
+    back.onclick = () => {
+      // The verdicts give the reason ahead (a draft Joe already typed stays).
+      const key = `${c.task}:grund`;
+      if (pruefRest && !(b.fuerDrafts || {})[key] && typeof boardPruefGrund === 'function')
+        b.fuerDrafts = { ...(b.fuerDrafts || {}), [key]: boardPruefGrund(n.pruefpunkte).slice(0, 500) };
+      this._boardFuerOpen('grund');
+    };
     const anm = boardEl('button', 'pb-btn', '💬 Anmerkung');
     anm.type = 'button';
     anm.onclick = () => this._boardFuerOpen('anm');

@@ -1011,7 +1011,16 @@ Object.assign(CodemanApp.prototype, {
       const a = boardEl('button', 'pb-btn primary', 'Abnehmen');
       a.type = 'button';
       a.id = 'pbHeadApprove';
-      this._boardArmConfirm(a, () => this._boardClick('abnahme', 'Board (Kopfzeile)'));
+      const pruefRest = typeof boardPruefHinweis === 'function' ? boardPruefHinweis(w.pruefpunkte) : '';
+      if (pruefRest) {
+        // A point not ok yet: the tap opens the request with its points instead of approving.
+        a.textContent = 'Abnehmen …';
+        a.title = pruefRest;
+        a.onclick = () => {
+          this._board.nid = w.id;
+          this._renderBoard();
+        };
+      } else this._boardArmConfirm(a, () => this._boardClick('abnahme', 'Board (Kopfzeile)'));
       const r = boardEl('button', 'pb-btn danger', 'Nachbessern …');
       r.type = 'button';
       r.onclick = () => {
@@ -1283,6 +1292,13 @@ Object.assign(CodemanApp.prototype, {
       const acts = boardEl('div', 'pb-actions');
       const ok = boardEl('button', 'pb-btn primary', 'Abnehmen');
       ok.type = 'button';
+      // Not every check point ok yet: no approval (the server refuses it too), the hint says why.
+      const pruefRest = typeof boardPruefHinweis === 'function' ? boardPruefHinweis(waitNode.pruefpunkte) : '';
+      if (pruefRest) {
+        ok.disabled = true;
+        ok.textContent = `Abnehmen (${pruefRest})`;
+        ok.classList.add('pb-pruef-gesperrt');
+      }
       this._boardArmConfirm(ok, async () => {
         const bildKey = `${c.task}:entscheid`;
         const up = (await this._boardBildSenden?.(c.task, bildKey)) ?? { ok: true, ids: [] };
@@ -1306,6 +1322,8 @@ Object.assign(CodemanApp.prototype, {
       ta.id = 'pbReason';
       ta.maxLength = 2000;
       ta.placeholder = 'z. B. bei 0:13 noch sichtbar, rechter Kegel';
+      // The verdicts give the reason ahead; Joe may change it.
+      if (pruefRest && typeof boardPruefGrund === 'function') ta.value = boardPruefGrund(waitNode.pruefpunkte);
       const send = boardEl('button', 'pb-btn danger', `Zurück an ${c.owner?.name ?? 'den Zuständigen'}`);
       send.type = 'button';
       const bildKey = `${c.task}:entscheid`;
@@ -1410,6 +1428,8 @@ Object.assign(CodemanApp.prototype, {
       });
       box.append(g);
     }
+    // Check points (board-pruef-ui.js): Joe judges each; active only on the open request.
+    if (n.pruefpunkte?.length && this._boardPruefFuer) box.append(this._boardPruefFuer(d, n));
     if (a.technik) box.append(boardEl('p', 'pb-technik', `Technik: ${a.technik}`));
     if (a.uebersteuert?.length)
       box.append(boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${a.uebersteuert.join(', ')}`));
