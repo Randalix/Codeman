@@ -14,7 +14,8 @@ import { BoardService } from '../../src/board/board-service.js';
 import { TwSource, type BoardConfig } from '../../src/board/tw-source.js';
 import { sessionView } from '../../src/board/board-wiring.js';
 import { loadProjects } from '../../src/board/board-projects.js';
-import { PunktStore, normRef, gilt } from '../../src/board/board-punkte.js';
+import { PunktStore } from '../../src/board/board-punkte.js';
+import { MsInfoStore } from '../../src/board/board-ms-info.js';
 import { EntscheidStore } from '../../src/board/board-entscheide.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
@@ -75,7 +76,14 @@ describe('project tree (route)', () => {
       () => loadProjects(CFG)
     );
     punkte = new PunktStore(dir);
-    registerBoardRoutes(app, ctx as never, { store, service, punkte, entscheide: new EntscheidStore(dir) });
+    service.msInfo = new MsInfoStore(dir);
+    registerBoardRoutes(app, ctx as never, {
+      store,
+      service,
+      punkte,
+      msInfo: service.msInfo,
+      entscheide: new EntscheidStore(dir),
+    });
     app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
       const p = payload as { success?: unknown; errorCode?: unknown } | null;
       if (p && p.success === false && reply.statusCode === 200 && typeof p.errorCode === 'string')
@@ -136,6 +144,28 @@ describe('project tree (route)', () => {
     nodes = data.wurzeln.flatMap(flat);
     expect(nodes.every((k: any) => k.bezuege.length === 0)).toBe(true);
     expect(data.summe.bezuege).toBe(0);
+  });
+
+  it('the Steckbrief knows a milestone only punkte.jsonl has (made with board punkt)', async () => {
+    const made = await post('/punkt', as(KOORD), {
+      key: 'lv-08',
+      name: 'Level 8: Brücke',
+      art: 'meilenstein',
+      bereich: 'level',
+    });
+    expect(made.statusCode).toBe(200);
+    const r = await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/lv-08' });
+    expect(r.statusCode).toBe(200);
+    expect((r.json() as { data: unknown }).data).toMatchObject({
+      key: 'lv-08',
+      name: 'Level 8: Brücke',
+      bereich: 'level',
+      status: 'offen',
+    });
+    // a key that is neither on the map nor a milestone point stays unknown
+    await post('/punkt', as(KOORD), { key: 'frei', name: 'Frei', art: 'punkt' });
+    expect((await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/frei' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/nix' })).statusCode).toBe(404);
   });
 
   it('an unknown project is a 404, and reading the tree writes nothing', async () => {

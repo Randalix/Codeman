@@ -21,6 +21,7 @@ import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from '
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
 import type { BaumKarte } from './board-baum.js';
+import { bereichVonPunkt, startPunkte, type PunktStore } from './board-punkte.js';
 import { OHNE } from './board-paths.js';
 import { deriveKarte, type KarteZustand } from './board-karte.js';
 import {
@@ -615,6 +616,37 @@ export class BoardService {
     return { projekt, map, karten };
   }
 
+  /** The project's points (punkte.jsonl), set by the routes: milestones made with `board punkt` have no board.json entry. */
+  punkte: PunktStore | null = null;
+
+  /** A milestone only punkte.jsonl knows, shaped like a map milestone (its cards: those whose entry names it). */
+  private async punktMeilenstein(projekt: string, key: string): Promise<MapMeilenstein | null> {
+    const p = this.projects().list.find((x) => x.key === projekt);
+    if (!p || !this.punkte) return null;
+    const alle = this.punkte.punkte(projekt, startPunkte(p));
+    const punkt = alle.find((x) => x.key === key && x.art === 'meilenstein');
+    if (!punkt) return null;
+    const { cards } = await this.allCards();
+    return {
+      key,
+      bereich: bereichVonPunkt(key, alle),
+      name: punkt.name,
+      status: 'offen',
+      herkunft: 'board',
+      vorlaeufig: true,
+      wartetAuf: null,
+      tw: null,
+      karten: cards.filter((c) => c.projekt === projekt && c.meilensteinEintrag?.key === key).map((c) => c.task),
+      unbekannt: 0,
+      kartenFertig: 0,
+      teile: [],
+      konzept: null,
+      steckbrief: false,
+      quelle: punkt.quelle,
+      abgeleitet: false,
+    };
+  }
+
   /**
    * A milestone of a project's map with its area's profile fields; null when the project or the
    * milestone is unknown (a profile is only written for a milestone the map shows).
@@ -625,7 +657,7 @@ export class BoardService {
   ): Promise<{ map: ProjectMap; ms: MapMeilenstein; felder: readonly MsFeldDef[] } | null> {
     const map = await this.projectMap(projekt);
     if (!map) return null;
-    const ms = allMilestones(map).find((m) => m.key === key);
+    const ms = allMilestones(map).find((m) => m.key === key) ?? (await this.punktMeilenstein(projekt, key));
     if (!ms) return null;
     const bereich = map.bereiche.find((b) => b.key === ms.bereich);
     return { map, ms, felder: bereich?.steckbriefFelder ?? MS_FELDER_LEVEL };

@@ -1233,6 +1233,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       take: (key) => limiter.take(key),
       caller,
     });
+  // The service reads milestones made with `board punkt` (punkte.jsonl) for the profile.
+  if (deps.punkte) deps.service.punkte = deps.punkte;
   if (deps.punkte)
     registerBoardPunkteRoutes(app, ctx, {
       ...deps,
