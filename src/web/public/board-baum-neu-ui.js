@@ -25,19 +25,20 @@ Object.assign(CodemanApp.prototype, {
   _boardBaumBereichVon(key) {
     const s = this._board.baum;
     let hit = s?.idx?.byKey.get(key);
-    while (hit?.parent) hit = s.idx.byKey.get(hit.parent.key);
+    // Up to the area (a folder above the areas may stand over it).
+    while (hit?.parent && !hit.node.id.startsWith('bereich:')) hit = s.idx.byKey.get(hit.parent.key);
     const id = hit?.node?.id;
     return typeof id === 'string' && id.startsWith('bereich:') ? id.slice('bereich:'.length) : null;
   },
 
   /** A node a task or point can hang under: not a group, not a reference copy. */
   _boardBaumNeuOk(n) {
-    return !!n && n.art !== 'gruppe' && !(n.art === 'karte' && !n.haupt);
+    return !!n && !['gruppe', 'ordner', 'verweis'].includes(n.art) && !(n.art === 'karte' && !n.haupt);
   },
 
   /** A point can have children: everything but a card and a group. */
   _boardBaumPunktOk(n) {
-    return !!n && n.art !== 'gruppe' && n.art !== 'karte';
+    return !!n && !['gruppe', 'karte', 'ordner', 'verweis'].includes(n.art);
   },
 
   /** "+ Aufgabe hier" for a node: the dialog, filled from the node and its area. */

@@ -660,6 +660,8 @@ Object.assign(CodemanApp.prototype, {
       return true;
     }
     if (ev.key === 'Escape' && this._boardCloseModal()) return true;
+    // Folder keys in the tree (F, F2, Entf, Alt+arrows, Shift+arrows, Ctrl+Z, Ctrl+G; board-baum-ordner-ui.js).
+    if (!this._boardModalEl && b.view === 'baum' && this._boardBaumOrdnerTaste?.(ev)) return true;
     if (this._boardModalEl || ev.ctrlKey || ev.metaKey || ev.altKey) return false;
     const t = ev.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;

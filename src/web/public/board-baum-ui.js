@@ -40,6 +40,8 @@ const BAUM_ART = {
   stelle: 'Stelle',
   karte: 'Karte',
   gruppe: 'Gruppe',
+  ordner: 'Ordner',
+  verweis: '↗',
 };
 
 /** Index of a tree: node key → { node, parent, level }, and the main node of each id. */
@@ -174,11 +176,13 @@ Object.assign(CodemanApp.prototype, {
       for (const k of node.kinder) walk(k, level + 1);
     };
     for (const w of s.data.wurzeln) walk(w, 0);
-    return rows;
+    // Folders (board-baum-ordner-ui.js): the name line of a new folder.
+    return this._boardOrdZusatzZeilen?.(rows) ?? rows;
   },
 
   _boardBaumRowEl(r, fokus) {
     const s = this._board.baum;
+    if (r.typ === 'ordner-neu' && this._boardOrdNeuZeile) return this._boardOrdNeuZeile(r);
     const row = boardEl('div', 'pb-baum-row');
     row.setAttribute('role', 'treeitem');
     row.dataset.key = r.key;
@@ -243,6 +247,8 @@ Object.assign(CodemanApp.prototype, {
       const plus = this._boardBaumPlusKnopf?.(n);
       if (plus) row.append(plus);
       row.onclick = () => this._boardBaumSelect(r.key, true);
+      // Folders, ↗ rows, marks, the menu, dragging (board-baum-ordner-ui.js, board-baum-ziehen-ui.js).
+      this._boardOrdZeile?.(row, r);
     } else if (r.typ === 'bezug-gruppe') {
       row.classList.add('bezug-gruppe');
       row.setAttribute('aria-expanded', String(r.offen));
@@ -384,6 +390,7 @@ Object.assign(CodemanApp.prototype, {
     // The search line stays (typing keeps its focus); list and profile are rebuilt.
     for (const el of box.querySelectorAll(':scope > :not(.pb-baum-tb)')) el.remove();
     this._boardBaumToolbar?.(box);
+    this._boardOrdLeiste?.(box);
     box.classList.toggle('panel-offen', !!s.panelOffen);
     const list = boardEl('div', 'pb-baum-list');
     list.setAttribute('role', 'tree');
@@ -406,6 +413,8 @@ Object.assign(CodemanApp.prototype, {
     pane.setAttribute('aria-label', 'Steckbrief');
     this._boardBaumPane(pane);
     box.append(list, pane);
+    this._boardOrdMenueEl?.(box);
+    this._boardOrdWahlEl?.(box);
     list.scrollTop = scroll;
     if (s.scrollTo) {
       const el = list.querySelector(`.pb-baum-row[data-key="${boardCssEsc(s.scrollTo)}"]`);
@@ -437,6 +446,7 @@ Object.assign(CodemanApp.prototype, {
     };
     bar.append(zurueck, zu);
     pane.append(bar);
+    this._boardOrdSpurEl?.(pane);
     this._boardWegLeiste?.(pane);
     if (!n) {
       pane.append(boardEl('p', 'pb-note', 'Wähle links eine Zeile.'));
@@ -453,6 +463,11 @@ Object.assign(CodemanApp.prototype, {
       pills.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
     head.append(pills);
     pane.append(head);
+    // The folders a node is linked into besides its home (links never count).
+    if (n.liegtAuch?.length) {
+      const auch = n.liegtAuch.map((id) => s.idx.byKey.get(s.idx.byId.get(id))?.node?.name ?? id);
+      pane.append(boardEl('p', 'pb-note', `Liegt auch in: ${auch.join(', ')}`));
+    }
     this._boardBaumNeuKnoepfe?.(pane, n);
     this._boardBaumBezugEl?.(pane, n);
 

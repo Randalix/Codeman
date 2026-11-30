@@ -38,7 +38,7 @@ function boardBaumFilter(wurzeln, opt) {
   const sichtbar = new Set();
   if (!aktiv) return { aktiv, treffer, sichtbar };
   const passt = (n) => {
-    if (n.art === 'bereich' || n.art === 'gruppe') return false;
+    if (n.art === 'bereich' || n.art === 'gruppe' || n.art === 'verweis') return false; // ↗ rows are no hits (K6)
     if (n.art === 'karte' && !n.haupt) return false; // a reference copy is no hit of its own
     if (woerter.length) {
       const hay = `${n.name} ${(opt.aliasse?.get(n.id) || []).join(' ')}`.toLowerCase();
