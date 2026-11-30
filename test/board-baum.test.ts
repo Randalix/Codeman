@@ -229,5 +229,37 @@ describe('project tree', () => {
     });
     const ids = b.wurzeln.find((w) => w.id === 'bereich:level')!.kinder.map((k) => k.id);
     expect(ids).toEqual(['punkt:x', 'punkt:y', 'punkt:z']);
+    expect(b.elternKonflikte).toEqual([
+      { knoten: 'punkt:x', grund: 'eltern y: das wäre ein Kreis' },
+      { knoten: 'punkt:y', grund: 'eltern x: das wäre ein Kreis' },
+    ]);
+  });
+
+  it('P1b K3: a parent in another area does not count; the point stays under its own area with a hint', () => {
+    const b = baum({
+      punkte: [
+        punkt('lv-6-10'),
+        punkt('lv-07', { eltern: 'lv-6-10' }),
+        punkt('auto-1', { bereich: 'autos', eltern: 'lv-6-10' }),
+        // No area of its own: it lives in its parent's area, as before.
+        punkt('teil', { art: 'punkt', bereich: null, eltern: 'lv-07' }),
+        // Own area, parent without one but a grandparent in another area: the first area up counts.
+        punkt('auto-2', { bereich: 'autos', eltern: 'teil' }),
+      ],
+    });
+    const level = b.wurzeln.find((w) => w.id === 'bereich:level')!;
+    const autos = b.wurzeln.find((w) => w.id === 'bereich:autos')!;
+    expect(level.kinder.map((k) => k.id)).toEqual(['punkt:lv-6-10']);
+    expect(level.kinder[0].kinder.map((k) => k.id)).toEqual(['punkt:lv-07']);
+    expect(level.kinder[0].kinder[0].kinder.map((k) => k.id)).toEqual(['punkt:teil']);
+    expect(autos.kinder.map((k) => k.id)).toEqual(['punkt:auto-1', 'punkt:auto-2']);
+    expect(autos.kinder[0].elternKonflikt).toBe('eltern lv-6-10 liegt im Bereich level, dieser Punkt in autos');
+    expect(b.elternKonflikte?.map((k) => k.knoten)).toEqual(['punkt:auto-1', 'punkt:auto-2']);
+    expect(level.kinder[0].kinder[0].elternKonflikt).toBeUndefined();
+  });
+
+  it('no parent conflicts: the field stays away', () => {
+    const b = baum({ punkte: [punkt('a'), punkt('b', { eltern: 'a' })] });
+    expect('elternKonflikte' in b).toBe(false);
   });
 });
