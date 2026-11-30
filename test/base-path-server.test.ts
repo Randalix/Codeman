@@ -39,6 +39,16 @@ describe('reverse-proxy base path: server wiring', () => {
     }
   });
 
+  it('serves the shell at the board address, prefixed and not (Joe 30.11.)', async () => {
+    for (const url of ['/codeman/board', '/codeman/board/neon/punkt:lv-07', '/board', '/board/neon']) {
+      const r = await app.inject({ method: 'GET', url });
+      expect(r.statusCode, url).toBe(200);
+      expect(r.headers['content-type']).toContain('text/html');
+      expect(r.headers['cache-control']).toBe('no-cache');
+      expect(r.body).toContain('<base href="/codeman/">');
+    }
+  });
+
   it('serves sw.js under the prefix', async () => {
     const r = await app.inject({ method: 'GET', url: '/codeman/sw.js' });
     expect(r.statusCode).toBe(200);

@@ -27,7 +27,7 @@
  * @module web/server
  */
 
-import Fastify, { FastifyInstance } from 'fastify';
+import Fastify, { FastifyInstance, type FastifyReply } from 'fastify';
 import fastifyCompress from '@fastify/compress';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
@@ -1254,6 +1254,16 @@ export class WebServer extends EventEmitter {
         .type('text/html; charset=utf-8')
         .send(await this.renderIndexHtml());
     });
+    // The Plan Board's own address (Joe 30.11.): /board, /board/<projekt>, /board/<projekt>/<knoten>
+    // serve the same SPA shell; the client opens the board there (board-ui.js, _boardAusAdresse).
+    // <base href="/"> keeps every asset path at the root. Before the static plugin, like /session/:id.
+    const boardPage = async (_req: unknown, reply: FastifyReply) =>
+      reply
+        .header('Cache-Control', 'no-cache')
+        .type('text/html; charset=utf-8')
+        .send(await this.renderIndexHtml());
+    this.app.get('/board', boardPage);
+    this.app.get('/board/*', boardPage);
     // Detached single-session window (undock). Serves the same SPA shell but
     // flags the client into "solo mode" for one session. Auth applies normally
     // (the popup carries the dashboard's cookie on navigation). We serve 200
@@ -1279,7 +1289,7 @@ export class WebServer extends EventEmitter {
 
     // Serve static files — content-hashed assets (e.g. app.a3f8c2e1.js) are immutable, cache aggressively.
     // HTML must revalidate every time so browsers pick up new hashed filenames after deploys, and every
-    // HTML page has its own route that says so (/, /index.html, /session/:id). ⚠️ A new static .html
+    // HTML page has its own route that says so (/, /index.html, /session/:id, /board). ⚠️ A new static .html
     // needs such a route too: this plugin would hand it a year of `immutable`.
     // cacheControl disabled so setHeaders owns Cache-Control for plain static assets.
     // preCompressed: serve pre-built .br/.gz files (from build step) to avoid per-request CPU compression

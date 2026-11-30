@@ -238,6 +238,38 @@ function boardFileKind(pfad) {
   return 'datei';
 }
 
+/**
+ * The board's own address (Joe 30.11.): `/board`, `/board/<projekt>`, `/board/<projekt>/<knoten>`.
+ * Returns `{ projekt, knoten }` (each null when absent), or null for any other path.
+ */
+function boardPfadLesen(pathname, base = boardBasis()) {
+  const p = base && (pathname || '').startsWith(`${base}/`) ? pathname.slice(base.length) : pathname || '';
+  const m = /^\/board(?:\/([^/]*))?(?:\/([^/]*))?\/?$/.exec(p);
+  if (!m) return null;
+  const dec = (x) => {
+    if (!x) return null;
+    try {
+      return decodeURIComponent(x) || null;
+    } catch {
+      return null;
+    }
+  };
+  return { projekt: dec(m[1]), knoten: dec(m[2]) };
+}
+
+/** The address for a project and node (a node keeps its readable `art:key`). */
+function boardPfadBauen(projekt, knoten, base = boardBasis()) {
+  if (!projekt) return `${base}/board`;
+  const enc = (x) => encodeURIComponent(x).replace(/%3A/gi, ':');
+  return `${base}/board/${enc(projekt)}${knoten ? `/${enc(knoten)}` : ''}`;
+}
+
+/** The reverse-proxy base path the server injected ("" at the root, e.g. "/codeman"). */
+function boardBasis() {
+  const b = typeof window !== 'undefined' ? window.__CODEMAN_BASE__ : '';
+  return typeof b === 'string' && b !== '/' ? b.replace(/\/$/, '') : '';
+}
+
 Object.assign(CodemanApp.prototype, {
   isBoardEnabled() {
     try {
@@ -295,6 +327,41 @@ Object.assign(CodemanApp.prototype, {
   },
 
   // ── Open / close ─────────────────────────────────────────────────────────
+
+  /** Opened at /board…: the board opens at once (also where it is switched off on this device). */
+  _boardAusAdresse() {
+    const a = boardPfadLesen(window.location.pathname);
+    if (!a) return;
+    this._boardEnabledOverride = true;
+    this.applyBoardVisibility();
+    this.openBoard();
+    this._board.adresse = a;
+  },
+
+  /** After the first list: show the address's project and node, once. */
+  _boardAdresseAnwenden() {
+    const b = this._board;
+    const a = b.adresse;
+    if (!a || !b.list) return;
+    b.adresse = null;
+    const keys = (b.list.projekte ?? []).map((p) => p.key);
+    if (a.projekt && keys.includes(a.projekt)) this._boardSetProjekt(a.projekt, true);
+    if (a.knoten) void this._boardBaumGoto?.(a.knoten);
+  },
+
+  /** On a /board page the address follows the shown project and node (a bookmark finds it again). */
+  _boardAdresseSchreiben() {
+    const b = this._board;
+    if (!b?.open || b.adresse || !boardPfadLesen(window.location.pathname)) return;
+    const knoten = b.view === 'baum' ? (b.baum?.sel ?? null) : null;
+    const pfad = boardPfadBauen(this._boardProjekt(), knoten);
+    if (pfad === window.location.pathname) return;
+    try {
+      window.history.replaceState(window.history.state, '', pfad + window.location.search);
+    } catch {
+      /* no address to write (a test, a locked-down frame) */
+    }
+  },
 
   toggleBoard() {
     if (this._board?.open) this.closeBoard();
@@ -474,6 +541,7 @@ Object.assign(CodemanApp.prototype, {
     }
     b.error = null;
     b.list = list;
+    if (b.adresse) this._boardAdresseAnwenden();
     // The opened "Erledigt aus Taskwarrior" rows are reloaded once their count changed.
     const er = b.erledigtTw;
     if (er && (list.erledigtTw?.[er.key] ?? 0) !== er.gesamt) b.erledigtTw = null;
@@ -554,6 +622,7 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     if (!key || key === b.projekt) return;
     b.projekt = key;
+    this._boardAdresseSchreiben();
     b.steckbrief = null;
     b.assignAll = false;
     try {
@@ -1409,7 +1478,9 @@ Object.assign(CodemanApp.prototype, {
   },
 });
 
-// Boot: apply the per-device switch once the DOM (header button, settings chip) exists.
+// Boot: apply the per-device switch once the DOM (header button, settings chip) exists; at /board…
+// the board opens right away.
 document.addEventListener('DOMContentLoaded', () => {
   window.app?.applyBoardVisibility?.();
+  window.app?._boardAusAdresse?.();
 });

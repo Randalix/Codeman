@@ -118,6 +118,7 @@ Object.assign(CodemanApp.prototype, {
       }
     } else b.steckbrief = null;
     if (n?.art === 'karte' && n.erledigtTw) this._boardBaumKarteLaden(n.id.slice(6));
+    this._boardAdresseSchreiben?.();
     if (render && b.view === 'baum') this._renderBoard();
   },
 
