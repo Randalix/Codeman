@@ -84,7 +84,7 @@ describe('the card below the text', () => {
       B('Gegenverkehr', 'punkt:g', {
         kurz: 'Autos <b>kommen</b> entgegen',
         beispiel: 'L7',
-        bild: 'a0a0a0a0-1111-4222-8333-444455556666/c1c1c1c1-1111-4222-8333-444455556666',
+        bildUrl: '/api/board/projekt/neon/meilenstein/g/kopie/c1c1c1c1-1111-4222-8333-444455556666',
       }),
     ];
     const host = doc.getElementById('host')!;
@@ -99,7 +99,7 @@ describe('the card below the text', () => {
     expect(z.querySelector('b')).not.toBeNull(); // the name
     expect(z.querySelector('.pb-zettel-text p')!.textContent).toBe('Autos <b>kommen</b> entgegen');
     expect(z.querySelector('img')!.getAttribute('src')).toBe(
-      '/api/board/a0a0a0a0-1111-4222-8333-444455556666/kopie/c1c1c1c1-1111-4222-8333-444455556666'
+      '/api/board/projekt/neon/meilenstein/g/kopie/c1c1c1c1-1111-4222-8333-444455556666'
     );
     expect(z.textContent).toContain('Text: Entwurf, unbestätigt');
     expect(z.textContent).not.toContain('Kenne ich');
@@ -131,14 +131,22 @@ describe('the card below the text', () => {
     expect(acts.nextElementSibling!.classList.contains('pb-zettel')).toBe(true);
   });
 
-  it('a bare copy id is a milestone copy of the theme; no theme, no picture; a text without a term has no buttons', () => {
+  it('only a finished board path shows a picture; anything else, null or another host shows none', () => {
     const { app } = boot();
-    app._board.begriffe.liste = [B('Slalom', 'punkt:s', { bild: 'c1c1c1c1-1111-4222-8333-444455556666' })];
-    expect(app._boardZettelBild('c1c1c1c1-1111-4222-8333-444455556666')).toBeNull();
-    app._boardProjekt = () => 'neon';
-    expect(app._boardZettelBild('c1c1c1c1-1111-4222-8333-444455556666', 'punkt:vg-gegenverkehr')).toBe(
-      '/api/board/projekt/neon/meilenstein/vg-gegenverkehr/kopie/c1c1c1c1-1111-4222-8333-444455556666'
+    expect(app._boardZettelBild('/api/board/projekt/neon/meilenstein/g/kopie/c1')).toBe(
+      '/api/board/projekt/neon/meilenstein/g/kopie/c1'
     );
+    for (const x of [
+      null,
+      undefined,
+      '',
+      'c1c1c1c1',
+      'a0a0a0a0/c1c1c1c1',
+      'https://evil.example/x.png',
+      '//evil.example/x',
+      'javascript:alert(1)',
+    ])
+      expect(app._boardZettelBild(x as never)).toBeNull();
     expect(app._boardBText('p', null, 'nichts hier').querySelector('.pb-begriff')).toBeNull();
   });
 });
