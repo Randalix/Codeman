@@ -2,7 +2,10 @@
  * @fileoverview Page builder, G0a (downstream, Randalix fork; seitenbaukasten-plan.md §4.2): the page of a milestone
  * that belongs to an area is put together from building blocks in the order board.json names (`bereiche[].seite`,
  * checked by the server's `seiteOf`, carried in the area list as `seite`), or from the standard page when the area
- * names none. Read only: no comment and no drawing button yet (G0b).
+ * names none. Comments (G0b): a picture carries "Kommentar" and "✎ Änderung wünschen" (the drawing view), a filled
+ * feature row "Kommentar" and "Änderung wünschen", an empty feature a button of its own, all through the existing
+ * dialog of board-levelkommentar-ui.js. Comments whose picture, field or block is not on the page stay visible in
+ * "Mehr" under "Weitere Kommentare".
  *
  * `BOARD_BAUSTEINE[name] = { titel, bau(ctx, cfg) }`: `bau` returns the section element (`ctx.sec(cfg, titel)` makes it
  * with the unique id of the section, `pbPs-<id>`, and its heading) or null: then there is no section, no heading and
@@ -116,14 +119,27 @@ const BOARD_BAUSTEINE = {
         boardUrl(
           `/api/board/projekt/${encodeURIComponent(d.projekt)}/meilenstein/${encodeURIComponent(d.key)}/kopie/${encodeURIComponent(id)}`
         );
-      const liste = bilder.map((x) => ({
+      const sec = ctx.sec(cfg, this.titel);
+      // What the dialog and the drawing view take: the copy, its name (the place in words), the source.
+      const item = bilder.map((x) => ({ id: x.id, name: x.name, ortName: x.name, src: src(x.id) }));
+      const liste = bilder.map((x, i) => ({
         kind: x.kind,
-        src: src(x.id),
+        src: item[i].src,
         name: x.name,
         title: '',
         ...(x.text ? { hinweis: x.text } : {}),
+        // The big view carries the same two actions as the card.
+        ...(ctx.app._boardKmBildDialog
+          ? {
+              aktionen: [
+                { text: 'Kommentar', onClick: () => ctx.app._boardKmBildDialog(sec, item[i]) },
+                ...(ctx.app._boardZeichnen
+                  ? [{ text: '✎ Änderung wünschen', onClick: () => ctx.app._boardZeichnen(item[i]) }]
+                  : []),
+              ],
+            }
+          : {}),
       }));
-      const sec = ctx.sec(cfg, this.titel);
       sec.dataset.zahl = String(bilder.length);
       sec.querySelector(':scope > h2')?.append(boardEl('span', 'pb-ps-n', ` ${bilder.length}`));
       const grid = boardEl('div', `pb-seite-bilder ${cfg.anordnung === 'tafel' ? 'tafel' : 'raster'}`);
@@ -160,6 +176,16 @@ const BOARD_BAUSTEINE = {
           kopf.append(boardEl('span', `pb-pill pb-lv-art ${x.bildart}`, x.bildart === 'spiel' ? 'Spiel' : 'Schema'));
         cap.append(kopf);
         if (x.text) cap.append(boardEl('p', 'pb-seite-satz', x.text));
+        // Comment and change request (G0b): the level page's dialog and drawing view, the picture's name as its place.
+        const akt = boardEl('div', 'pb-seite-akt');
+        ctx.app._boardKmBildKnoepfe?.(akt, fig, item[i]);
+        ctx.app._boardZeBildKnoepfe?.(akt, fig, item[i]);
+        if (akt.children.length) {
+          cap.append(akt);
+          const wunsch = ctx.app._boardKmWunschZeile?.((k) => k.anker?.teil === 'bild' && k.anker.bild === x.id);
+          if (wunsch) cap.append(wunsch);
+        }
+        ctx.gezeigt.bilder.add(x.id);
         fig.append(med, cap);
         grid.append(fig);
       });
@@ -170,6 +196,48 @@ const BOARD_BAUSTEINE = {
 
   merkmale: {
     titel: 'Merkmale',
+    /**
+     * The ONE line for fields nobody described yet: "Noch nicht beschrieben: Fahrbahn, Material". Each name is a button
+     * that opens the comment dialog for that field (G0b); a field with comments carries its counter beside the name.
+     */
+    leerZeile(ctx, leer) {
+      const p = boardEl('p', 'pb-note pb-seite-leer pb-seite-zeile');
+      p.append('Noch nicht beschrieben: ');
+      leer.forEach((f, i) => {
+        if (i) p.append(', ');
+        if (!ctx.app._boardKmDialog) {
+          p.append(f.label);
+          return;
+        }
+        const b = boardEl('button', 'pb-link pb-seite-leer-feld', f.label);
+        b.type = 'button';
+        b.title = `Kommentar zu „${f.label}“`;
+        b.onclick = () => {
+          p.scrollIntoView?.({ block: 'center' });
+          ctx.app._boardKmDialog({
+            host: p,
+            anker: { teil: 'merkmal', ref: f.key },
+            ort: `Neuer Kommentar zu Merkmal „${f.label}“`,
+          });
+        };
+        p.append(b);
+        const n = (ctx.app._boardKmListe?.() || []).filter(
+          (k) => k.status !== 'zurueckgezogen' && k.anker?.teil === 'merkmal' && k.anker.ref === f.key
+        );
+        if (n.length) {
+          const z = boardEl(
+            'button',
+            'pb-link pb-km-zahl',
+            ` ${n.some((x) => x.typ === 'aenderung') ? '✎' : '💬'}${n.length}`
+          );
+          z.type = 'button';
+          z.title = `${n.length} ${n.length === 1 ? 'Kommentar' : 'Kommentare'} zu diesem Merkmal`;
+          z.onclick = () => ctx.app._boardKmKarte(p, n, {});
+          p.append(z);
+        }
+      });
+      return p;
+    },
     bau(ctx, cfg) {
       const sec = ctx.sec(cfg, this.titel);
       const d = ctx.d;
@@ -195,6 +263,15 @@ const BOARD_BAUSTEINE = {
           const aelter = f.verlauf.slice(1);
           if (aelter.length && ctx.app._boardSteckbriefVerlauf)
             dd.append(ctx.app._boardSteckbriefVerlauf(aelter, f.key));
+          // Comment and change request on this row (G0b), and Joe's newest open wish under it.
+          dd.classList.add('pb-seite-zeile');
+          if (ctx.app._boardKmMerkmalKnoepfe) {
+            const akt = boardEl('div', 'pb-seite-akt');
+            ctx.app._boardKmMerkmalKnoepfe(akt, dd, f.key, f.label);
+            dd.append(akt);
+            const wunsch = ctx.app._boardKmWunschZeile?.((k) => k.anker?.teil === 'merkmal' && k.anker.ref === f.key);
+            if (wunsch) dd.append(wunsch);
+          }
           dl.append(dt, dd);
         }
         // The "veraltet?" marks stay (board-punkt-verlauf-ui.js looks for the `dd[data-feld]` inside).
@@ -202,10 +279,8 @@ const BOARD_BAUSTEINE = {
         sec.append(dl);
       }
       // Fields nobody has described yet: ONE line, never one row each.
-      if (leer.length)
-        sec.append(
-          boardEl('p', 'pb-note pb-seite-leer', `Noch nicht beschrieben: ${leer.map((f) => f.label).join(', ')}`)
-        );
+      if (leer.length) sec.append(this.leerZeile(ctx, leer));
+      for (const f of felder) ctx.gezeigt.felder.add(f.key);
       if (!felder.length) return null;
       return sec;
     },
@@ -215,7 +290,7 @@ const BOARD_BAUSTEINE = {
     titel: 'Mehr',
     bau(ctx, cfg) {
       const inhalt = (cfg.inhalt || []).filter((x) => BOARD_BAUSTEINE[x]);
-      if (!inhalt.length) return null;
+      if (!inhalt.length && !ctx.weitere.length) return null;
       const det = boardEl('details', 'pb-ps-sec pb-seite-mehr');
       det.id = `pbPs-${cfg.id}`;
       det.dataset.ps = cfg.id;
@@ -227,6 +302,7 @@ const BOARD_BAUSTEINE = {
         sub.classList.replace('pb-ps-sec', 'pb-ps-sub');
         det.append(sub);
       }
+      if (ctx.weitere.length) det.append(ctx.app._boardSeiteWeitere(ctx.weitere));
       return det;
     },
   },
@@ -264,6 +340,30 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /**
+   * The comments no block of this page shows (B2): a picture that is not on the page, a field it does not list, a kind
+   * (`karte`, `konzept`) a block page does not have. Taken-back ones are gone, done ones stay (grey).
+   */
+  _boardSeiteWaisen(ctx) {
+    if (!ctx.d) return [];
+    return (this._boardKmListe?.() || []).filter((k) => {
+      if (k.status === 'zurueckgezogen') return false;
+      const a = k.anker || {};
+      if (a.teil === 'bild') return !ctx.gezeigt.bilder.has(a.bild);
+      if (a.teil === 'merkmal') return !ctx.gezeigt.felder.has(a.ref);
+      return true;
+    });
+  },
+
+  /** "Weitere Kommentare" with the place of each comment in words. */
+  _boardSeiteWeitere(liste) {
+    const sub = boardEl('section', 'pb-ps-sub pb-seite-weitere');
+    sub.dataset.ps = 'weitere-kommentare';
+    sub.append(boardEl('h2', null, `Weitere Kommentare (${liste.length})`));
+    for (const k of liste) sub.append(this._boardKmEintrag(k, null));
+    return sub;
+  },
+
+  /**
    * The page's body for milestone `n` with an area: `{ leib, main, nav }` (nav: the jump bar, chips on a phone), or
    * null when `n` is not such a milestone (today's page then). `abschnitt`: the section the address names.
    */
@@ -281,6 +381,9 @@ Object.assign(CodemanApp.prototype, {
       fehler,
       bereich,
       seite,
+      // What the blocks showed (pictures, fields), and the comments none of them shows.
+      gezeigt: { bilder: new Set(), felder: new Set() },
+      weitere: [],
       sec: (cfg, titel) => {
         const sec = boardEl('section', 'pb-ps-sec');
         sec.id = `pbPs-${cfg.id}`;
@@ -293,19 +396,33 @@ Object.assign(CodemanApp.prototype, {
     main.dataset.bereich = bereichKey;
     const nav = boardEl('nav', 'pb-ps-nav');
     nav.setAttribute('aria-label', 'Abschnitte');
-    for (const cfg of seite) {
+    // Every block builds its section; `mehr` last, because it also holds the comments no block shows (B2).
+    const baue = (cfg) => {
       const art = BOARD_BAUSTEINE[cfg.baustein];
-      if (!art) continue;
-      let sec = null;
+      if (!art) return null;
       try {
-        sec = art.bau(ctx, cfg);
+        return art.bau(ctx, cfg);
       } catch {
         // One broken block never takes the page down.
-        sec = null;
+        return null;
       }
+    };
+    const fertig = seite.map((cfg) => ({ cfg, sec: cfg.baustein === 'mehr' ? null : baue(cfg) }));
+    ctx.weitere = this._boardSeiteWaisen(ctx);
+    for (const e of fertig) if (e.cfg.baustein === 'mehr') e.sec = baue(e.cfg);
+    // No `mehr` on the page: the comments no block shows still must not vanish.
+    if (ctx.weitere.length && !fertig.some((e) => e.sec && e.cfg.baustein === 'mehr')) {
+      const det = boardEl('details', 'pb-ps-sec pb-seite-mehr');
+      det.id = 'pbPs-weitere';
+      det.dataset.ps = 'weitere';
+      det.append(boardEl('summary', null, 'Weitere Kommentare'), this._boardSeiteWeitere(ctx.weitere));
+      fertig.push({ cfg: { id: 'weitere', baustein: 'mehr' }, sec: det, ohneChip: true });
+    }
+    for (const { cfg, sec, ohneChip } of fertig) {
       if (!sec) continue;
       main.append(sec);
-      const titel = cfg.titel || art.titel;
+      if (ohneChip) continue;
+      const titel = cfg.titel || BOARD_BAUSTEINE[cfg.baustein].titel;
       const a = boardEl('button', 'pb-ps-sprung', titel);
       a.type = 'button';
       a.dataset.ps = cfg.id;

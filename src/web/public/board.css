@@ -4608,3 +4608,68 @@ span.pb-kz-mchip {
   display: flex;
   align-items: center;
 }
+
+/* ── Page builder G0b: comments and change requests at pictures and features (board-seite-ui.js) ── */
+.pb-seite-bild,
+.pb-seite-zeile {
+  position: relative;
+}
+.pb-seite-bild > .pb-km-pop,
+.pb-seite-zeile > .pb-km-pop {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  bottom: 8px;
+  width: auto;
+}
+.pb-seite-akt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin-top: 4px;
+}
+.pb-seite-akt .pb-link,
+.pb-seite-leer-feld {
+  min-height: 32px;
+}
+.pb-seite-leer-feld {
+  padding: 0 2px;
+  text-decoration: underline dotted;
+}
+.pb-km-wunsch {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--pb-accent);
+  border-radius: 4px;
+  background: var(--pb-accent-soft);
+  color: var(--pb-ink);
+}
+.pb-km-wunsch .pb-km-rueck {
+  margin-left: 8px;
+}
+.pb-seite-weitere > h2 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+@media (max-width: 699px) {
+  .pb-seite-bild > .pb-km-pop,
+  .pb-seite-zeile > .pb-km-pop {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    width: auto;
+    max-height: 85vh;
+    transform: none;
+    border-radius: 12px 12px 0 0;
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .pb-seite-akt .pb-link,
+  .pb-seite-leer-feld,
+  .pb-seite-leer .pb-km-zahl,
+  .pb-km-wunsch .pb-km-rueck {
+    min-height: 44px;
+  }
+}

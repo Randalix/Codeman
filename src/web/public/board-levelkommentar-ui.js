@@ -37,8 +37,12 @@ function boardKmOrt(anker, nr, konzept) {
     return `Konzept, Höhepunkt${text}${liste ? ' (ältere Fassung)' : ''}`;
   }
   if (anker.teil === 'karte') return anker.m != null ? `an der Strecke bei m ${anker.m}` : 'neben der Strecke';
+  // A feature (field) of a block page: the label as it was when the comment was written.
+  if (anker.teil === 'merkmal') return `Merkmal „${anker.refText ?? anker.ref ?? ''}“`;
   const stelle = anker.m != null ? `m ${anker.m}${anker.m_bis != null ? `–${anker.m_bis}` : ''}` : null;
   if (stelle) return nr ? `Bild ${nr} (${stelle})` : `Bild (${stelle})`;
+  // On a block page a picture has no place on a map: its name says which one.
+  if (anker.refText) return `Bild „${anker.refText}“`;
   return 'Bild (ohne Stelle)';
 }
 
@@ -285,6 +289,16 @@ Object.assign(CodemanApp.prototype, {
       zb.onclick = () => this._boardKmZumBild(k);
       li.append(zb);
     }
+    if (k.anker?.teil === 'merkmal' && !opt.ohneZeichnung) {
+      const zz = boardEl('button', 'pb-link pb-km-zum-bild', 'zur Zeile');
+      zz.type = 'button';
+      zz.onclick = () => {
+        this._boardKmZu();
+        const dd = [...document.querySelectorAll('dd[data-feld]')].find((e) => e.dataset.feld === k.anker.ref);
+        dd?.scrollIntoView?.({ block: 'center' });
+      };
+      li.append(zz);
+    }
     if (k.zeichnung && !opt.ohneZeichnung && this._boardZeAnsehen) {
       const za = boardEl('button', 'pb-link pb-km-zeichnung', '✎ Zeichnung ansehen');
       za.type = 'button';
@@ -308,7 +322,9 @@ Object.assign(CodemanApp.prototype, {
   /** From a comment to its picture on the page: scroll there and light it. */
   _boardKmZumBild(k) {
     this._boardKmZu();
-    const fig = document.querySelector(`.pb-lv-bild[data-bild="${k.anker?.bild}"]`);
+    const fig = document.querySelector(
+      `.pb-lv-bild[data-bild="${k.anker?.bild}"], .pb-seite-bild[data-bild="${k.anker?.bild}"]`
+    );
     if (!fig) return false;
     fig.scrollIntoView?.({ block: 'center' });
     fig.classList.add('hervor');
@@ -394,14 +410,87 @@ Object.assign(CodemanApp.prototype, {
 
   /** The field for a picture (from the button or the big view): host is the picture's card on the page. */
   _boardKmBildDialog(host, x) {
-    const fig = host.matches?.('.pb-lv-bild') ? host : host.querySelector?.(`.pb-lv-bild[data-bild="${x.id}"]`);
+    // The level page's card or a block page's (`pb-seite-bild`, board-seite-ui.js): same dialog.
+    const fig = host.matches?.('.pb-lv-bild, .pb-seite-bild')
+      ? host
+      : host.querySelector?.(`.pb-lv-bild[data-bild="${x.id}"], .pb-seite-bild[data-bild="${x.id}"]`);
     if (!fig) return null;
     const ort = boardKmOrt(
-      { teil: 'bild', ...(x.m != null ? { m: x.m } : {}), ...(x.m_bis != null ? { m_bis: x.m_bis } : {}) },
+      {
+        teil: 'bild',
+        ...(x.m != null ? { m: x.m } : {}),
+        ...(x.m_bis != null ? { m_bis: x.m_bis } : {}),
+        ...(x.ortName ? { refText: x.ortName } : {}),
+      },
       x.nr ?? null
     );
     fig.scrollIntoView?.({ block: 'center' });
     return this._boardKmDialog({ host: fig, anker: { teil: 'bild', bild: x.id }, ort: `Neuer Kommentar zu ${ort}` });
+  },
+
+  /** The URL of a milestone's copy (a picture), as every page of the profile serves it. */
+  _boardKopieSrc(d, id) {
+    return boardUrl(
+      `/api/board/projekt/${encodeURIComponent(d.projekt)}/meilenstein/${encodeURIComponent(d.key)}/kopie/${encodeURIComponent(id)}`
+    );
+  },
+
+  /**
+   * Comment and change-request buttons and the counter of one feature of a block page (`key`: the field key, `label`
+   * its words). The field is the same dialog, anchor `merkmal`; no drawing. `host` is the row the field opens in.
+   */
+  _boardKmMerkmalKnoepfe(akt, host, key, label) {
+    const n = boardKmSichtbar(this._boardKmListe()).filter((k) => k.anker?.teil === 'merkmal' && k.anker.ref === key);
+    const auf = (typ) => {
+      host.scrollIntoView?.({ block: 'center' });
+      this._boardKmDialog({
+        host,
+        typ,
+        anker: { teil: 'merkmal', ref: key },
+        ort: `Neuer ${typ === 'aenderung' ? 'Änderungswunsch' : 'Kommentar'} zu Merkmal „${label}“`,
+      });
+    };
+    const k = boardEl('button', 'pb-link pb-seite-komm', 'Kommentar');
+    k.type = 'button';
+    k.onclick = () => auf('kommentar');
+    const a = boardEl('button', 'pb-link pb-seite-aend', 'Änderung wünschen');
+    a.type = 'button';
+    a.onclick = () => auf('aenderung');
+    akt.append(k, a);
+    if (n.length) {
+      const z = boardEl(
+        'button',
+        'pb-link pb-km-zahl',
+        `${n.some((x) => x.typ === 'aenderung') ? '✎' : '💬'} ${n.length}`
+      );
+      z.type = 'button';
+      z.title = `${n.length} ${n.length === 1 ? 'Kommentar' : 'Kommentare'} zu diesem Merkmal`;
+      z.onclick = () => this._boardKmKarte(host, n, {});
+      akt.append(z);
+    }
+  },
+
+  /**
+   * Joe's newest open change request under a row (orange): the text cut, its state, and "Rückgängig" while the server
+   * still allows it. `passt(k)` says which comments belong to the row. Returns the element or null.
+   */
+  _boardKmWunschZeile(passt) {
+    const offen = boardKmSichtbar(this._boardKmListe()).filter(
+      (k) => k.joe && k.typ === 'aenderung' && k.status !== 'erledigt' && passt(k)
+    );
+    const k = offen[offen.length - 1];
+    if (!k) return null;
+    const zeile = boardEl('div', 'pb-km-wunsch');
+    zeile.dataset.kid = k.id;
+    const text = k.text.length > 90 ? `${k.text.slice(0, 89)}…` : k.text;
+    zeile.append(boardEl('span', 'pb-km-wunsch-text', `✎ ${text}`), boardEl('small', 'pb-km-stand', ` ${k.status}`));
+    if (this._boardKmRueckOffen(k)) {
+      const b = boardEl('button', 'pb-link pb-km-rueck', 'Rückgängig');
+      b.type = 'button';
+      b.onclick = () => this._boardKmZurueck(k.id);
+      zeile.append(b);
+    }
+    return zeile;
   },
 
   /** A click on the map: propose the anchor (snapped within 40 m, else beside the route) and open the field. */

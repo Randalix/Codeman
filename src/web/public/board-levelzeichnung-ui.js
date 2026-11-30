@@ -184,7 +184,12 @@ Object.assign(CodemanApp.prototype, {
     root.setAttribute('aria-label', 'Änderung wünschen');
     const kopf = boardEl('div', 'pb-ze-kopf');
     const ort = boardKmOrt(
-      { teil: 'bild', ...(x.m != null ? { m: x.m } : {}), ...(x.m_bis != null ? { m_bis: x.m_bis } : {}) },
+      {
+        teil: 'bild',
+        ...(x.m != null ? { m: x.m } : {}),
+        ...(x.m_bis != null ? { m_bis: x.m_bis } : {}),
+        ...(x.ortName ? { refText: x.ortName } : {}),
+      },
       x.nr ?? null
     );
     kopf.append(boardEl('b', null, `Änderung wünschen · ${ort}`));
@@ -440,7 +445,7 @@ Object.assign(CodemanApp.prototype, {
       const bild = boardEl('div', 'pb-ze-bild');
       const img = boardEl('img', 'pb-ze-img');
       img.alt = 'Bild';
-      if (d && id) img.src = this._boardLevelBildSrc(d, id);
+      if (d && id) img.src = this._boardKopieSrc(d, id);
       bild.append(img, boardZeStricheSvg(k.zeichnung?.striche, 600));
       eintrag.append(bild, this._boardKmEintrag(k, null, { ohneZeichnung: true }));
       root.append(eintrag);
