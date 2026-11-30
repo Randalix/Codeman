@@ -62,7 +62,15 @@ Object.assign(CodemanApp.prototype, {
    * then the error line. An aborted request is an overtaken run (`_boardSteckbriefStop` raised the number) and
    * never an error.
    */
-  async _boardSteckbriefLoad(opt = {}) {
+  _boardSteckbriefLoad(opt = {}) {
+    // Never a promise without a catch: callers do not wait for it (a direct call, a board update), so anything that
+    // goes wrong inside the run is logged here and never becomes an unhandled rejection.
+    return this._boardSteckbriefLauf(opt).catch((err) => {
+      console.error('[board] profile load failed:', err);
+    });
+  },
+
+  async _boardSteckbriefLauf(opt = {}) {
     const b = this._board;
     const s = b?.steckbrief;
     const projekt = s?.projekt || this._boardProjekt();
@@ -80,7 +88,14 @@ Object.assign(CodemanApp.prototype, {
     s.laedt = true;
     if (!s.data) s.timer = setTimeout(() => this._boardSteckbriefZeit(s, lauf), BOARD_SB_WARTEN_MS);
     const url = `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(s.key)}`;
-    const res = await this._api(url, ctl ? { signal: ctl.signal } : {});
+    let res = null;
+    try {
+      res = await this._api(url, ctl ? { signal: ctl.signal } : {});
+    } catch {
+      // `_api` missing or throwing counts as a network failure (one retry, then the line with its button); an abort
+      // has already been dropped as an overtaken run below.
+      res = null;
+    }
     const ueberholt = () => b.steckbrief !== s || lauf !== s.lauf || projekt !== (s.projekt || this._boardProjekt());
     // Overtaken (another run, the page left, another project): dropped, nothing of it is kept.
     if (ueberholt()) return;

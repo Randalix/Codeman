@@ -194,6 +194,15 @@ async function boot(hash: string, opt: { gespeichert?: string | null } = {}) {
       ohneBereich: { meilensteine: [], karten: [] },
     };
   };
+  // jsdom fires DOMContentLoaded after the constructor, which runs the page's own start (the address) on this app with
+  // the fakes above: let it fire, then begin each test from a clean slate (the tests call the start themselves).
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  app._boardSteckbriefStop?.(app._board.steckbrief);
+  app._board.steckbrief = null;
+  app._board.punktWartet = null;
+  anfragen.length = 0;
+  spur.length = 0;
   return { app, win, doc: win.document as Document, anfragen, spur, baumFrei, listeDa };
 }
 const flush = async () => {
@@ -455,5 +464,107 @@ describe('A2: the error line for a server error (G0d-1: the status is read)', ()
     await vi.advanceTimersByTimeAsync(2_100);
     expect(fehlerEl(doc)).toBe(null);
     expect(sb(app).data.key).toBe('str-1');
+  });
+});
+
+describe('an `_api` that throws or is missing is a network failure, never an unhandled rejection', () => {
+  const ohneAblehnung = async (f: () => Promise<void>) => {
+    const gesehen: unknown[] = [];
+    const h = (e: unknown) => gesehen.push(e);
+    process.on('unhandledRejection', h);
+    try {
+      await f();
+      // let any stray rejection surface
+      await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      process.off('unhandledRejection', h);
+    }
+    expect(gesehen).toEqual([]);
+  };
+  const erwarteZeile = async (app: any, doc: Document) => {
+    await flush();
+    await vi.advanceTimersByTimeAsync(2_100); // the one retry
+    await flush();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(fehlerEl(doc)!.textContent).toBe('Konnte nicht laden · Neu laden');
+    expect(sb(app).laedt).toBe(false);
+  };
+
+  it('`_api` throws (early start): one retry, then the line with its button', async () => {
+    const { app, doc, baumFrei, listeDa } = await boot('#/p/str-1');
+    let aufrufe = 0;
+    app._api = vi.fn(() => {
+      aufrufe++;
+      throw new Error('kaputt');
+    });
+    await ohneAblehnung(async () => {
+      app._boardPunktStart();
+      listeDa();
+      void app._boardBaumLoad();
+      baumFrei();
+      await flush();
+      await vi.advanceTimersByTimeAsync(5);
+      await erwarteZeile(app, doc);
+    });
+    expect(aufrufe).toBe(2);
+  });
+
+  it('`_api` missing altogether: the same', async () => {
+    const { app, doc, baumFrei, listeDa } = await boot('#/p/str-1');
+    delete app._api;
+    await ohneAblehnung(async () => {
+      app._boardPunktStart();
+      listeDa();
+      void app._boardBaumLoad();
+      baumFrei();
+      await flush();
+      await vi.advanceTimersByTimeAsync(5);
+      await erwarteZeile(app, doc);
+    });
+  });
+
+  it('the button asks again after such a failure', async () => {
+    const { app, doc, baumFrei, listeDa, anfragen } = await boot('#/p/str-1');
+    const echt = app._api;
+    app._api = vi.fn(() => {
+      throw new Error('kaputt');
+    });
+    app._boardPunktStart();
+    listeDa();
+    void app._boardBaumLoad();
+    baumFrei();
+    await flush();
+    await vi.advanceTimersByTimeAsync(5);
+    await erwarteZeile(app, doc);
+    app._api = echt;
+    (fehlerEl(doc)!.querySelector('button') as HTMLButtonElement).click();
+    await flush();
+    expect(anfragen).toHaveLength(1);
+    anfragen[0].antwort(200, PROFIL('str-1'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(sb(app).data.key).toBe('str-1');
+    expect(fehlerEl(doc)).toBe(null);
+  });
+
+  it('a failure while handling the answer is logged, not thrown', async () => {
+    const { app, anfragen, baumFrei, listeDa } = await boot('#/p/str-1');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    app._boardPunktStart();
+    listeDa();
+    void app._boardBaumLoad();
+    baumFrei();
+    await flush();
+    await vi.advanceTimersByTimeAsync(5);
+    app._renderBoard = () => {
+      throw new Error('Zeichnen kaputt');
+    };
+    await ohneAblehnung(async () => {
+      anfragen[0].antwort(200, PROFIL('str-1'));
+      await flush();
+    });
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
   });
 });
