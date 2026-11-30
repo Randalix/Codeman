@@ -2581,3 +2581,167 @@ button.pb-bild-tile:focus-visible {
     max-width: 40%;
   }
 }
+
+/* Themes and terms (Projektbaum v4a: board-begriffe-ui.js, board-thema-ui.js). */
+.pb-begriff {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted var(--pb-accent);
+  background: none;
+  color: var(--pb-accent);
+  font: inherit;
+  cursor: pointer;
+}
+.pb-begriff[aria-expanded='true'] {
+  background: var(--pb-accent-soft);
+}
+.pb-begriff:focus-visible {
+  outline: 2px solid var(--pb-accent);
+  outline-offset: 2px;
+}
+.pb-zettel {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--pb-rule);
+  border-inline-start: 4px solid var(--pb-accent);
+  border-radius: 8px;
+  background: var(--pb-sheet);
+  display: grid;
+  gap: 8px;
+}
+.pb-zettel-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.pb-zettel-zu {
+  margin-inline-start: auto;
+  min-height: 44px;
+  min-width: 44px;
+}
+.pb-zettel-inhalt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.pb-zettel-inhalt img {
+  width: 120px;
+  max-width: 100%;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.pb-zettel-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.pb-zettel-text p {
+  margin: 0 0 6px;
+}
+.pb-zettel-akt .pb-btn {
+  min-height: 44px;
+}
+.pb-thema-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+.pb-thema-badge {
+  background: var(--pb-accent-soft);
+  color: var(--pb-accent);
+}
+.pb-pill.stand-entwurf,
+.pb-pill.stand-luecke {
+  background: var(--pb-warn-soft);
+  color: var(--pb-warn);
+}
+.pb-pill.stand-joe_ok {
+  background: var(--pb-ok-soft);
+  color: var(--pb-ok);
+}
+.pb-stimmt {
+  min-height: 44px;
+}
+.pb-stimmt.confirm {
+  background: var(--pb-accent);
+  color: var(--pb-paper);
+}
+.pb-thema-zustaendig,
+.pb-thema-alias {
+  margin: 4px 0;
+}
+.pb-link-leer {
+  color: var(--pb-warn);
+  text-decoration: line-through dotted;
+}
+.pb-textlink {
+  min-height: 0;
+  display: inline;
+  padding: 0;
+}
+.pb-thema-wort {
+  margin: 6px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--pb-ok);
+}
+.pb-thema-zeitleiste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.pb-thema-zeitleiste li {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--pb-rule);
+}
+.pb-thema-zeitleiste li.pb-zeit-joe {
+  border-inline-start-color: var(--pb-ok);
+}
+.pb-thema-zeitleiste p {
+  margin: 2px 0 0;
+}
+.pb-verlauf {
+  display: grid;
+  gap: 10px;
+}
+.pb-verlauf-e {
+  padding: 8px 10px;
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+}
+.pb-verlauf-kopf {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+.pb-verlauf-frage {
+  margin: 4px 0;
+}
+.pb-verlauf-opt {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  color: var(--pb-ink-2);
+}
+.pb-verlauf-opt li.gewaehlt {
+  color: var(--pb-ink);
+  font-weight: 600;
+}
+.pb-verlauf-antwort {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--pb-grid);
+}
+.pb-verlauf-antwort.joe {
+  background: var(--pb-accent-soft);
+}
+.pb-verlauf-antwort p {
+  margin: 0;
+}
