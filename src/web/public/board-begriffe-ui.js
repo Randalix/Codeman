@@ -171,6 +171,9 @@ Object.assign(CodemanApp.prototype, {
     auf.type = 'button';
     auf.onclick = () => this._boardBaumGoto?.(begriff.knoten);
     aktionen.append(auf);
+    // "Kenne ich": Joe's own click, saved; the tree dims what he knows.
+    const kenne = this._boardKenneKnopf?.(begriff.knoten);
+    if (kenne) aktionen.append(kenne);
     z.append(aktionen);
     anker.after(z);
   },

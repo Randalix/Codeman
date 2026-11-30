@@ -90,7 +90,7 @@ Object.assign(CodemanApp.prototype, {
    * Jump to a node from anywhere (a link in a text, a term's card): into the tree view, the node
    * unfolded and selected. A target the tree does not hold (a decision, a wiki page) says so.
    */
-  async _boardBaumGoto(id) {
+  async _boardBaumGoto(id, opt = {}) {
     const b = this._board;
     if (b.view !== 'baum') {
       b.view = 'baum';
@@ -99,7 +99,7 @@ Object.assign(CodemanApp.prototype, {
     }
     if (!b.baum?.idx) await this._boardBaumLoad();
     if (!b.baum?.idx) return;
-    this._boardBaumSpringe(id, b.baum.sel);
+    this._boardBaumSpringe(id, b.baum.sel, opt);
   },
 
   /** What the selection needs besides the tree: a milestone's Steckbrief, a finished card's detail. */
@@ -176,6 +176,8 @@ Object.assign(CodemanApp.prototype, {
     row.dataset.key = r.key;
     // The node this row belongs to, for a later marker or route strip to attach to by selector.
     row.dataset.knoten = (r.node ?? s.idx.byKey.get(r.key)?.node)?.id ?? '';
+    // What Joe knows is dimmed.
+    if (r.typ === 'knoten' && this._boardKenne?.(row.dataset.knoten)) row.classList.add('pb-kenne');
     row.tabIndex = r.key === fokus ? 0 : -1;
     row.style.paddingInlineStart = `${8 + r.level * 18}px`;
     row.setAttribute('aria-level', String(r.level + 1));
@@ -206,6 +208,13 @@ Object.assign(CodemanApp.prototype, {
       row.append(toggle(r.hat, r.offen, () => this._boardBaumToggle(r.key)));
       const kopf = boardEl('span', 'pb-baum-name');
       if (n.punktArt) row.dataset.punktArt = n.punktArt;
+      // On a path the step numbers stand in the tree, the current step marked.
+      const nr = this._boardWegNr?.(n.id);
+      if (nr) {
+        row.classList.add('pb-weg-schritt');
+        if (this._boardWegAktuell?.(n.id)) row.classList.add('pb-weg-jetzt');
+        row.append(boardEl('span', 'pb-weg-nr', String(nr)));
+      }
       kopf.append(boardEl('span', 'pb-baum-art', n.art === 'gruppe' ? '' : (n.artName ?? BAUM_ART[n.art])));
       kopf.append(boardEl('span', 'pb-baum-t', n.name));
       row.append(kopf);
@@ -289,7 +298,7 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** Jump to a node: unfold its ancestors, light its row, change the profile, remember where we came from. */
-  _boardBaumSpringe(id, vonKey) {
+  _boardBaumSpringe(id, vonKey, opt = {}) {
     const b = this._board;
     const s = b.baum;
     const key = s.idx.byId.get(id) ?? (s.idx.byKey.has(id) ? id : null);
@@ -298,7 +307,8 @@ Object.assign(CodemanApp.prototype, {
       return;
     }
     const from = s.sel;
-    if (from && from !== key) {
+    // A step of a path moves without filling "Zurück" (the path bar has its own way back).
+    if (from && from !== key && !opt.still) {
       s.hist.push(from);
       if (s.hist.length > BAUM_HISTORIE_MAX) s.hist.shift();
     }
@@ -415,6 +425,7 @@ Object.assign(CodemanApp.prototype, {
     };
     bar.append(zurueck, zu);
     pane.append(bar);
+    this._boardWegLeiste?.(pane);
     if (!n) {
       pane.append(boardEl('p', 'pb-note', 'Wähle links eine Zeile.'));
       return;
@@ -460,6 +471,11 @@ Object.assign(CodemanApp.prototype, {
       }
       pane.append(ul);
     } else if (n.art !== 'gruppe') pane.append(boardEl('p', 'pb-note', 'Keine Bezüge.'));
+    if (n.art === 'bereich') {
+      const kurs = this._boardWegKnopfBereich?.(n.id);
+      if (kurs) pane.append(kurs);
+    }
+    this._boardWegWeiter?.(pane);
   },
 
   /** A card in the profile: its state from the board list, or the lazily loaded detail of a finished TW card. */

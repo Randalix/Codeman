@@ -201,6 +201,8 @@ Object.assign(CodemanApp.prototype, {
 
     // A theme: Joe's words, how it came about, the questions about it.
     this._boardThemaFuss?.(body, d);
+    // Section bar, wiki excerpts, open proposals (board-plus-ui.js).
+    this._boardSteckbriefPlus?.(body, d);
 
     // Decisions filed under this milestone (index, Block 7): Joe's clicks and answers apart from
     // what was recorded automatically (import, extractor), which never reads as his click.

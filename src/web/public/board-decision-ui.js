@@ -102,6 +102,9 @@ Object.assign(CodemanApp.prototype, {
       f.title = `Beanstandet: ${e.uebersteuert.join(', ')}`;
       el.append(f);
     }
+    // A path of background texts that leads to this question (board-wege-ui.js).
+    const weg = this._boardWegKnopfFrage?.(e.id);
+    if (weg) el.append(weg);
     if (e.antwort) {
       const o = e.optionen.find((x) => x.key === e.antwort.option);
       el.append(
