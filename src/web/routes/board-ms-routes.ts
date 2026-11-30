@@ -44,18 +44,11 @@ import {
   type MsInfoStore,
 } from '../../board/board-ms-info.js';
 import type { MsKommentarStore } from '../../board/board-ms-kommentar.js';
+import { MsPending } from '../../board/board-ms-pending.js';
 import { jargonIn } from '../../board/joe-text.js';
 import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
 import { sendFileBody } from './file-routes.js';
 import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
-
-interface Pending {
-  ms: string;
-  from: string;
-  mime: string;
-  size: number;
-  at: number;
-}
 
 /** A text as Joe reads it: links shown by their word. */
 const sichtbar = (t: string): string =>
@@ -69,6 +62,7 @@ export function registerBoardMsRoutes(
   deps: BoardRouteDeps & {
     msInfo: MsInfoStore;
     kommentare?: MsKommentarStore;
+    pending?: MsPending;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -78,7 +72,7 @@ export function registerBoardMsRoutes(
     ? new Themen({ service: deps.service, punkte: deps.punkte, msInfo: deps.msInfo, entscheide: deps.entscheide })
     : null;
   /** Copies uploaded for a milestone and not yet named by an entry (as for cards). */
-  const pending = new Map<string, Pending>();
+  const pending = deps.pending ?? new MsPending(deps.kommentare ?? null);
   const base = '/api/board/projekt/:projekt/meilenstein/:key';
 
   /** The milestone of the request, or a sent 404/400. */
@@ -205,7 +199,7 @@ export function registerBoardMsRoutes(
       if (
         !p ||
         p.ms !== `${k.projekt}/${k.key}` ||
-        p.from !== from ||
+        p.von !== `session:${from}` ||
         p.mime !== kk?.mime ||
         p.size !== kk?.size ||
         named.includes(kk.id as string)
@@ -292,10 +286,9 @@ export function registerBoardMsRoutes(
     }
     const k = await known(req, reply);
     if ('error' in k) return k.error;
-    const now = Date.now();
-    for (const [pk, v] of pending) if (now - v.at > 3_600_000) pending.delete(pk);
-    // Abandoned uploads of this milestone (expired, or from before a restart) leave the budget first.
-    ms.sweep(k.projekt, k.key, new Set(pending.keys()));
+    // Abandoned uploads of this milestone (expired, or from before a restart) leave the budget first; what
+    // still waits (a session's copies and Joe's drawing views) and what comments name is kept (Z1).
+    ms.sweep(k.projekt, k.key, pending.pendingFor(k.projekt, k.key));
     const used = () => ms.filesBytes(k.projekt, k.key);
     const declared = Number(req.headers['content-length'] ?? 0);
     if (used() + Math.min(Number.isFinite(declared) ? declared : 0, MAX_ANHANG_BYTES) > MAX_MS_BYTES) {
@@ -363,7 +356,7 @@ export function registerBoardMsRoutes(
       reply.code(409);
       return createErrorResponse(ApiErrorCode.CONFLICT, 'milestone limit 50 MB reached');
     }
-    pending.set(id, { ms: `${k.projekt}/${k.key}`, from, mime, size, at: Date.now() });
+    pending.add(id, { ms: `${k.projekt}/${k.key}`, von: `session:${from}`, mime, size });
     return { success: true, data: { projekt: k.projekt, key: k.key, kopie: { id, mime, size } } };
   });
 
@@ -371,7 +364,7 @@ export function registerBoardMsRoutes(
     const { projekt, key, id } = req.params as { projekt: string; key: string; id: string };
     const from = deps.caller(req);
     const p = pending.get(id);
-    if (!from || !p || p.from !== from || p.ms !== `${projekt}/${key}`) {
+    if (!from || !p || p.von !== `session:${from}` || p.ms !== `${projekt}/${key}`) {
       reply.code(404);
       return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such pending copy of this session');
     }
@@ -389,7 +382,7 @@ export function registerBoardMsRoutes(
     let path = '';
     let kopie = null;
     try {
-      kopie = namedKopie(ms.read(projekt, key), id);
+      kopie = namedKopie(ms.read(projekt, key), id) ?? deps.kommentare?.ansichtKopie(projekt, key, id) ?? null;
       path = kopie ? ms.kopiePath(projekt, key, id) : '';
     } catch {
       path = '';

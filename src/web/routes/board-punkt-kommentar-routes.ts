@@ -5,7 +5,9 @@
  *   POST /api/board/projekt/:p/meilenstein/:key/kommentar                 Joe, browser only: {text, typ, anker}
  *   POST /api/board/projekt/:p/meilenstein/:key/kommentar/:id/zurueck     Joe takes his own comment back
  *   POST /api/board/projekt/:p/meilenstein/:key/hinweis                   the area's lead: a blue "i" pin {text, anker}
- *   POST /api/board/projekt/:p/meilenstein/:key/kommentar/:id/status      lead, GF or coordinator: {status, text?}
+ *   POST /api/board/projekt/:p/meilenstein/:key/joe-bild                  Joe: the rendered view of a drawing (Teil Z)
+ *   POST /api/board/projekt/:p/kommentar/:id/status                       lead, GF or coordinator: {status, text?} (the level is found by the id)
+ *   GET  /api/board/projekt/:p/kommentar/:id[/bild[?original=1]]          a session: one comment; its view or original as base64
  *   GET  /api/board/projekt/:p/meilenstein/:key/kommentare[?alle=1]       the comments with their state
  *
  * Joe writes only from the board in the browser: a session header is 403, so is a request without the
@@ -17,18 +19,28 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
-import { textProblem } from '../../board/board-store.js';
+import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { MAX_ANHANG_BYTES, UUID_RE, textProblem } from '../../board/board-store.js';
+import { bildPruefen } from '../../board/board-bild.js';
+import { klickWeg } from '../../board/board-leitplanke.js';
+import { MsPending } from '../../board/board-ms-pending.js';
 import { KEY_RE } from '../../board/board-projects.js';
 import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
-import { namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
+import { MAX_MS_BYTES, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
 import {
   KOMMENTAR_TYPEN,
   MAX_KOMMENTAR_CHARS,
   STATUS_DURCH_LEITUNG,
   pruefeAnker,
+  pruefeZeichnung,
   teileNeuesteZuerst,
   type KommentarAnker,
+  type KommentarAnsicht,
   type KommentarTyp,
+  type Zeichnung,
+  type MsKommentar,
   type MsKommentarStore,
 } from '../../board/board-ms-kommentar.js';
 import { PUNKT_TICK_MS, PunktKommentarMailer, type PunktEmpfaenger } from '../../board/board-punkt-kommentar-mailer.js';
@@ -58,6 +70,7 @@ const ID_RE = /^[0-9a-f]{8}(-[0-9a-f-]{0,27})?$/;
 export interface PunktKommentarDeps extends BoardRouteDeps {
   msInfo: MsInfoStore;
   kommentare: MsKommentarStore;
+  pending: MsPending;
   take: (key: string) => boolean;
   caller: (req: FastifyRequest) => string | undefined;
   /** Tests: the bundle's wait and the clock. */
@@ -206,6 +219,8 @@ export function registerBoardPunktKommentarRoutes(
     return null;
   };
   const JOE = { session: '', name: 'Joe' };
+  /** Who an upload of Joe's is bound to: the browser's way in (a redeeming comment must come the same way). */
+  const joeVon = (req: FastifyRequest) => `joe:browser-ui:${klickWeg(req.raw.socket.remoteAddress, req.headers.host)}`;
   const sessionName = (id: string) => ctx.sessions.get(id)?.name ?? id.slice(0, 8);
 
   app.post(`${base}/kommentar`, async (req, reply) => {
@@ -213,7 +228,13 @@ export function registerBoardPunktKommentarRoutes(
     if (no) return no;
     const p = await punkt(req, reply);
     if ('fehler' in p) return p.fehler;
-    const body = (req.body ?? {}) as { text?: unknown; typ?: unknown; anker?: unknown };
+    const body = (req.body ?? {}) as {
+      text?: unknown;
+      typ?: unknown;
+      anker?: unknown;
+      zeichnung?: unknown;
+      ansicht?: unknown;
+    };
     if (body.typ === 'hinweis')
       return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'typ hinweis: only the area’s lead sets a hint');
     if (typeof body.typ !== 'string' || !(KOMMENTAR_TYPEN as readonly string[]).includes(body.typ))
@@ -222,6 +243,26 @@ export function registerBoardPunktKommentarRoutes(
     if (bad) return bad;
     const a = await anker(body.anker, p, reply);
     if ('fehler' in a) return a.fehler;
+    // A drawing (Teil Z): only a change request on a picture; the vector is checked, the view must be Joe's own upload.
+    let zeichnung: Zeichnung | undefined;
+    let ansicht: KommentarAnsicht | undefined;
+    if (body.zeichnung !== undefined || body.ansicht !== undefined) {
+      if (body.typ !== 'aenderung' || a.anker.teil !== 'bild')
+        return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'a drawing belongs to a change request on a picture');
+      const zz = pruefeZeichnung(body.zeichnung);
+      if ('fehler' in zz) return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, zz.fehler);
+      zeichnung = zz.zeichnung;
+      if (body.ansicht !== undefined) {
+        if (typeof body.ansicht !== 'string' || !UUID_RE.test(body.ansicht))
+          return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'ansicht: the id the upload answered');
+        const e = deps.pending.einloesbar(body.ansicht, p.projekt, p.key, joeVon(req));
+        if ('grund' in e) return fehler(reply, 409, ApiErrorCode.CONFLICT, e.grund);
+        ansicht = { id: body.ansicht, mime: e.mime, size: e.size };
+      }
+      // Z2: the original picture's copy comes from the milestone, not from the browser.
+      const orig = namedKopie(ms.read(p.projekt, p.key), a.anker.bild as string);
+      if (orig) a.anker.bildRef = { id: orig.id, mime: orig.mime, size: orig.size };
+    }
     if (!deps.take(KOMMENTAR_BUCKET))
       return fehler(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board clicks (30 per 10 min)');
     try {
@@ -233,7 +274,11 @@ export function registerBoardPunktKommentarRoutes(
         anker: a.anker,
         autor: JOE,
         joe: true,
+        ...(ansicht ? { ansicht } : {}),
+        ...(zeichnung ? { zeichnung } : {}),
       });
+      // Redeemed once: from now on the comment names the view, the wait is over.
+      if (ansicht) deps.pending.delete(ansicht.id);
       mailer.melden(p.projekt, p.key, p.bereich, z.id);
       ctx.broadcast(BOARD_UPDATED_EVENT, { meilenstein: `${p.projekt}/${p.key}` });
       const k = kk.finde(p.projekt, p.key, z.id);
@@ -324,11 +369,58 @@ export function registerBoardPunktKommentarRoutes(
     }
   });
 
-  app.post(`${base}/kommentar/:id/status`, async (req, reply) => {
+  /** A comment of the project by its id or a prefix of 8+; the point it lies at comes with it (K2: ambiguous = nothing). */
+  const suche = (
+    projekt: string,
+    id: string
+  ): { key: string; k: MsKommentar } | { code: 400 | 404 | 409; text: string } => {
+    const kid = id.toLowerCase();
+    if (!ID_RE.test(kid) || kid.length < 8)
+      return { code: 400, text: 'comment id: at least 8 characters of it; nothing was changed' };
+    const hits: { key: string; k: MsKommentar }[] = [];
+    for (const key of ms.keys(projekt))
+      if (LEVEL_KEY_RE.test(key)) for (const k of kk.findePraefix(projekt, key, kid)) hits.push({ key, k });
+    if (!hits.length) return { code: 404, text: 'no such comment' };
+    if (hits.length > 1)
+      return {
+        code: 409,
+        text: `ambiguous comment id: ${hits.map((h) => h.k.id.slice(0, 12)).join(', ')} (nothing was changed)`,
+      };
+    return hits[0];
+  };
+  const projektOk = (req: FastifyRequest, reply: FastifyReply) => {
+    const { projekt } = req.params as { projekt: string };
+    if (!KEY_RE.test(projekt))
+      return { fehler: fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'projekt must be a key') };
+    if (!deps.service.projects().list.some((x) => x.key === projekt))
+      return { fehler: fehler(reply, 404, ApiErrorCode.NOT_FOUND, `no project ${projekt}`) };
+    return { projekt };
+  };
+
+  const kommentarBase = '/api/board/projekt/:projekt/kommentar/:id';
+  app.post(`${kommentarBase}/status`, async (req, reply) => {
     const from = deps.caller(req);
     if (!from)
       return fehler(reply, 403, ApiErrorCode.FORBIDDEN, 'a status comes from a Codeman session (codeman agent board)');
-    const p = await punkt(req, reply);
+    const pr = projektOk(req, reply);
+    if ('fehler' in pr) return pr.fehler;
+    const body = (req.body ?? {}) as { status?: unknown; text?: unknown };
+    // A fixed list: the CLI never sets `zurueckgezogen` (that is Joe's undo).
+    if (typeof body.status !== 'string' || !(STATUS_DURCH_LEITUNG as readonly string[]).includes(body.status))
+      return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, `status: ${STATUS_DURCH_LEITUNG.join(' oder ')}`);
+    const hit = suche(pr.projekt, (req.params as { id: string }).id);
+    if ('code' in hit)
+      return fehler(
+        reply,
+        hit.code,
+        hit.code === 404
+          ? ApiErrorCode.NOT_FOUND
+          : hit.code === 409
+            ? ApiErrorCode.CONFLICT
+            : ApiErrorCode.INVALID_INPUT,
+        hit.text
+      );
+    const p = await punkt({ params: { projekt: pr.projekt, key: hit.key } } as unknown as FastifyRequest, reply);
     if ('fehler' in p) return p.fehler;
     const r = leitungOderGf(from, p);
     if (!r.leitung && !r.gf && !r.koordinator)
@@ -338,30 +430,13 @@ export function registerBoardPunktKommentarRoutes(
         ApiErrorCode.FORBIDDEN,
         `only the lead of ${p.bereich}, the GF or the coordinator of ${p.projekt} set a status`
       );
-    const { id } = req.params as { id: string };
-    const body = (req.body ?? {}) as { status?: unknown; text?: unknown };
-    // A fixed list: the CLI never sets `zurueckgezogen` (that is Joe's undo).
-    if (typeof body.status !== 'string' || !(STATUS_DURCH_LEITUNG as readonly string[]).includes(body.status))
-      return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, `status: ${STATUS_DURCH_LEITUNG.join(' oder ')}`);
     let text: string | undefined;
     if (body.text !== undefined && body.text !== '') {
       const bad = badText(body.text, reply);
       if (bad) return bad;
       text = body.text as string;
     }
-    const kid = id.toLowerCase();
-    if (!ID_RE.test(kid) || kid.length < 8)
-      return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'comment id: at least 8 characters of it');
-    const hits = kk.findePraefix(p.projekt, p.key, kid);
-    if (!hits.length) return fehler(reply, 404, ApiErrorCode.NOT_FOUND, 'no such comment');
-    if (hits.length > 1)
-      return fehler(
-        reply,
-        409,
-        ApiErrorCode.CONFLICT,
-        `ambiguous comment id: ${hits.map((h) => h.id.slice(0, 12)).join(', ')} (nothing was changed)`
-      );
-    const k = hits[0];
+    const k = hit.k;
     if (k.status === 'zurueckgezogen') return fehler(reply, 409, ApiErrorCode.CONFLICT, 'Joe took this comment back');
     if (!deps.take(from))
       return fehler(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
@@ -379,7 +454,130 @@ export function registerBoardPunktKommentarRoutes(
       return storeError(err, reply);
     }
     ctx.broadcast(BOARD_UPDATED_EVENT, { meilenstein: `${p.projekt}/${p.key}` });
-    return { success: true, data: { id: k.id, status: body.status } };
+    return { success: true, data: { id: k.id, key: p.key, status: body.status } };
+  });
+
+  // One comment with its point (the CLI looks a kid up here); a session only, like every agent read of the board.
+  app.get(kommentarBase, async (req, reply) => {
+    if (!deps.caller(req))
+      return fehler(reply, 403, ApiErrorCode.FORBIDDEN, 'from a Codeman session (codeman agent board)');
+    const pr = projektOk(req, reply);
+    if ('fehler' in pr) return pr.fehler;
+    const hit = suche(pr.projekt, (req.params as { id: string }).id);
+    if ('code' in hit)
+      return fehler(
+        reply,
+        hit.code,
+        hit.code === 404
+          ? ApiErrorCode.NOT_FOUND
+          : hit.code === 409
+            ? ApiErrorCode.CONFLICT
+            : ApiErrorCode.INVALID_INPUT,
+        hit.text
+      );
+    return { success: true, data: { key: hit.key, kommentar: hit.k } };
+  });
+
+  // The rendered view of a drawing, or with ?original=1 the original picture, as base64 (Z3: the CLI saves it locally).
+  app.get(`${kommentarBase}/bild`, async (req, reply) => {
+    if (!deps.caller(req))
+      return fehler(reply, 403, ApiErrorCode.FORBIDDEN, 'from a Codeman session (codeman agent board)');
+    const pr = projektOk(req, reply);
+    if ('fehler' in pr) return pr.fehler;
+    const hit = suche(pr.projekt, (req.params as { id: string }).id);
+    if ('code' in hit)
+      return fehler(
+        reply,
+        hit.code,
+        hit.code === 404
+          ? ApiErrorCode.NOT_FOUND
+          : hit.code === 409
+            ? ApiErrorCode.CONFLICT
+            : ApiErrorCode.INVALID_INPUT,
+        hit.text
+      );
+    const original = (req.query as { original?: string }).original === '1';
+    const kopie = original ? hit.k.anker.bildRef : hit.k.ansicht;
+    if (!kopie)
+      return fehler(
+        reply,
+        404,
+        ApiErrorCode.NOT_FOUND,
+        original ? 'this comment has no original picture' : 'this comment has no drawing view'
+      );
+    let data: Buffer;
+    try {
+      data = readFileSync(ms.kopiePath(pr.projekt, hit.key, kopie.id));
+    } catch {
+      return fehler(reply, 404, ApiErrorCode.NOT_FOUND, 'the file is gone');
+    }
+    return {
+      success: true,
+      data: {
+        key: hit.key,
+        id: hit.k.id,
+        art: original ? 'original' : 'ansicht',
+        mime: kopie.mime,
+        size: data.length,
+        data: data.toString('base64'),
+      },
+    };
+  });
+
+  // Joe's upload: the rendered view of a drawing. The rules are those of /api/board/:task/joe-bild (board-joe-bild.ts).
+  app.post(`${base}/joe-bild`, async (req, reply) => {
+    if (parentHeader(req))
+      return fehler(reply, 403, ApiErrorCode.FORBIDDEN, 'pictures from Joe come from the board in the browser');
+    if (clickOrigin(req) !== 'browser-ui')
+      return fehler(reply, 403, ApiErrorCode.FORBIDDEN, 'pictures from Joe need the board UI (same origin)');
+    if (!String(req.headers['content-type'] ?? '').includes('multipart/form-data'))
+      return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'expected multipart/form-data with field "bild"');
+    const p = await punkt(req, reply);
+    if ('fehler' in p) return p.fehler;
+    const weg = klickWeg(req.raw.socket.remoteAddress, req.headers.host);
+    if (!deps.take(`joebild:browser-ui:${weg}`))
+      return fehler(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many pictures (30 per 10 min)');
+    let part: import('@fastify/multipart').MultipartFile | undefined;
+    let raw: Buffer;
+    try {
+      part = await req.file({ limits: { fileSize: MAX_ANHANG_BYTES, files: 1 }, throwFileSizeLimit: false });
+      if (!part || part.fieldname !== 'bild') {
+        if (part) part.file.resume();
+        return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'expected one picture in field "bild"');
+      }
+      raw = await part.toBuffer();
+    } catch {
+      return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'invalid multipart payload');
+    }
+    if (part.file.truncated) return fehler(reply, 413, ApiErrorCode.INVALID_INPUT, 'picture larger than 10 MB');
+    const bild = bildPruefen(raw);
+    if ('fehler' in bild)
+      return fehler(reply, bild.fehler === 'typ' ? 415 : 422, ApiErrorCode.INVALID_INPUT, bild.text);
+    // From here on nothing awaits: the wait is entered first, then budget and file are handled in one go, so no
+    // sweep and no second upload can come in between (Z1).
+    const id = randomUUID();
+    const von = joeVon(req);
+    deps.pending.add(id, { ms: `${p.projekt}/${p.key}`, von, mime: bild.mime, size: bild.data.length });
+    let path: string;
+    try {
+      path = ms.kopiePath(p.projekt, p.key, id);
+      ms.sweep(p.projekt, p.key, deps.pending.pendingFor(p.projekt, p.key));
+      if (ms.filesBytes(p.projekt, p.key) + bild.data.length > MAX_MS_BYTES) {
+        deps.pending.delete(id);
+        return fehler(reply, 409, ApiErrorCode.CONFLICT, 'milestone limit 50 MB reached');
+      }
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      const fd = openSync(path, 'wx', 0o600);
+      try {
+        writeSync(fd, bild.data);
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      deps.pending.delete(id);
+      return fehler(reply, 500, ApiErrorCode.OPERATION_FAILED, 'could not store the picture');
+    }
+    return { success: true, data: { id, mime: bild.mime, size: bild.data.length } };
   });
 
   app.get(`${base}/kommentare`, async (req, reply) => {

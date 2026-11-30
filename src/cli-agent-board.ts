@@ -26,7 +26,16 @@
 import { ankerText, type KommentarAnker } from './board/board-ms-kommentar.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join, resolve as resolvePath, sep } from 'node:path';
 import type { Command } from 'commander';
@@ -1663,7 +1672,8 @@ export async function agentBoardPunktKommentar(
   deps: AgentDeps,
   o: {
     aktion: 'ls' | 'gesehen' | 'erledigt' | 'hinweis';
-    key: string;
+    /** ls and hinweis name the level; a status needs only the comment's id (the server finds the level). */
+    key?: string;
     kid?: string;
     text?: string;
     m?: string;
@@ -1672,8 +1682,9 @@ export async function agentBoardPunktKommentar(
     projekt?: string;
   }
 ): Promise<number> {
-  const key = o.key.trim().toLowerCase();
-  if (!PUNKT_KEY_RE.test(key)) return failWith(deps, `${o.key}: der key des Levels, z.B. lv-07`, BOARD_EXIT.refused);
+  const key = (o.key ?? '').trim().toLowerCase();
+  if ((o.aktion === 'ls' || o.aktion === 'hinweis') && !PUNKT_KEY_RE.test(key))
+    return failWith(deps, `${o.key ?? ''}: der key des Levels, z.B. lv-07`, BOARD_EXIT.refused);
   const kid = (o.kid ?? '').trim().toLowerCase();
   if ((o.aktion === 'gesehen' || o.aktion === 'erledigt') && !/^[0-9a-f]{8}(-[0-9a-f-]{0,27})?$/.test(kid))
     return failWith(
@@ -1696,6 +1707,7 @@ export async function agentBoardPunktKommentar(
       autor: { name: string };
       antwort?: string;
       zeichnung?: unknown;
+      zeichnungInfo?: { striche: number; x: [number, number]; y: [number, number] };
     }[];
     if (deps.json) deps.io.out(JSON.stringify(liste));
     else if (!liste.length) deps.io.out(`${GLYPH.ok} ${key}: keine ${o.alle ? '' : 'offenen '}Kommentare`);
@@ -1703,7 +1715,9 @@ export async function agentBoardPunktKommentar(
       for (const k of liste)
         deps.io.out(
           `${k.id.slice(0, 8)} ${k.typ} ${ankerText(k.anker, null)} [${k.status}] ${k.autor.name}: ${k.text.replace(/\s+/g, ' ')}` +
-            (k.zeichnung ? ' (mit Zeichnung)' : '') +
+            (k.zeichnungInfo
+              ? ` (mit Zeichnung: ${k.zeichnungInfo.striche} ${k.zeichnungInfo.striche === 1 ? 'Strich' : 'Striche'}, Bereich x ${k.zeichnungInfo.x[0]}–${k.zeichnungInfo.x[1]} %, y ${k.zeichnungInfo.y[0]}–${k.zeichnungInfo.y[1]} %)`
+              : '') +
             (k.antwort ? ` | Antwort: ${k.antwort}` : '')
         );
     return BOARD_EXIT.ok;
@@ -1728,12 +1742,102 @@ export async function agentBoardPunktKommentar(
   if (o.text?.trim()) body.text = o.text.trim();
   const r = await deps.request(deps.ctx, {
     method: 'POST',
-    path: `${base}/kommentar/${encodeURIComponent(kid)}/status`,
+    path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/kommentar/${encodeURIComponent(kid)}/status`,
     body,
   });
   if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
   if (deps.json) deps.io.out(JSON.stringify(r.json.data));
-  else deps.io.out(`${GLYPH.ok} Kommentar ${kid.slice(0, 8)} an ${key}: ${o.aktion}`);
+  else
+    deps.io.out(
+      `${GLYPH.ok} Kommentar ${kid.slice(0, 8)}${(r.json.data as { key?: string } | undefined)?.key ? ` an ${(r.json.data as { key: string }).key}` : ''}: ${o.aktion}`
+    );
+  return BOARD_EXIT.ok;
+}
+
+/** The type a drawing view or original may have, with its file ending and the bytes its first bytes must show. */
+const ZEICHNUNG_TYPEN: Record<string, { ext: string; kopf: (b: Buffer) => boolean }> = {
+  'image/png': { ext: 'png', kopf: (b) => b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) },
+  'image/jpeg': { ext: 'jpg', kopf: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  'image/webp': {
+    ext: 'webp',
+    kopf: (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
+  },
+};
+
+/**
+ * `board punkt-kommentar zeichnung <kid> [ziel] [--original] [--force]`: saves the rendered view of a drawing (or the
+ * original picture) from the API into a local file, so it works on any host. The ending comes from the checked type,
+ * never from the name asked for. Without `--force` an existing file is never touched (`wx`); with it the file is
+ * written beside and renamed over, and never through a symbolic link.
+ */
+export async function agentBoardPunktKommentarZeichnung(
+  deps: AgentDeps,
+  o: { kid: string; ziel?: string; original?: boolean; force?: boolean; projekt?: string; cwd?: string }
+): Promise<number> {
+  const kid = o.kid.trim().toLowerCase();
+  if (!/^[0-9a-f]{8}(-[0-9a-f-]{0,27})?$/.test(kid))
+    return failWith(
+      deps,
+      `${o.kid}: die Kommentar-Id (mindestens 8 Zeichen); nichts wurde geschrieben`,
+      BOARD_EXIT.refused
+    );
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const r = await deps.request(deps.ctx, {
+    method: 'GET',
+    path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/kommentar/${encodeURIComponent(kid)}/bild`,
+    ...(o.original ? { query: { original: 1 } } : {}),
+  });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  const d = r.json.data as { mime?: string; data?: string; id?: string } | undefined;
+  const typ = d?.mime ? ZEICHNUNG_TYPEN[d.mime] : undefined;
+  const bytes = typeof d?.data === 'string' ? Buffer.from(d.data, 'base64') : null;
+  if (!typ || !bytes || !bytes.length || !typ.kopf(bytes))
+    return failWith(
+      deps,
+      'Die Datei ist kein PNG, JPEG oder WEBP (der Typ stimmt nicht mit den Bytes). Nichts geschrieben.',
+      BOARD_EXIT.refused
+    );
+  const stamm = o.original ? 'original' : 'zeichnung';
+  const roh = o.ziel?.trim() ? o.ziel.trim() : `${stamm}-${kid.slice(0, 8)}`;
+  const mitte = roh.replace(/\.(png|jpe?g|webp)$/i, '');
+  const ziel = resolvePath(o.cwd ?? process.cwd(), `${mitte}.${typ.ext}`);
+  try {
+    if (!o.force) {
+      writeFileSync(ziel, bytes, { flag: 'wx', mode: 0o600 });
+    } else {
+      let vorhanden = null;
+      try {
+        vorhanden = lstatSync(ziel);
+      } catch {
+        /* none yet */
+      }
+      if (vorhanden?.isSymbolicLink())
+        return failWith(
+          deps,
+          `${ziel} ist ein symbolischer Link; --force schreibt nie durch einen Link. Nichts geschrieben.`,
+          BOARD_EXIT.refused
+        );
+      const tmp = `${ziel}.${randomBytes(6).toString('hex')}.tmp`;
+      writeFileSync(tmp, bytes, { flag: 'wx', mode: 0o600 });
+      try {
+        renameSync(tmp, ziel);
+      } catch (err) {
+        rmSync(tmp, { force: true });
+        throw err;
+      }
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST')
+      return failWith(deps, `${ziel} gibt es schon (mit --force ersetzen). Nichts geschrieben.`, BOARD_EXIT.refused);
+    return failWith(deps, `${ziel}: ${err instanceof Error ? err.message : String(err)}`, BOARD_EXIT.refused);
+  }
+  if (deps.json)
+    deps.io.out(
+      JSON.stringify({ datei: ziel, art: o.original ? 'original' : 'ansicht', typ: d?.mime, bytes: bytes.length })
+    );
+  else deps.io.out(`${GLYPH.ok} ${o.original ? 'Original' : 'Ansicht (vom Browser erzeugt)'}: ${ziel}`);
   return BOARD_EXIT.ok;
 }
 
@@ -3119,17 +3223,41 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       run(Boolean(opts.json), (deps) => agentBoardPunktKommentar(deps, { aktion: 'ls', key, ...opts }))
     );
   for (const aktion of ['gesehen', 'erledigt'] as const)
-    pk.command(`${aktion} <level-key> <kid> [satz...]`)
+    pk.command(`${aktion} <kid> [satz...]`)
       .description(
-        `Mark a comment ${aktion} (kid: at least 8 characters, unambiguous); the sentence is the answer Joe reads`
+        `Mark a comment ${aktion} (kid: at least 8 characters, unambiguous; the level is found by it); the sentence is the answer Joe reads`
       )
       .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
       .option('--json', 'Machine-readable output')
-      .action((key: string, kid: string, satz: string[], opts: { projekt?: string; json?: boolean }) =>
+      .action((kid: string, satz: string[], opts: { projekt?: string; json?: boolean }) =>
         run(Boolean(opts.json), (deps) =>
-          agentBoardPunktKommentar(deps, { aktion, key, kid, text: (satz ?? []).join(' '), projekt: opts.projekt })
+          agentBoardPunktKommentar(deps, { aktion, kid, text: (satz ?? []).join(' '), projekt: opts.projekt })
         )
       );
+  pk.command('zeichnung <kid> [ziel]')
+    .description(
+      'Save the drawing view of a change request (made by the browser) as a file; --original saves the original picture instead'
+    )
+    .option('--original', 'The original picture instead of the view')
+    .option('--force', 'Replace an existing file (never through a symbolic link)')
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--json', 'Machine-readable output')
+    .action(
+      (
+        kid: string,
+        ziel: string | undefined,
+        opts: { original?: boolean; force?: boolean; projekt?: string; json?: boolean }
+      ) =>
+        run(Boolean(opts.json), (deps) =>
+          agentBoardPunktKommentarZeichnung(deps, {
+            kid,
+            ziel,
+            original: opts.original,
+            force: opts.force,
+            projekt: opts.projekt,
+          })
+        )
+    );
   pk.command('hinweis <level-key> <satz...>')
     .description('A hint on the level page (blue i pin), only for the lead of the level area')
     .option('--m <meter>', 'Place on the route in metres')

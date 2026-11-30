@@ -10,7 +10,7 @@
  */
 
 import { oneLine } from './board-comments.js';
-import { ankerText, bildNummer, type MsKommentar, type MsKommentarStore } from './board-ms-kommentar.js';
+import { ankerText, bildNummer, zeichnungText, type MsKommentar, type MsKommentarStore } from './board-ms-kommentar.js';
 import type { MsInfoEntry } from './board-ms-info.js';
 
 export const PUNKT_DEBOUNCE_MS = 2 * 60_000;
@@ -163,7 +163,7 @@ export class PunktKommentarMailer {
     if (items.length === 1) {
       const k = items[0];
       const art = k.typ === 'aenderung' ? 'Änderungswunsch' : 'Kommentar';
-      const zeichnung = k.zeichnung ? ' mit Zeichnung' : '';
+      const zeichnung = k.zeichnung ? ` mit Zeichnung: ${zeichnungText(k.zeichnung)}` : '';
       return (
         `[Board] ${k.key} ${this.ort(k)}: „${oneLine(k.text)}“ (Joe, ${art}${zeichnung}) | ` +
         (k.typ === 'aenderung' ? 'Das Board ändert nichts selbst, bitte umsetzen und zurückmelden. ' : '') +

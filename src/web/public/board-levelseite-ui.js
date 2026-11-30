@@ -267,7 +267,14 @@ Object.assign(CodemanApp.prototype, {
         title: x.m !== null ? boardLvMeter(x) : '',
         ...(x.text ? { hinweis: x.text } : {}),
         ...(x.id && this._boardKmBildDialog
-          ? { aktion: { text: 'Kommentar', onClick: () => this._boardKmBildDialog(main, x) } }
+          ? {
+              aktionen: [
+                { text: 'Kommentar', onClick: () => this._boardKmBildDialog(main, x) },
+                ...(this._boardZeichnen
+                  ? [{ text: '✎ Änderung wünschen', onClick: () => this._boardZeichnen(x) }]
+                  : []),
+              ],
+            }
           : {}),
       }));
       const kartenlos = !karte;
@@ -390,7 +397,10 @@ Object.assign(CodemanApp.prototype, {
       if (x.text) cap.append(boardEl('p', 'pb-lv-satz', x.text));
       // The row of the picture's buttons: comment (L1b), later the drawing.
       const akt = boardEl('div', 'pb-lv-bild-akt');
-      if (x.id) this._boardKmBildKnoepfe?.(akt, fig, x);
+      if (x.id) {
+        this._boardKmBildKnoepfe?.(akt, fig, x);
+        this._boardZeBildKnoepfe?.(akt, fig, x);
+      }
       if (nr && karte) {
         const zk = boardEl('button', 'pb-link pb-lv-zur-karte', 'auf der Karte');
         zk.type = 'button';

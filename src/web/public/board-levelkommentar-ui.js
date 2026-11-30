@@ -245,7 +245,7 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** One comment as a small block: type, place, text, state, answer, time, and the undo button. */
-  _boardKmEintrag(k, nr) {
+  _boardKmEintrag(k, nr, opt = {}) {
     const li = boardEl('div', `pb-km-eintrag ${k.typ}${k.status === 'erledigt' ? ' erledigt' : ''}`);
     li.dataset.kid = k.id;
     const kopf = boardEl('div', 'pb-km-kopf');
@@ -259,6 +259,18 @@ Object.assign(CodemanApp.prototype, {
     li.append(boardEl('small', 'pb-km-stand', `${stand} · ${wer ? `${wer}, ` : ''}${boardTime(k.at, true)}`));
     if (k.antwort)
       li.append(boardEl('p', 'pb-km-antwort', `Antwort${k.antwortVon ? ` von ${k.antwortVon}` : ''}: ${k.antwort}`));
+    if (k.anker?.bild && !opt.ohneZeichnung) {
+      const zb = boardEl('button', 'pb-link pb-km-zum-bild', 'zum Bild');
+      zb.type = 'button';
+      zb.onclick = () => this._boardKmZumBild(k);
+      li.append(zb);
+    }
+    if (k.zeichnung && !opt.ohneZeichnung && this._boardZeAnsehen) {
+      const za = boardEl('button', 'pb-link pb-km-zeichnung', '✎ Zeichnung ansehen');
+      za.type = 'button';
+      za.onclick = () => this._boardZeAnsehen([k]);
+      li.append(za);
+    }
     if (k.joe && k.typ !== 'hinweis') {
       const b = boardEl('button', 'pb-btn pb-km-rueck', 'Rückgängig');
       b.type = 'button';
@@ -271,6 +283,17 @@ Object.assign(CodemanApp.prototype, {
       li.append(b);
     }
     return li;
+  },
+
+  /** From a comment to its picture on the page: scroll there and light it. */
+  _boardKmZumBild(k) {
+    this._boardKmZu();
+    const fig = document.querySelector(`.pb-lv-bild[data-bild="${k.anker?.bild}"]`);
+    if (!fig) return false;
+    fig.scrollIntoView?.({ block: 'center' });
+    fig.classList.add('hervor');
+    setTimeout(() => fig.classList.remove('hervor'), 2500);
+    return true;
   },
 
   /** A pin or counter opened: the card of one comment (or the list of a picture's) next to its spot. */

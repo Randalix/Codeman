@@ -1,5 +1,15 @@
 /** @fileoverview `codeman agent board …` (src/cli-agent-board.ts): request shapes, local checks, one-line output, no approval verb. */
 import { describe, expect, it } from 'vitest';
+import {
+  mkdtempSync,
+  readFileSync as lies,
+  rmSync as weg,
+  symlinkSync,
+  writeFileSync as schreibe,
+  existsSync as da,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as pfad } from 'node:path';
 import { Command } from 'commander';
 import {
   agentBoardLs,
@@ -36,6 +46,7 @@ import {
   agentBoardBeziehung,
   parseTeile,
   agentBoardPunktKommentar,
+  agentBoardPunktKommentarZeichnung,
 } from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -2016,20 +2027,18 @@ describe('agent board punkt-kommentar (L1b)', () => {
     };
     return x;
   }
-  const calls = (x: ReturnType<typeof deps>) => x.calls.filter((c) => c.path.includes('/meilenstein/'));
+  const calls = (x: ReturnType<typeof deps>) => x.calls.filter((c) => c.path !== '/api/board');
 
   it("the verbs are exactly ls, gesehen, erledigt, hinweis: zurueckgezogen is Joe's undo, not a verb", () => {
     const agent = new Command().exitOverride().command('agent');
     registerBoardCommands(agent, async () => {});
     const pk = agent.commands.find((c) => c.name() === 'board')!.commands.find((c) => c.name() === 'punkt-kommentar')!;
-    expect(pk.commands.map((c) => c.name())).toEqual(['ls', 'gesehen', 'erledigt', 'hinweis']);
+    expect(pk.commands.map((c) => c.name())).toEqual(['ls', 'gesehen', 'erledigt', 'zeichnung', 'hinweis']);
   });
 
   it('a kid shorter than 8 characters does nothing, with a clear message', async () => {
     const x = routed({ success: true, data: {} });
-    expect(await agentBoardPunktKommentar(x.d, { aktion: 'erledigt', key: 'lv-07', kid: '0a1b' })).toBe(
-      BOARD_EXIT.refused
-    );
+    expect(await agentBoardPunktKommentar(x.d, { aktion: 'erledigt', kid: '0a1b' })).toBe(BOARD_EXIT.refused);
     expect(x.calls).toHaveLength(0);
     expect(x.err.join('\n')).toMatch(/mindestens 8/);
   });
@@ -2046,7 +2055,7 @@ describe('agent board punkt-kommentar (L1b)', () => {
     ).toBe(0);
     expect(calls(x)[0]).toMatchObject({
       method: 'POST',
-      path: '/api/board/projekt/neon/meilenstein/lv-07/kommentar/0a1b2c3d/status',
+      path: '/api/board/projekt/neon/kommentar/0a1b2c3d/status',
       body: { status: 'erledigt', text: 'Tunnel ist heller' },
     });
   });
@@ -2057,7 +2066,7 @@ describe('agent board punkt-kommentar (L1b)', () => {
       o.path.includes('/status')
         ? { status: 403, text: '', json: { success: false, errorCode: 'FORBIDDEN', error: 'only the lead' } as never }
         : inner(c, o))(x.d.request);
-    expect(await agentBoardPunktKommentar(x.d, { aktion: 'gesehen', key: 'lv-07', kid: KID })).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardPunktKommentar(x.d, { aktion: 'gesehen', kid: KID })).toBe(BOARD_EXIT.refused);
   });
 
   it('hinweis needs exactly one of --m and --bild', async () => {
@@ -2091,5 +2100,95 @@ describe('agent board punkt-kommentar (L1b)', () => {
     expect(await agentBoardPunktKommentar(x.d, { aktion: 'ls', key: 'lv-07', alle: true })).toBe(0);
     expect(calls(x)[0].path).toBe('/api/board/projekt/neon/meilenstein/lv-07/kommentare?alle=1');
     expect(x.out[0]).toBe('0a1b2c3d aenderung Karte m 412 [offen] Joe: Tunnel heller');
+  });
+});
+
+describe('agent board punkt-kommentar zeichnung (Z3)', () => {
+  const KID = '0a1b2c3d-1111-4111-8111-000000000001';
+  const PNGB = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('rest')]);
+  function mit(mime: string, bytes: Buffer) {
+    const x = deps({ json: { success: true, data: { mime, id: KID, data: bytes.toString('base64') } } });
+    const inner = x.d.request;
+    x.d.request = async (c, o) =>
+      o.path === '/api/board'
+        ? { status: 200, text: '', json: { success: true, data: { standard: 'neon' } } as never }
+        : inner(c, o);
+    return x;
+  }
+  const mitDir = async (f: (dir: string) => Promise<void>) => {
+    const dir = mkdtempSync(pfad(tmpdir(), 'zeichnung-'));
+    try {
+      await f(dir);
+    } finally {
+      weg(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('saves the view as zeichnung-<kid8>.<ending of the checked type> and names it as made by the browser', async () => {
+    await mitDir(async (dir) => {
+      const x = mit('image/png', PNGB);
+      expect(await agentBoardPunktKommentarZeichnung(x.d, { kid: KID.slice(0, 8), cwd: dir })).toBe(0);
+      expect(lies(pfad(dir, 'zeichnung-0a1b2c3d.png')).equals(PNGB)).toBe(true);
+      expect(x.out[0]).toContain('Ansicht (vom Browser erzeugt)');
+      expect(x.calls.at(-1)!.path).toBe('/api/board/projekt/neon/kommentar/0a1b2c3d/bild');
+    });
+  });
+
+  it('--original asks for the original; the ending follows the type, not the name asked for', async () => {
+    await mitDir(async (dir) => {
+      const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
+      const x = mit('image/jpeg', jpg);
+      expect(await agentBoardPunktKommentarZeichnung(x.d, { kid: KID, ziel: 'so.png', original: true, cwd: dir })).toBe(
+        0
+      );
+      expect(da(pfad(dir, 'so.jpg'))).toBe(true);
+      expect(da(pfad(dir, 'so.png'))).toBe(false);
+      expect(x.calls.at(-1)!.query).toEqual({ original: 1 });
+    });
+  });
+
+  it('refuses a type that does not match the bytes, and a type that is none of PNG, JPEG, WEBP', async () => {
+    await mitDir(async (dir) => {
+      expect(
+        await agentBoardPunktKommentarZeichnung(mit('image/png', Buffer.from('nope')).d, { kid: KID, cwd: dir })
+      ).toBe(BOARD_EXIT.refused);
+      expect(
+        await agentBoardPunktKommentarZeichnung(mit('image/svg+xml', Buffer.from('<svg/>')).d, { kid: KID, cwd: dir })
+      ).toBe(BOARD_EXIT.refused);
+      expect(da(pfad(dir, 'zeichnung-0a1b2c3d.png'))).toBe(false);
+    });
+  });
+
+  it('an existing file stays (wx) unless --force; --force replaces it', async () => {
+    await mitDir(async (dir) => {
+      schreibe(pfad(dir, 'zeichnung-0a1b2c3d.png'), 'alt');
+      const x = mit('image/png', PNGB);
+      expect(await agentBoardPunktKommentarZeichnung(x.d, { kid: KID, cwd: dir })).toBe(BOARD_EXIT.refused);
+      expect(lies(pfad(dir, 'zeichnung-0a1b2c3d.png'), 'utf8')).toBe('alt');
+      expect(await agentBoardPunktKommentarZeichnung(x.d, { kid: KID, cwd: dir, force: true })).toBe(0);
+      expect(lies(pfad(dir, 'zeichnung-0a1b2c3d.png')).equals(PNGB)).toBe(true);
+    });
+  });
+
+  it('--force never writes through a symbolic link', async () => {
+    await mitDir(async (dir) => {
+      const ziel = pfad(dir, 'wichtig.txt');
+      schreibe(ziel, 'bleibt');
+      symlinkSync(ziel, pfad(dir, 'zeichnung-0a1b2c3d.png'));
+      const x = mit('image/png', PNGB);
+      expect(await agentBoardPunktKommentarZeichnung(x.d, { kid: KID, cwd: dir, force: true })).toBe(
+        BOARD_EXIT.refused
+      );
+      expect(lies(ziel, 'utf8')).toBe('bleibt');
+      // without --force the link counts as existing, too
+      expect(await agentBoardPunktKommentarZeichnung(x.d, { kid: KID, cwd: dir })).toBe(BOARD_EXIT.refused);
+      expect(lies(ziel, 'utf8')).toBe('bleibt');
+    });
+  });
+
+  it('a kid shorter than 8 characters writes nothing', async () => {
+    const x = mit('image/png', PNGB);
+    expect(await agentBoardPunktKommentarZeichnung(x.d, { kid: '0a1b' })).toBe(BOARD_EXIT.refused);
+    expect(x.calls).toHaveLength(0);
   });
 });

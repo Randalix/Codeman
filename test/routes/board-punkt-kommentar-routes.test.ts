@@ -5,7 +5,20 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  ftruncateSync,
+  mkdirSync,
+  openSync,
+  closeSync,
+  utimesSync,
+  readdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +28,13 @@ import { BoardStore } from '../../src/board/board-store.js';
 import { BoardService } from '../../src/board/board-service.js';
 import { loadProjects } from '../../src/board/board-projects.js';
 import { MsInfoStore } from '../../src/board/board-ms-info.js';
-import { MsKommentarStore } from '../../src/board/board-ms-kommentar.js';
+import {
+  MsKommentarStore,
+  pruefeZeichnung,
+  zeichnungInfo,
+  ZEICHNUNG_MAX_PUNKTE,
+} from '../../src/board/board-ms-kommentar.js';
+import { MAX_MS_BYTES } from '../../src/board/board-ms-info.js';
 import { PunktKommentarMailer } from '../../src/board/board-punkt-kommentar-mailer.js';
 import { EntscheidStore } from '../../src/board/board-entscheide.js';
 import { PunktStore } from '../../src/board/board-punkte.js';
@@ -25,6 +44,7 @@ import { sessionView } from '../../src/board/board-wiring.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
 import { httpStatusForErrorCode, type ApiErrorCode } from '../../src/types.js';
+import { pngWithMeta } from '../board-bild-fixtures.js';
 import { createMockRouteContext, createMockSession, type MockRouteContext } from '../mocks/index.js';
 
 const LEAD = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -134,6 +154,13 @@ describe('level comments (routes)', () => {
   const url = (key = 'lv-07') => `/api/board/projekt/neon/meilenstein/${key}`;
   const post = (path: string, payload: unknown, headers: Record<string, string> = asUi, key = 'lv-07') =>
     app.inject({ method: 'POST', url: `${url(key)}${path}`, headers, payload: payload as never });
+  const st = (id: string, payload: unknown, headers: Record<string, string> = asUi) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/board/projekt/neon/kommentar/${id}/status`,
+      headers,
+      payload: payload as never,
+    });
   const joe = (payload: Record<string, unknown>, key = 'lv-07') =>
     post(
       '/kommentar',
@@ -233,8 +260,7 @@ describe('level comments (routes)', () => {
     };
     it('lead, GF set a status; others and a bare request do not', async () => {
       const k = await neu();
-      const s = (h: Record<string, string>, status = 'gesehen') =>
-        post(`/kommentar/${k.id.slice(0, 8)}/status`, { status, text: 'ok' }, h);
+      const s = (h: Record<string, string>, status = 'gesehen') => st(k.id.slice(0, 8), { status, text: 'ok' }, h);
       expect((await s(asOther)).statusCode).toBe(403);
       expect((await s(asUi)).statusCode).toBe(403);
       expect((await s(asLead)).statusCode).toBe(200);
@@ -244,10 +270,8 @@ describe('level comments (routes)', () => {
     });
     it('zurueckgezogen can never be set this way; ids shorter than 8 do nothing', async () => {
       const k = await neu();
-      expect(
-        (await post(`/kommentar/${k.id.slice(0, 8)}/status`, { status: 'zurueckgezogen' }, asLead)).statusCode
-      ).toBe(400);
-      expect((await post(`/kommentar/${k.id.slice(0, 4)}/status`, { status: 'gesehen' }, asLead)).statusCode).toBe(400);
+      expect((await st(k.id.slice(0, 8), { status: 'zurueckgezogen' }, asLead)).statusCode).toBe(400);
+      expect((await st(k.id.slice(0, 4), { status: 'gesehen' }, asLead)).statusCode).toBe(400);
       expect(kk.finde('neon', 'lv-07', k.id)!.status).toBe('offen');
     });
     it('an ambiguous prefix changes nothing (409)', async () => {
@@ -272,14 +296,14 @@ describe('level comments (routes)', () => {
             quelle: 'board-klick',
           }) + '\n'
         );
-      const r = await post('/kommentar/12345678/status', { status: 'erledigt' }, asLead);
+      const r = await st('12345678', { status: 'erledigt' }, asLead);
       expect(r.statusCode).toBe(409);
       expect(kk.alle('neon', 'lv-07').every((k) => k.status === 'offen')).toBe(true);
     });
     it('a status on a taken-back comment is 409', async () => {
       const k = await neu();
       await post(`/kommentar/${k.id}/zurueck`, {});
-      expect((await post(`/kommentar/${k.id.slice(0, 8)}/status`, { status: 'gesehen' }, asLead)).statusCode).toBe(409);
+      expect((await st(k.id.slice(0, 8), { status: 'gesehen' }, asLead)).statusCode).toBe(409);
     });
     it('hints: only the area lead, from a session; joe false, never reported', async () => {
       const body = { text: 'Hier Tunnel', anker: { teil: 'karte', m: 255 } };
@@ -295,7 +319,7 @@ describe('level comments (routes)', () => {
     });
     it('GET lists open ones; ?alle=1 all; the steckbrief carries them', async () => {
       const k = await neu();
-      await post(`/kommentar/${k.id.slice(0, 8)}/status`, { status: 'erledigt' }, asLead);
+      await st(k.id.slice(0, 8), { status: 'erledigt' }, asLead);
       const offen = (await app.inject({ method: 'GET', url: `${url()}/kommentare` })).json().data.kommentare;
       const alle = (await app.inject({ method: 'GET', url: `${url()}/kommentare?alle=1` })).json().data.kommentare;
       expect(offen).toHaveLength(0);
@@ -359,7 +383,7 @@ describe('level comments (routes)', () => {
     });
     it('after a status: 409 with the reason', async () => {
       const k = await neu();
-      await post(`/kommentar/${k.id.slice(0, 8)}/status`, { status: 'gesehen' }, asLead);
+      await st(k.id.slice(0, 8), { status: 'gesehen' }, asLead);
       const r = await post(`/kommentar/${k.id}/zurueck`, {});
       expect(r.statusCode).toBe(409);
       expect(r.json().error).toMatch(/schon bearbeitet/);
@@ -399,6 +423,270 @@ describe('level comments (routes)', () => {
       await post(`/kommentar/${k.id}/zurueck`, {});
       await app.close();
       expect(agentInbox.read(LEAD, { receiver: false }).messages).toHaveLength(0);
+    });
+  });
+
+  describe('drawing (Teil Z)', () => {
+    const strich = (n = 3, v = 0.5) => Array.from({ length: n * 2 }, () => v);
+    const zeichnung = (striche: number[][] = [[0.1, 0.1, 0.6, 0.4]]) => ({ v: 1, striche });
+    /** Joe uploads a view: the id the server waits with. */
+    const lade = async (
+      key = 'lv-07',
+      headers: Record<string, string> = asUi,
+      remoteAddress?: string,
+      host?: string
+    ) => {
+      const boundary = '----zz';
+      const png = pngWithMeta();
+      const body = Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="bild"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`
+        ),
+        png,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]);
+      return app.inject({
+        method: 'POST',
+        url: `${url(key)}/joe-bild`,
+        payload: body,
+        headers: { ...headers, ...(host ? { host } : {}), 'content-type': `multipart/form-data; boundary=${boundary}` },
+        ...(remoteAddress ? { remoteAddress } : {}),
+      });
+    };
+    /** A session copy at the point with a part (metre 640): the picture a drawing is on. */
+    const bildAm = async (key = 'lv-07') => {
+      const m = multipartFile('b.png', 'image/png', PNG);
+      const up = await app.inject({
+        method: 'POST',
+        url: `${url(key)}/kopie`,
+        payload: m.body,
+        headers: { ...asLead, 'content-type': m.contentType },
+      });
+      const kopie = up.json().data.kopie;
+      await post(
+        '/info',
+        {
+          felder: { stand: 'x' },
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie }],
+          teile: [{ name: 'Tunnel', zustand: 'ok', bild: kopie.id, m: 640, m_bis: 700 }],
+        },
+        asLead,
+        key
+      );
+      return kopie.id as string;
+    };
+    const wunsch = (
+      bild: string,
+      extra: Record<string, unknown> = {},
+      key = 'lv-07',
+      headers: Record<string, string> = asUi
+    ) =>
+      post(
+        '/kommentar',
+        { typ: 'aenderung', text: 'Bot hier weg', anker: { teil: 'bild', bild }, zeichnung: zeichnung(), ...extra },
+        headers,
+        key
+      );
+    const dateien = (key = 'lv-07') => {
+      const d = msInfo.kopiePath('neon', key, '00000000-0000-4000-8000-000000000000').replace(/[^/]+$/, '');
+      return existsSync(d) ? readdirSync(d) : [];
+    };
+
+    describe('the vector (normalised, nothing clipped)', () => {
+      it('accepts 0 and 1 at the edge, rounds to 3 decimals', () => {
+        const r = pruefeZeichnung(zeichnung([[0, 0, 1, 1, 0.12345, 0.9999]]));
+        expect(r).toEqual({ zeichnung: { v: 1, striche: [[0, 0, 1, 1, 0.123, 1]] } });
+      });
+      it.each([
+        ['a value over 1', [[0, 0, 1.0001, 1]]],
+        ['a negative value', [[0, -0.1, 1, 1]]],
+        ['an odd count', [[0, 0, 1, 1, 0.5]]],
+        ['one point only', [[0.5, 0.5]]],
+        ['a string', [[0, 0, '1', 1]]],
+        ['null', [[0, 0, null, 1]]],
+      ])('refuses %s', (_n, striche) => {
+        expect(pruefeZeichnung(zeichnung(striche as number[][]))).toHaveProperty('fehler');
+      });
+      it('refuses 31 strokes, 601 points in a stroke and 5001 points in all, never clips', () => {
+        expect(pruefeZeichnung(zeichnung(Array.from({ length: 30 }, () => strich(2))))).toHaveProperty('zeichnung');
+        expect(pruefeZeichnung(zeichnung(Array.from({ length: 31 }, () => strich(2))))).toHaveProperty('fehler');
+        expect(pruefeZeichnung(zeichnung([strich(600)]))).toHaveProperty('zeichnung');
+        expect(pruefeZeichnung(zeichnung([strich(601)]))).toHaveProperty('fehler');
+        const viele = [...Array.from({ length: 8 }, () => strich(600)), strich(200)];
+        expect(viele.reduce((n, x) => n + x.length / 2, 0)).toBe(ZEICHNUNG_MAX_PUNKTE);
+        expect(pruefeZeichnung(zeichnung(viele))).toHaveProperty('zeichnung');
+        expect(pruefeZeichnung(zeichnung([...viele, strich(2)]))).toHaveProperty('fehler');
+        expect(pruefeZeichnung(zeichnung([]))).toHaveProperty('fehler');
+      });
+      it('P1: strokes and the box in percent come from the vector', () => {
+        expect(
+          zeichnungInfo({
+            v: 1,
+            striche: [
+              [0.4, 0.1, 0.62, 0.35],
+              [0.5, 0.2, 0.55, 0.3],
+            ],
+          })
+        ).toEqual({ striche: 2, x: [40, 62], y: [10, 35] });
+      });
+    });
+
+    describe('the upload of the view', () => {
+      it('only from the browser: a session header, no UI header, a foreign origin are 403', async () => {
+        expect((await lade('lv-07', { ...asUi, ...asLead })).statusCode).toBe(403);
+        expect((await lade('lv-07', {})).statusCode).toBe(403);
+        expect((await lade('lv-07', { ...asUi, 'sec-fetch-site': 'cross-site' })).statusCode).toBe(403);
+        expect(dateien()).toHaveLength(0);
+      });
+      it('checks the picture by its bytes (PNG, JPEG, WEBP), strips metadata, stores 0600 under <key>.files', async () => {
+        const r = await lade();
+        expect(r.statusCode).toBe(200);
+        const { id, mime } = r.json().data;
+        expect(mime).toBe('image/png');
+        const p = msInfo.kopiePath('neon', 'lv-07', id);
+        expect(readFileSync(p).includes('GPS')).toBe(false);
+        const boundary = '----zz';
+        const svg = Buffer.concat([
+          Buffer.from(
+            `--${boundary}\r\nContent-Disposition: form-data; name="bild"; filename="a.svg"\r\nContent-Type: image/svg+xml\r\n\r\n<svg xmlns="http://www.w3.org/2000/svg"/>\r\n--${boundary}--\r\n`
+          ),
+        ]);
+        const bad = await app.inject({
+          method: 'POST',
+          url: `${url()}/joe-bild`,
+          payload: svg,
+          headers: { ...asUi, 'content-type': `multipart/form-data; boundary=${boundary}` },
+        });
+        expect(bad.statusCode).toBe(415);
+      });
+      it('Z1: two uploads at the edge of the milestone budget: one fits, the other is 409 and leaves nothing', async () => {
+        const probe = await lade();
+        const groesse = probe.json().data.size as number;
+        // Fill the folder (a sparse file) so that exactly one more picture fits.
+        const voll = msInfo.kopiePath('neon', 'lv-07', '11111111-1111-4111-8111-111111111111');
+        const fd = openSync(voll, 'w');
+        ftruncateSync(fd, MAX_MS_BYTES - msInfo.filesBytes('neon', 'lv-07') - groesse);
+        closeSync(fd);
+        const a = await lade();
+        const b = await lade();
+        expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
+        expect(msInfo.filesBytes('neon', 'lv-07')).toBeLessThanOrEqual(MAX_MS_BYTES);
+      });
+    });
+
+    describe('the comment with a drawing', () => {
+      it('is stored with the vector, the view and the original picture; m and m_bis come from the part (Z2)', async () => {
+        const bild = await bildAm();
+        const { id: ansicht } = (await lade()).json().data;
+        const r = await wunsch(bild, { ansicht, anker: { teil: 'bild', bild, m: 5 } });
+        expect(r.statusCode, JSON.stringify(r.json())).toBe(200);
+        const k = kk.alle('neon', 'lv-07')[0];
+        expect(k.anker).toMatchObject({
+          teil: 'bild',
+          bild,
+          m: 640,
+          m_bis: 700,
+          bildRef: { id: bild, mime: 'image/png' },
+        });
+        expect(k.ansicht).toMatchObject({ id: ansicht, mime: 'image/png' });
+        expect(k.zeichnung).toEqual(zeichnung());
+        expect(k.zeichnungInfo).toEqual({ striche: 1, x: [10, 60], y: [10, 40] });
+      });
+      it('only a change request on a picture takes a drawing; a bad vector is 400', async () => {
+        const bild = await bildAm();
+        expect((await wunsch(bild, { typ: 'kommentar' })).statusCode).toBe(400);
+        expect((await wunsch(bild, { anker: { teil: 'karte', m: 5 } })).statusCode).toBe(400);
+        expect((await wunsch(bild, { zeichnung: zeichnung([[0, 0, 2, 1]]) })).statusCode).toBe(400);
+        expect((await wunsch(bild, { zeichnung: undefined, ansicht: randomUUID() })).statusCode).toBe(400);
+        expect(kk.alle('neon', 'lv-07')).toHaveLength(0);
+      });
+      it('a drawing without a view is fine (the vector is the truth)', async () => {
+        const bild = await bildAm();
+        expect((await wunsch(bild)).statusCode).toBe(200);
+        expect(kk.alle('neon', 'lv-07')[0].ansicht).toBeUndefined();
+      });
+      it('redeems once: the same view in a second comment is 409', async () => {
+        const bild = await bildAm();
+        const { id } = (await lade()).json().data;
+        expect((await wunsch(bild, { ansicht: id })).statusCode).toBe(200);
+        const again = await wunsch(bild, { ansicht: id });
+        expect(again.statusCode).toBe(409);
+        expect(kk.alle('neon', 'lv-07')).toHaveLength(1);
+      });
+      it('a view of another point is 409, so is an unknown id and one uploaded from another origin', async () => {
+        const bild = await bildAm();
+        const fremd = (await lade('lv-06')).json().data.id;
+        expect((await wunsch(bild, { ansicht: fremd })).statusCode).toBe(409);
+        expect((await wunsch(bild, { ansicht: randomUUID() })).statusCode).toBe(409);
+        const domain = (await lade('lv-07', asUi, '172.18.0.1', 'board.example.com')).json().data.id;
+        expect((await wunsch(bild, { ansicht: domain })).statusCode).toBe(409);
+        expect(kk.alle('neon', 'lv-07')).toHaveLength(0);
+      });
+      it('Z1: a sweep between upload and redeeming does not take the view, and not after, either', async () => {
+        const bild = await bildAm();
+        const { id } = (await lade()).json().data;
+        const datei = msInfo.kopiePath('neon', 'lv-07', id);
+        const alt = new Date(Date.now() - 3 * 3_600_000);
+        utimesSync(datei, alt, alt);
+        // a session uploads a copy: its sweep runs and must leave Joe's waiting view alone
+        await bildAm();
+        expect(existsSync(datei)).toBe(true);
+        expect((await wunsch(bild, { ansicht: id })).statusCode).toBe(200);
+        // named by a valid comment now: still safe when old, even when the comment is taken back
+        utimesSync(datei, alt, alt);
+        const k = kk.alle('neon', 'lv-07')[0];
+        await post(`/kommentar/${k.id}/zurueck`, {});
+        await bildAm();
+        expect(existsSync(datei)).toBe(true);
+      });
+      it('an old upload nobody waits for and no comment names is swept', async () => {
+        const { id } = (await lade()).json().data;
+        const datei = msInfo.kopiePath('neon', 'lv-07', id);
+        const alt = new Date(Date.now() - 3 * 3_600_000);
+        utimesSync(datei, alt, alt);
+        // after the wait is over (an hour) a session's upload sweeps it: simulate an expired wait with a new app
+        await app.close();
+        await build();
+        await bildAm();
+        expect(existsSync(datei)).toBe(false);
+      });
+      it('the copy route serves the view a comment names, and nothing else', async () => {
+        const bild = await bildAm();
+        const { id } = (await lade()).json().data;
+        await wunsch(bild, { ansicht: id });
+        const ok = await app.inject({ method: 'GET', url: `${url()}/kopie/${id}` });
+        expect(ok.statusCode).toBe(200);
+        expect(ok.headers['content-type']).toBe('image/png');
+        expect(ok.headers['x-content-type-options']).toBe('nosniff');
+        const lose = (await lade()).json().data.id;
+        expect((await app.inject({ method: 'GET', url: `${url()}/kopie/${lose}` })).statusCode).toBe(404);
+      });
+      it('the report names strokes and area; ls data carries them', async () => {
+        const bild = await bildAm();
+        await wunsch(bild, { zeichnung: zeichnung([[0.4, 0.1, 0.62, 0.35]]) });
+        await app.close();
+        const zeilen = agentInbox.read(LEAD, { receiver: false }).messages.map((m) => m.text);
+        expect(zeilen[0]).toContain('Bild 1 (m 640-700)');
+        expect(zeilen[0]).toContain('(Joe, Änderungswunsch mit Zeichnung: 1 Strich, Bereich x 40–62 %, y 10–35 %)');
+      });
+    });
+
+    describe('what the CLI reads', () => {
+      it('the view and the original come as base64 for a session only', async () => {
+        const bild = await bildAm();
+        const { id } = (await lade()).json().data;
+        await wunsch(bild, { ansicht: id });
+        const kid = kk.alle('neon', 'lv-07')[0].id.slice(0, 8);
+        const g = (q: string, h: Record<string, string>) =>
+          app.inject({ method: 'GET', url: `/api/board/projekt/neon/kommentar/${kid}/bild${q}`, headers: h });
+        expect((await g('', asUi)).statusCode).toBe(403);
+        const a = (await g('', asLead)).json().data;
+        expect(a).toMatchObject({ art: 'ansicht', mime: 'image/png', key: 'lv-07' });
+        expect(Buffer.from(a.data, 'base64').subarray(1, 4).toString()).toBe('PNG');
+        const o = (await g('?original=1', asLead)).json().data;
+        expect(o).toMatchObject({ art: 'original' });
+        expect(Buffer.from(o.data, 'base64').equals(PNG)).toBe(true);
+      });
     });
   });
 

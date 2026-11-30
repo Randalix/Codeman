@@ -44,6 +44,8 @@ export interface KommentarAnker {
   xz?: [number, number];
   /** The copy id of the picture (`bild`). */
   bild?: string;
+  /** With a drawing: the original picture's copy as the server found it (Z2), so the wish keeps its picture. */
+  bildRef?: KommentarAnsicht;
 }
 
 export interface MsKommentarZeile {
@@ -59,10 +61,28 @@ export interface MsKommentarZeile {
   autor: BoardAuthor;
   joe: boolean;
   quelle: 'board-klick' | 'session';
-  /** A rendered view of a drawing (Teil Z). */
-  ansicht?: string;
-  zeichnung?: unknown;
+  /** The rendered view of a drawing (a copy under `<key>.files/`); the vector is the truth (Teil Z). */
+  ansicht?: KommentarAnsicht;
+  zeichnung?: Zeichnung;
 }
+
+/** The copy of a rendered drawing: id, type and size as the upload stored them. */
+export interface KommentarAnsicht {
+  id: string;
+  mime: string;
+  size: number;
+}
+
+/** A drawing as a vector, normalised to the picture's natural size: strokes of flat [x0, y0, x1, y1, …]. */
+export interface Zeichnung {
+  v: 1;
+  striche: number[][];
+}
+
+export const ZEICHNUNG_MAX_STRICHE = 30;
+export const ZEICHNUNG_MAX_PUNKTE_STRICH = 600;
+export const ZEICHNUNG_MAX_PUNKTE = 5000;
+export const ANSICHT_MIME = ['image/png', 'image/jpeg', 'image/webp'] as const;
 
 export interface MsKommentarStatusZeile {
   v: 1;
@@ -99,12 +119,75 @@ export interface MsKommentar extends MsKommentarZeile {
   antwort?: string;
   antwortVon?: string;
   gemeldetAn?: string[];
+  /** For a drawing: strokes and area in percent, computed from the vector (P1). */
+  zeichnungInfo?: { striche: number; x: [number, number]; y: [number, number] };
   /** Until when Joe may still take it back (null: not any more). */
   rueckgaengigBis: string | null;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+function ansichtOf(raw: unknown): KommentarAnsicht | null {
+  if (!isObj(raw) || typeof raw.id !== 'string' || !UUID_RE.test(raw.id)) return null;
+  if (typeof raw.mime !== 'string' || !raw.mime.length || raw.mime.length > 40) return null;
+  if (typeof raw.size !== 'number' || !Number.isInteger(raw.size) || raw.size < 0) return null;
+  return { id: raw.id, mime: raw.mime, size: raw.size };
+}
+
+/**
+ * A drawing as the server accepts it: strokes of flat [x0, y0, x1, y1, …] in 0…1 of the picture's natural size.
+ * At most 30 strokes, 600 points a stroke, 5000 points in all, each stroke at least 2 points; a value outside
+ * 0…1, a non-finite number or an odd count is refused, nothing is clipped. Values are rounded to 3 decimals.
+ */
+export function pruefeZeichnung(raw: unknown): { zeichnung: Zeichnung } | { fehler: string } {
+  if (!isObj(raw) || raw.v !== 1 || !Array.isArray(raw.striche))
+    return { fehler: 'zeichnung: {v:1, striche:[[x0,y0,x1,y1,…], …]}' };
+  if (!raw.striche.length) return { fehler: 'zeichnung: ohne Strich gibt es keine Zeichnung' };
+  if (raw.striche.length > ZEICHNUNG_MAX_STRICHE)
+    return { fehler: `zeichnung: höchstens ${ZEICHNUNG_MAX_STRICHE} Striche` };
+  let punkte = 0;
+  const striche: number[][] = [];
+  for (const [i, s] of raw.striche.entries()) {
+    if (!Array.isArray(s) || s.length % 2 !== 0)
+      return { fehler: `zeichnung: Strich ${i + 1} hat keine gerade Zahl von Werten` };
+    if (s.length < 4) return { fehler: `zeichnung: Strich ${i + 1} braucht mindestens 2 Punkte` };
+    if (s.length / 2 > ZEICHNUNG_MAX_PUNKTE_STRICH)
+      return { fehler: `zeichnung: Strich ${i + 1} hat mehr als ${ZEICHNUNG_MAX_PUNKTE_STRICH} Punkte` };
+    punkte += s.length / 2;
+    if (punkte > ZEICHNUNG_MAX_PUNKTE) return { fehler: `zeichnung: höchstens ${ZEICHNUNG_MAX_PUNKTE} Punkte` };
+    const out: number[] = [];
+    for (const v of s) {
+      if (!fin(v) || v < 0 || v > 1) return { fehler: `zeichnung: Strich ${i + 1}: Werte sind Zahlen von 0 bis 1` };
+      out.push(Math.round(v * 1000) / 1000);
+    }
+    striche.push(out);
+  }
+  return { zeichnung: { v: 1, striche } };
+}
+
+/** What a reader needs to place a drawing without seeing it: the number of strokes and the area in percent. */
+export function zeichnungInfo(z: Zeichnung): { striche: number; x: [number, number]; y: [number, number] } {
+  let x0 = 1;
+  let x1 = 0;
+  let y0 = 1;
+  let y1 = 0;
+  for (const s of z.striche)
+    for (let i = 0; i < s.length; i += 2) {
+      x0 = Math.min(x0, s[i]);
+      x1 = Math.max(x1, s[i]);
+      y0 = Math.min(y0, s[i + 1]);
+      y1 = Math.max(y1, s[i + 1]);
+    }
+  const p = (v: number) => Math.round(v * 100);
+  return { striche: z.striche.length, x: [p(x0), p(x1)], y: [p(y0), p(y1)] };
+}
+
+/** "2 Striche, Bereich x 40–62 %, y 10–35 %". */
+export function zeichnungText(z: Zeichnung): string {
+  const i = zeichnungInfo(z);
+  return `${i.striche} ${i.striche === 1 ? 'Strich' : 'Striche'}, Bereich x ${i.x[0]}–${i.x[1]} %, y ${i.y[0]}–${i.y[1]} %`;
+}
 
 function autorOf(raw: unknown): BoardAuthor | null {
   if (!isObj(raw) || typeof raw.session !== 'string' || typeof raw.name !== 'string') return null;
@@ -129,6 +212,11 @@ function ankerOf(raw: unknown): KommentarAnker | null {
   if (raw.bild !== undefined) {
     if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild)) return null;
     a.bild = raw.bild;
+  }
+  if (raw.bildRef !== undefined) {
+    const r = ansichtOf(raw.bildRef);
+    if (!r) return null;
+    a.bildRef = r;
   }
   return a;
 }
@@ -167,8 +255,14 @@ export function parseKommentarZeile(
       joe: raw.joe,
       quelle: raw.quelle === 'session' ? 'session' : 'board-klick',
     };
-    if (typeof raw.ansicht === 'string' && UUID_RE.test(raw.ansicht)) z.ansicht = raw.ansicht;
-    if (raw.zeichnung !== undefined) z.zeichnung = raw.zeichnung;
+    if (raw.ansicht !== undefined) {
+      const a = ansichtOf(raw.ansicht);
+      if (a) z.ansicht = a;
+    }
+    if (raw.zeichnung !== undefined) {
+      const zz = pruefeZeichnung(raw.zeichnung);
+      if ('zeichnung' in zz) z.zeichnung = zz.zeichnung;
+    }
     return z;
   }
   if (raw.art === 'kommentar-status') {
@@ -250,6 +344,7 @@ export function leiteKommentareAb(
       ...(s ? { statusAt: s.at } : {}),
       ...(a ? { antwort: a.text, antwortVon: a.autor.name } : {}),
       ...(an ? { gemeldetAn: an } : {}),
+      ...(k.zeichnung ? { zeichnungInfo: zeichnungInfo(k.zeichnung) } : {}),
       rueckgaengigBis:
         k.joe && k.typ !== 'hinweis' && !s && !hat && Number.isFinite(frist) && jetzt <= frist
           ? new Date(frist).toISOString()
@@ -394,8 +489,8 @@ export class MsKommentarStore {
     anker: KommentarAnker;
     autor: BoardAuthor;
     joe: boolean;
-    ansicht?: string;
-    zeichnung?: unknown;
+    ansicht?: KommentarAnsicht;
+    zeichnung?: Zeichnung;
   }): MsKommentarZeile {
     const why = textProblem(input.text, MAX_KOMMENTAR_CHARS, 'text');
     if (why) throw new BoardInputError(why);
@@ -469,6 +564,22 @@ export class MsKommentarStore {
     };
     this.anhaengen(input.projekt, input.key, z);
     return z;
+  }
+
+  /**
+   * The copies the comments of this milestone name as their view (also those of taken-back ones): they count as
+   * referenced, so the sweep never removes them (Z1).
+   */
+  ansichtIds(projekt: string, key: string): Set<string> {
+    const out = new Set<string>();
+    for (const z of this.slot(projekt, key).zeilen) if (z.art === 'kommentar' && z.ansicht) out.add(z.ansicht.id);
+    return out;
+  }
+
+  /** The copy a comment names as its view, for serving; null when none does. */
+  ansichtKopie(projekt: string, key: string, id: string): KommentarAnsicht | null {
+    for (const z of this.slot(projekt, key).zeilen) if (z.art === 'kommentar' && z.ansicht?.id === id) return z.ansicht;
+    return null;
   }
 
   /** Who was told about a comment (the stored line), or null when nobody was. */

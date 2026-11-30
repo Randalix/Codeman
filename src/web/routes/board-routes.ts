@@ -92,6 +92,7 @@ import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
 import { registerBoardPunktKommentarRoutes } from './board-punkt-kommentar-routes.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
+import { MsPending } from '../../board/board-ms-pending.js';
 import { registerBoardLevelkarteRoutes } from './board-levelkarte-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
 import { registerBoardPunkteRoutes } from './board-punkte-routes.js';
@@ -1810,11 +1811,14 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   if (deps.msInfo) {
     const msInfo = deps.msInfo;
     const kommentare = new MsKommentarStore((p, k) => msInfo.dateiPfad(p, k));
-    registerBoardMsRoutes(app, ctx, { ...deps, msInfo, kommentare, take: (key) => limiter.take(key), caller });
+    // ONE place knows what waits for an entry (a session's copies and Joe's drawing views): the sweep asks only there.
+    const pending = new MsPending(kommentare);
+    registerBoardMsRoutes(app, ctx, { ...deps, msInfo, kommentare, pending, take: (key) => limiter.take(key), caller });
     registerBoardPunktKommentarRoutes(app, ctx, {
       ...deps,
       msInfo,
       kommentare,
+      pending,
       take: (key) => limiter.take(key),
       caller,
     });

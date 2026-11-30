@@ -371,13 +371,14 @@ Object.assign(CodemanApp.prototype, {
       hinweis.textContent = m.hinweis ? `Hinweis des Agenten: ${m.hinweis}` : '';
       hinweis.hidden = !m.hinweis;
       akt.replaceChildren();
-      akt.hidden = !m.aktion;
-      if (m.aktion) {
-        const ab = boardEl('button', 'pb-btn', m.aktion.text);
+      const aktionen = m.aktionen ?? (m.aktion ? [m.aktion] : []);
+      akt.hidden = !aktionen.length;
+      for (const a of aktionen) {
+        const ab = boardEl('button', 'pb-btn', a.text);
         ab.type = 'button';
         ab.onclick = () => {
           this._boardCloseModal?.();
-          m.aktion.onClick();
+          a.onClick();
         };
         akt.append(ab);
       }
