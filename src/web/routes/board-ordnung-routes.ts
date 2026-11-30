@@ -99,7 +99,7 @@ const listbar = (k: BaumKnoten): boolean =>
 export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort, deps: OrdnungRouteDeps): void {
   const base = '/api/board/projekt/:projekt/ordnung';
   const limiter = deps.limiter ?? new BoardRateLimiter(300, 10 * 60_000);
-  /** Joe sorts in long runs: an own budget per way, Strg+Z free; a session pays as for every write. */
+  /** Joe sorts in long runs: an own budget per way, his first Strg+Z of a step free; a session pays as for every write. */
   const budget = (req: FastifyRequest, w: Wer, rueck: boolean): boolean =>
     'joe' in w
       ? rueck || limiter.take(`ordnung:browser-ui:${deps.klick(req).weg ?? 'lokal'}`)
@@ -282,14 +282,21 @@ export function registerBoardOrdnungRoutes(app: FastifyInstance, ctx: EventPort,
         return await nacheinander(p.key, async () => {
           const l = await lageVon(p);
           const r = tu({ p, w, l, body, params });
+          let frei = false;
           if (typeof body.rueck === 'string') {
-            const ziel = deps.ordnung.zeilen(p.key).find((z) => z.id === body.rueck);
+            const alle = deps.ordnung.zeilen(p.key);
+            const ziel = alle.find((z) => z.id === body.rueck);
             const mein = new Set(r.zeilen.flatMap((z) => beruehrt(z as OrdnungZeile)));
             if (!ziel || !beruehrt(ziel).some((x) => mein.has(x)))
               return fail(400, 'rueck: keine Zeile mit demselben Knoten');
+            // Free only for taking back one's own step once (review O1 K5); anything else pays.
+            const eigen =
+              'joe' in w
+                ? ziel.autor === null && ziel.klick?.quelle === 'browser-ui'
+                : ziel.autor?.session === w.session;
+            frei = eigen && !alle.some((z) => z.rueck === ziel.id);
           }
-          if (!budget(req, w, typeof body.rueck === 'string'))
-            return fail(429, 'Zu viele Schreibzugriffe, bitte kurz warten.');
+          if (!budget(req, w, frei)) return fail(429, 'Zu viele Schreibzugriffe, bitte kurz warten.');
           const ts = new Date().toISOString();
           const autor = 'joe' in w ? null : w.autor;
           const gruppe = typeof body.gruppe === 'string' ? body.gruppe : r.zeilen.length > 1 ? randomUUID() : undefined;

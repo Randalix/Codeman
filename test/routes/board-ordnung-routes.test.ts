@@ -305,6 +305,24 @@ describe('order layer (routes)', () => {
       ).toBe(200);
   });
 
+  it('review O1 K5: Strg+Z is free once for its own step; a second rueck on the same line pays', async () => {
+    const d = new OrdnungStore(dir);
+    const a = await anlegen('A', 'bereich:level');
+    await post('/platz', asUi, { knoten: ['punkt:lv-06', 'punkt:lv-07'], heimat: `ordner:${a}` });
+    const id = zeilen().at(-1).id;
+    // Use up Joe's order budget (300 per 10 minutes, already 2 used).
+    for (let i = 0; i < 298; i++)
+      expect(
+        (await post('/folge', asUi, { eltern: `ordner:${a}`, knoten: 'punkt:lv-07', index: i % 2 })).statusCode
+      ).toBe(200);
+    expect((await post('/folge', asUi, { eltern: `ordner:${a}`, knoten: 'punkt:lv-07', index: 0 })).statusCode).toBe(
+      429
+    );
+    expect((await post('/platz', asUi, { knoten: ['punkt:lv-07'], heimat: null, rueck: id })).statusCode).toBe(200);
+    expect((await post('/platz', asUi, { knoten: ['punkt:lv-07'], heimat: null, rueck: id })).statusCode).toBe(429);
+    expect(d.zeilen('neon').length).toBeGreaterThan(300);
+  });
+
   it('review O1 K2/K3: a folder whose only home is a conflict can be dissolved; wieder checks the name', async () => {
     const a = await anlegen('A', 'bereich:level');
     await post('/platz', asUi, { knoten: [`karte:${T1}`], heimat: `ordner:${a}` });
