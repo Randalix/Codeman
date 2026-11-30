@@ -1525,6 +1525,36 @@ export async function agentBoardWeitergeben(deps: AgentDeps, plan: string, an: s
   return BOARD_EXIT.ok;
 }
 
+/** Withdraw an approval request (owner of the card or the project's coordinator; BK 30.11.). */
+export async function agentBoardZurueckziehen(
+  deps: AgentDeps,
+  ziel: string,
+  grund: string | undefined
+): Promise<number> {
+  const id = ziel.trim().toLowerCase();
+  if (!/^[0-9a-f-]{8,36}$/.test(id))
+    return failWith(deps, 'ziel: Karten- oder Anfrage-Id, mindestens 8 Zeichen', BOARD_EXIT.refused);
+  const g = (grund ?? '').trim();
+  if (!g) return failWith(deps, '--grund: warum die Anfrage zurückgezogen wird (ein Satz)', BOARD_EXIT.refused);
+  if (g.length > 500) return failWith(deps, '--grund: höchstens 500 Zeichen', BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: '/api/board/zurueckziehen',
+    body: { ziel: id, grund: g },
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { id: string; task: string; anfrage: string; posted: { to: string; ok: boolean }[] };
+  if (deps.json) deps.io.out(JSON.stringify(d));
+  else {
+    const n = d.posted.filter((p) => p.ok).length;
+    out(
+      deps,
+      `ok Anfrage ${d.anfrage.slice(0, 8)} auf Karte ${d.task.slice(0, 8)} zurückgezogen (Ereignis ${d.id.slice(0, 8)}); ${n ? `${n} Mailbox-Post${n === 1 ? '' : 's'}` : 'kein Mailbox-Post'}`
+    );
+  }
+  return BOARD_EXIT.ok;
+}
+
 /** Move a card to another project folder (coordinator of the target, or Joe in the board). */
 export async function agentBoardProjekt(deps: AgentDeps, task: string, nach: string): Promise<number> {
   const n = nach.trim();
@@ -2589,6 +2619,17 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--json', 'Machine-readable output')
     .action((plan: string, an: string, opts: { json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardWeitergeben(deps, plan, an))
+    );
+
+  board
+    .command('zurueckziehen <ziel>')
+    .description(
+      "Withdraw an approval request: <ziel> is a request id (any card) or a card (its open request). Only the card's owner or the project's coordinator. It stays in the log, marked; Joe no longer sees it waiting. The owner and the asker get one mailbox line"
+    )
+    .requiredOption('--grund <text>', 'Why (one sentence, ≤ 500)')
+    .option('--json', 'Machine-readable output')
+    .action((ziel: string, opts: { grund?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardZurueckziehen(deps, ziel, opts.grund))
     );
 
   board

@@ -68,20 +68,19 @@ export function wer(e: { autor: BoardAuthor | null; klick?: { quelle?: string } 
 }
 
 /**
- * The tail of every mailbox line about a board event: where it came from. Joe only by the UI's
- * own marking; the marking is an assertion, never proof (and never Joe's word for a gate).
+ * The tail of every mailbox line about a board event: where it came from, in one fixed wording
+ * (GF 30.11.): Joe only by the UI's own marking (an assertion, not proof).
  */
+/** The one hint about gates a click line may carry (GF 30.11.): board clicks count, these do not. */
+export const KONSOLE_HINWEIS = 'Merge main, Play, Löschen nur an der Konsole';
+
 export function herkunft(e: {
   autor?: BoardAuthor | null;
   klick?: { quelle?: string; weg?: string } | null;
   quelle?: string;
 }): string {
-  if (e.autor) return `Herkunft Session ${e.autor.name}`;
-  const quelle = e.quelle ?? e.klick?.quelle;
-  const weg = e.klick?.weg ? ` · ${e.klick.weg}` : '';
-  return quelle === 'browser-ui'
-    ? `Herkunft browser-ui${weg} (Angabe, kein Beweis)`
-    : `Herkunft über API, nicht Joe${weg}`;
+  if (e.autor) return `Herkunft: Session ${e.autor.name}`;
+  return (e.quelle ?? e.klick?.quelle) === 'browser-ui' ? 'Herkunft: Joe (Browser)' : 'Herkunft: nicht Joe (API)';
 }
 
 /** Every comment on a card, oldest first, with answers, delivery and status. */

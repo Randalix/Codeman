@@ -1010,6 +1010,7 @@ Object.assign(CodemanApp.prototype, {
       if (anm) nb.append(boardEl('span', 'pb-anm-n', `💬 ${anm}`));
       if (n.warn) nb.append(boardEl('span', null, `⚠ ${n.warn}`));
       if (n.ersetzt) nb.append(boardEl('span', 'pb-pill', 'ersetzt'));
+      if (n.zurueckgezogen) nb.append(boardEl('span', 'pb-pill', 'zurückgezogen'));
       if (n.neuSeitAnfrage) nb.append(boardEl('span', 'pb-pill wait', 'neu seit Anfrage'));
       if (n.fixSeitAnfrage) nb.append(boardEl('span', 'pb-pill warn', 'Fix nach der Anfrage'));
       for (const ub of [n.joeUebersteuert, n.anfrage?.uebersteuert]) {
@@ -1174,13 +1175,7 @@ Object.assign(CodemanApp.prototype, {
 
     if (n.autor) box.append(boardEl('p', 'pb-note', 'Agenten-Eintrag. Zählt nie als Joes Wort.'));
     if (n.state === 'ok') {
-      box.append(
-        boardEl(
-          'p',
-          'pb-note src',
-          'Board-Abnahme – keine Freigabe für Merge/Deploy/Löschen. Die laufen nur über die Konsole.'
-        )
-      );
+      box.append(boardEl('p', 'pb-note src', 'Board-Abnahme. Merge main, Play und Löschen nur an der Konsole.'));
     }
     if (n.state === 'bad')
       box.append(
@@ -1263,7 +1258,7 @@ Object.assign(CodemanApp.prototype, {
         boardEl(
           'p',
           'pb-note',
-          'Ein Board-Klick ist eine Abnahme wie auf der Abnahmeseite, keine Freigabe für Merge, Deploy oder Löschen. Die Herkunft (Board oder API) wird als Angabe gespeichert, nicht als Beweis.'
+          'Ein Board-Klick ist eine Abnahme wie auf der Abnahmeseite. Merge main, Play und Löschen nur an der Konsole. Die Herkunft (Board oder API) wird als Angabe gespeichert, nicht als Beweis.'
         )
       );
     }
@@ -1282,6 +1277,14 @@ Object.assign(CodemanApp.prototype, {
     box.append(boardEl('p', 'pb-alabel', 'Was du tun sollst'), boardEl('p', 'pb-frage', a.frage));
     if (n.ersetzt)
       box.append(boardEl('p', 'pb-note', 'Ersetzt durch eine neuere Anfrage. Die Knöpfe gelten der neuesten.'));
+    if (n.zurueckgezogen)
+      box.append(
+        boardEl(
+          'p',
+          'pb-note',
+          `Zurückgezogen von ${n.zurueckgezogen.von ?? 'einer Session'}: ${n.zurueckgezogen.grund}. Hier ist nichts mehr zu tun.`
+        )
+      );
     if (n.fixSeitAnfrage)
       box.append(
         boardEl(
@@ -1385,7 +1388,7 @@ Object.assign(CodemanApp.prototype, {
       return false;
     }
     const owner = b.detail?.card.owner?.name ?? 'den Zuständigen';
-    if (art === 'abnahme') this._boardToast('Abgenommen (Board). Keine Freigabe für Merge/Deploy/Löschen.');
+    if (art === 'abnahme') this._boardToast('Abgenommen.');
     else if (body.data.cc?.ok) this._boardToast(`Zurück an ${owner}. Owner nicht wach: Kopie an den Koordinator.`);
     else if (body.data.posted?.ok) this._boardToast(`Zurück an ${owner}. Der Grund steht in der Mailbox.`);
     else this._boardToast('Nachbessern gespeichert. Kein Mailbox-Post: keine passende Codeman-Session.');

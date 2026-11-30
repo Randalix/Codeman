@@ -59,7 +59,7 @@ export const AGENT_STATIONS = ['ursache', 'befund', 'fix', 'beleg', 'notiz'] as 
 /** Stations only the board's clicks write (browser): decisions, drafts and assignments. */
 export const CLICK_STATIONS = ['abnahme', 'nachbessern', 'plan', 'zuweisung'] as const;
 /** Stations with their own route or writer: an agent's acceptance, the server's reminder. */
-export const SYSTEM_STATIONS = ['annahme', 'erinnerung', 'anfrage'] as const;
+export const SYSTEM_STATIONS = ['annahme', 'erinnerung', 'anfrage', 'zurueckgezogen'] as const;
 /**
  * Annotations on a card (board-comments.ts): a comment (Joe's click or an agent's CLI call), an
  * answer and "done" for one, and the server's delivery and "seen" records. They never make a
@@ -1116,6 +1116,8 @@ export class BoardStore {
       throw new BoardInputError('entscheidung needs its options');
     if (input.station === 'entschieden' && (!entry.wahl || !input.ref))
       throw new BoardInputError('entschieden needs the choice and the decision');
+    if (input.station === 'zurueckgezogen' && (!input.ref || !input.autor))
+      throw new BoardInputError('zurueckgezogen needs the request and a session');
     if (input.plan !== undefined) {
       const p = normalizePlan(input.plan);
       if ('error' in p) throw new BoardInputError(p.error);

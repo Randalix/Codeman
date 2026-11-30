@@ -195,6 +195,7 @@ const KARTEN_STATIONEN = new Set([
   'abnahme',
   'nachbessern',
   'entschieden',
+  'zurueckgezogen',
   'erledigt',
   'kommentar',
   'antwort',

@@ -269,7 +269,7 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /**
-   * After an answer: the card slides away, the list reloads and the next one moves up. `task` is
+   * After an answer: no animation (Joe, 30.11.), the list reloads and shows the new state. `task` is
    * the card the answer was given on: if the board moved on meanwhile (a reload picked the next
    * card), nothing is sent. Returns false when nothing was saved.
    */
@@ -279,13 +279,10 @@ Object.assign(CodemanApp.prototype, {
       this._boardRenderFuer();
       return false;
     }
-    const el = document.querySelector('#pbFuer .pb-fuer-card');
-    el?.classList.add('weg');
     const was = this._board.fuerOpen;
     this._board.fuerOpen = null;
     const ok = await fn();
     if (ok === false) {
-      el?.classList.remove('weg');
       this._board.fuerOpen = was;
       this._boardRenderFuer();
     }
@@ -427,7 +424,7 @@ Object.assign(CodemanApp.prototype, {
       boardEl(
         'p',
         'pb-note',
-        `Anfrage von ${c.owner?.name ?? 'dem Agenten'}. Die Abnahme gilt nur für dieses Bild oder Video, keine Freigabe für Merge, Deploy oder Löschen.`
+        `Anfrage von ${c.owner?.name ?? 'dem Agenten'}. Merge main, Play und Löschen nur an der Konsole.`
       )
     );
     if (n.anfrage?.technik) body.append(boardEl('p', 'pb-technik', `Technik: ${n.anfrage.technik}`));

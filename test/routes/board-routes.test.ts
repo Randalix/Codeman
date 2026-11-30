@@ -355,7 +355,7 @@ describe('board routes', () => {
     expect(r.json().data).toMatchObject({ art: 'abnahme', quelle: 'browser-ui', category: 'ok' });
     const e = h.store.read(T1).at(-1)!;
     expect(e).toMatchObject({ station: 'abnahme', autor: null, ort: 'Board (Kopfzeile)', anfrageId: anfrage });
-    expect(e.text).toMatch(/keine Freigabe für Merge\/Deploy\/Löschen/);
+    expect(e.text).toBe('Board-Abnahme (Merge main, Play, Löschen nur an der Konsole)');
     expect(e.klick).toMatchObject({ quelle: 'browser-ui', ua: 'TestBrowser/1' });
     expect(typeof e.klick?.ip).toBe('string');
     // Spieltest 1: an approval reaches the owner too, with its event id and origin.
@@ -367,9 +367,7 @@ describe('board routes', () => {
     expect(mail).toMatch(
       new RegExp(`^\\[Board-Klick\\] Abgenommen: Task 3f2a91c0.*\\(Ereignis ${e.id.slice(0, 8)}\\)$`, 'm')
     );
-    expect(mail).toMatch(
-      /Herkunft browser-ui · \S+ \(Angabe, kein Beweis\); keine Freigabe für Merge\/Deploy\/Löschen/
-    );
+    expect(mail).toMatch(/Herkunft: Joe \(Browser\); Merge main, Play, Löschen nur an der Konsole\./);
     const again = await h.app.inject({
       method: 'POST',
       url: '/api/board/3f2a/klick',
@@ -441,9 +439,88 @@ describe('board routes', () => {
     const lines = agentInbox.unseen(AGENT).map((m) => m.text);
     expect(lines.filter((t) => t.startsWith('[Board-Klick] Nachbessern'))).toHaveLength(2);
     for (const t of lines.filter((x) => x.startsWith('[Board-Klick]'))) {
-      expect(t).toContain('Herkunft über API, nicht Joe');
+      expect(t).toContain('Herkunft: nicht Joe (API)');
       expect(t).not.toContain('browser-ui');
     }
+  });
+
+  describe('zurueckziehen (BK 30.11.)', () => {
+    const OTHER = 'cccccccc-3333-4333-8333-333333333333';
+    const zurueck = (ziel: string, grund: unknown = 'Anfrage ungültig', headers: Record<string, string> = asAgent) =>
+      h.app.inject({ method: 'POST', url: '/api/board/zurueckziehen', headers, payload: { ziel, grund } });
+    const detail = async () => (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+    const sessionAs = (id: string, name: string) => {
+      const base = h.ctx.sessions.get(AGENT) as unknown as Record<string, unknown>;
+      h.ctx.sessions.set(id, { ...base, id, name } as never);
+      return { 'x-codeman-parent-session': id };
+    };
+
+    it('the owner withdraws the open request by card: logged, marked, nothing waits; the coordinator hears it', async () => {
+      const a = await fill();
+      expect((await detail()).card.wartet).toMatchObject({ art: 'abnahme', id: a });
+      const r = await zurueck('3f2a91c0');
+      expect(r.statusCode).toBe(200);
+      expect(r.json().data).toMatchObject({ task: T1, anfrage: a, posted: [{ to: KOORD, ok: true }] });
+      const d = await detail();
+      expect(d.card.wartet).toBe(null);
+      expect(d.flow.waitNodeId).toBe(null);
+      const n = d.flow.nodes.find((x: { id: string }) => x.id === a);
+      expect(n.zurueckgezogen).toMatchObject({ grund: 'Anfrage ungültig', von: 'welt-w2' });
+      expect(n.state).toBeUndefined();
+      const e = h.store.read(T1).at(-1)!;
+      expect(e).toMatchObject({
+        station: 'zurueckgezogen',
+        ref: a,
+        text: 'Anfrage ungültig',
+        autor: { session: AGENT },
+      });
+      const line = agentInbox.unseen(KOORD).at(-1)!.text;
+      expect(line).toMatch(
+        new RegExp(
+          `^\\[Board-Zurückgezogen\\] Anfrage ${a.slice(0, 8)} auf Task 3f2a91c0 „Kegel-Ringe“ \\(Ereignis ${e.id.slice(0, 8)}\\): Anfrage ungültig \\| Herkunft: Session welt-w2$`
+        )
+      );
+      // A board click can no longer decide it; a second withdraw is a conflict.
+      const k = await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/klick',
+        headers: asUi,
+        payload: { art: 'abnahme', anfrage: a },
+      });
+      expect(k.statusCode).toBe(409);
+      expect((await zurueck(a)).statusCode).toBe(409);
+    });
+
+    it('by request id: an older, replaced request is marked without touching the open newer one', async () => {
+      const a1 = await fill();
+      const a2 = await ask('Kegel neu', 'Jetzt weg?');
+      const koord = sessionAs(KOORD, 'gf');
+      const r = await zurueck(a1.slice(0, 8), 'alte Runde', koord);
+      expect(r.statusCode).toBe(200);
+      // The coordinator withdrew: the owner and the asker (one session here) hear it.
+      expect(r.json().data.posted).toEqual([{ to: AGENT, ok: true }]);
+      const d = await detail();
+      expect(d.flow.waitNodeId).toBe(a2);
+      expect(d.flow.nodes.find((x: { id: string }) => x.id === a1).zurueckgezogen).toMatchObject({ von: 'gf' });
+    });
+
+    it('refuses: no session (a board click), someone else, a decided request, no open request, unknown, bad reason', async () => {
+      const a = await fill();
+      expect((await zurueck(a, 'x', asUi)).statusCode).toBe(403);
+      expect((await zurueck(a, 'x', sessionAs(OTHER, 'fremd-w9'))).statusCode).toBe(403);
+      expect((await zurueck(a, '')).statusCode).toBe(400);
+      expect((await zurueck('zz')).statusCode).toBe(400);
+      expect((await zurueck('99999999')).statusCode).toBe(404);
+      await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/klick',
+        headers: asUi,
+        payload: { art: 'abnahme', anfrage: a },
+      });
+      expect((await zurueck(a)).json().error).toMatch(/schon entschieden/);
+      expect((await zurueck('3f2a91c0')).json().error).toMatch(/keine offene Abnahme-Anfrage/);
+      expect(h.store.read(T1).some((e) => e.station === 'zurueckgezogen')).toBe(false);
+    });
   });
 
   it('click: rework needs a reason and posts it to the owner mailbox, marked as board click', async () => {
@@ -863,7 +940,7 @@ describe('board decisions (entscheidung)', () => {
       `[Board-Entscheidung] 3f2a91c0 Welche Farbe soll der Himmel nachts haben?: b) Schwarz mit Sternen (Ereignis ${h.store
         .read(T1)
         .find((e) => e.station === 'entschieden')!
-        .id.slice(0, 8)}; nie Joes Wort für Gates) | Herkunft browser-ui · lokal (Angabe, kein Beweis)`
+        .id.slice(0, 8)}) | Herkunft: Joe (Browser)`
     );
     d = await detail();
     expect(d.card.entscheidungenOffen).toBe(1);

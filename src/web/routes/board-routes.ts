@@ -50,6 +50,7 @@ import {
   MAX_ANHANG_BYTES,
   MAX_JOE_TITLE_CHARS,
   MAX_KARTE_BYTES,
+  NO_FLOW_STATION_SET,
   normalizeTeile,
   sniffOk,
   textProblem,
@@ -62,6 +63,7 @@ import { sendFileBody } from './file-routes.js';
 import { anfrageProblem, jargonIn, MAX_FRAGE_CHARS } from '../../board/joe-text.js';
 import { deriveDecisions } from '../../board/board-decisions.js';
 import type {
+  BoardCard,
   BoardDetail,
   BoardList,
   BoardService,
@@ -82,7 +84,7 @@ import type { InboxNudger } from '../inbox-nudger.js';
 import { registerBoardPlanRoutes } from './board-plan-routes.js';
 import { registerBoardCommentRoutes } from './board-comment-routes.js';
 import { JoeBilder, bilderZeile, registerJoeBildRoute } from './board-joe-bild.js';
-import { herkunft } from '../../board/board-comments.js';
+import { herkunft, KONSOLE_HINWEIS } from '../../board/board-comments.js';
 import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
@@ -454,6 +456,116 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
   });
 
+  // Withdraw an approval request (`board zurueckziehen <karte|anfrage> --grund`, BK 30.11.): by the
+  // card's owner or the project's coordinator, never by a board click. The request stays in the log,
+  // marked; an open one stops waiting for Joe. The target is a request id (any card), else a card
+  // (its open request). A decided or already withdrawn request is a conflict.
+  app.post('/api/board/zurueckziehen', async (req, reply) => {
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'withdrawing comes from a Codeman session (codeman agent board zurueckziehen)'
+      );
+    }
+    const body = (req.body ?? {}) as { ziel?: unknown; grund?: unknown };
+    const key = typeof body.ziel === 'string' ? body.ziel.trim().toLowerCase() : '';
+    if (!/^[0-9a-f-]{8,36}$/.test(key)) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'ziel must be a card or request id (8-36 hex)');
+    }
+    const grund = typeof body.grund === 'string' ? body.grund.trim() : body.grund;
+    const why = textProblem(grund, 500, 'grund');
+    if (why) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, why);
+    }
+    await deps.service.snapshot();
+    const all = deps.service.cardsNow();
+    const perAnfrage = all.flatMap(({ card, entries }) =>
+      entries.filter((e) => e.station === 'anfrage' && e.id.startsWith(key)).map((e) => ({ card, entries, id: e.id }))
+    );
+    const perKarte = all.filter(({ card }) => card.task.startsWith(key));
+    if (perAnfrage.length + perKarte.length !== 1) {
+      const many = perAnfrage.length + perKarte.length > 1;
+      reply.code(many ? 409 : 404);
+      return createErrorResponse(
+        many ? ApiErrorCode.CONFLICT : ApiErrorCode.NOT_FOUND,
+        many
+          ? 'mehrdeutig: die Id passt auf mehrere Karten oder Anfragen'
+          : 'keine Karte und keine Anfrage mit dieser Id'
+      );
+    }
+    let hit: { card: BoardCard; entries: BoardEntry[]; id: string };
+    if (perAnfrage.length) hit = perAnfrage[0];
+    else {
+      const { card, entries } = perKarte[0];
+      const open = deriveFlow(entries.filter((e) => !NO_FLOW_STATION_SET.has(e.station))).waitNodeId;
+      if (!open) {
+        reply.code(409);
+        return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Karte hat keine offene Abnahme-Anfrage');
+      }
+      hit = { card, entries, id: open };
+    }
+    const { card, id } = hit;
+    // Only the owner or the project's coordinator withdraws.
+    const owner = card.owner?.session ?? null;
+    const koord = deps.koordinator?.(cardProjekt(card)) ?? null;
+    if (from !== owner?.id && from !== koord?.id) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'zurückziehen dürfen nur der Owner der Karte und der Koordinator des Projekts'
+      );
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    // Re-check on the stored lines without an await before the append.
+    const now = deps.store.read(card.task);
+    const anfrage = now.find((e) => e.id === id);
+    if (now.some((e) => (e.station === 'abnahme' || e.station === 'nachbessern') && e.anfrageId === id)) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Anfrage ist schon entschieden');
+    }
+    if (now.some((e) => e.station === 'zurueckgezogen' && e.ref === id)) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'diese Anfrage ist schon zurückgezogen');
+    }
+    const session = ctx.sessions.get(from);
+    const autor = {
+      session: from,
+      name: session?.name ?? from.slice(0, 8),
+      ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+    };
+    try {
+      const { entry } = deps.store.append({
+        task: card.task,
+        station: 'zurueckgezogen',
+        text: grund as string,
+        ref: id,
+        autor,
+      });
+      // The owner and the asker hear it (not the caller itself); nobody else left → the coordinator.
+      const titel = card.twMissing ? '' : ` „${card.title}“`;
+      const line =
+        `[Board-Zurückgezogen] Anfrage ${id.slice(0, 8)} auf Task ${card.task.slice(0, 8)}${titel} ` +
+        `(Ereignis ${entry.id.slice(0, 8)}): ${oneLineText(grund as string, 300)} | ${herkunft(entry)}`;
+      const an = new Set<string>();
+      if (owner && owner.status !== 'gone') an.add(owner.id);
+      if (anfrage?.autor?.session) an.add(anfrage.autor.session);
+      an.delete(from);
+      if (!an.size && koord && koord.id !== from) an.add(koord.id);
+      const posted = [...an].map((to) => postTo(to, line, deps));
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+      return { success: true, data: { id: entry.id, task: card.task, anfrage: id, posted } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
   // A decision an agent asks Joe (`board entscheidung`): one question, 2-6 options (one may be
   // recommended), optional pictures. Several may be open per card; the card waits for Joe.
   app.post('/api/board/:task/entscheidung', async (req, reply) => {
@@ -639,7 +751,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         return one.length > n ? `${one.slice(0, n - 1)}…` : one;
       };
       const antwort = option ? `${option.key}) ${flat(option.text, 200)}` : `Anderes: ${flat(own, 500)}`;
-      const line = `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Ereignis ${entry.id.slice(0, 8)}; nie Joes Wort für Gates) | ${herkunft(entry)}`;
+      const line = `[Board-Entscheidung] ${card.task.slice(0, 8)} ${flat(d.frage, 80)}: ${antwort} (Ereignis ${entry.id.slice(0, 8)}) | ${herkunft(entry)}`;
       // The owner hears it; the asker too when it is someone else or the owner's session is gone.
       const owner = card.owner?.session;
       const to = owner && owner.status !== 'gone' ? owner.id : null;
@@ -1154,7 +1266,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       const { entry } = deps.store.append({
         task: card.task,
         station: body.art,
-        text: body.art === 'abnahme' ? 'Board-Abnahme – keine Freigabe für Merge/Deploy/Löschen' : grund,
+        text: body.art === 'abnahme' ? `Board-Abnahme (${KONSOLE_HINWEIS})` : grund,
         autor: null,
         ort,
         klick: {
@@ -1197,7 +1309,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           body.art === 'nachbessern'
             ? `[Board-Klick] Nachbessern für Task ${card.task.slice(0, 8)}${titel} (${ereignis}): ${grund}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`
             : `[Board-Klick] Abgenommen: Task ${card.task.slice(0, 8)}${titel} (${ereignis})${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`;
-        const tail = `${herkunft(entry)}; keine Freigabe für Merge/Deploy/Löschen. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
+        const tail = `${herkunft(entry)}; ${KONSOLE_HINWEIS}. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
         const owner = card.owner?.session;
         if (owner) posted = postTo(owner.id, head + `(${tail})`, deps);
         // A sleeping, gone or session-less owner would leave Joe's reason unnoticed: copy the coordinator.
@@ -1279,6 +1391,12 @@ export interface PostResult {
   to: string;
   ok: boolean;
   reason?: string;
+}
+
+/** A reason on one line, shortened with an ellipsis. */
+function oneLineText(t: string, n: number): string {
+  const one = t.replace(/\s+/g, ' ').trim();
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one;
 }
 
 export function postTo(to: string, text: string, deps: BoardRouteDeps): PostResult {

@@ -56,6 +56,8 @@ export interface FlowNode {
   joeUebersteuert?: string[];
   /** A request a newer one replaced (no buttons; stays in the history). */
   ersetzt?: boolean;
+  /** A request its owner or the coordinator withdrew (`board zurueckziehen`): no buttons, nothing waits. */
+  zurueckgezogen?: { grund: string; von: string | null; ts: string };
   /** A beleg or fix written while a request was open. */
   neuSeitAnfrage?: boolean;
   /** An open request with a fix written after it: the pictures may show the old state. */
@@ -219,6 +221,16 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
       nodes.push(node);
       openReq = node;
       roundApproved = false;
+      continue;
+    }
+    if (e.station === 'zurueckgezogen') {
+      // A withdrawn request stays in the history, marked; an open one stops waiting.
+      const req = e.ref ? nodes.find((n) => n.id === e.ref && n.station === 'abnahme' && n.anfrage) : undefined;
+      if (req && !req.zurueckgezogen) {
+        req.zurueckgezogen = { grund: e.text, von: e.autor?.name ?? null, ts: e.ts };
+        delete req.state;
+        if (openReq === req) openReq = null;
+      }
       continue;
     }
     if (e.station === 'nachbessern' || e.station === 'abnahme') {

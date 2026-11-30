@@ -42,6 +42,7 @@ import {
 import { deriveFlow, type Flow } from '../../board/board-flow.js';
 import type { BoardCard, BoardSessionView } from '../../board/board-service.js';
 import { sessionView } from '../../board/board-wiring.js';
+import { herkunft, KONSOLE_HINWEIS } from '../../board/board-comments.js';
 import {
   BOARD_UPDATED_EVENT,
   clickOrigin,
@@ -422,10 +423,7 @@ export function registerBoardPlanRoutes(
         klick: origin(req),
         an: { session: to.id, name: to.name },
       });
-      const text = auftragText(
-        d,
-        `(Zuweisung per Board, Herkunft ${entry.klick?.quelle} (Angabe, kein Beweis). Ein normaler Auftrag, kein Joe-Wort für Merge/Deploy/Löschen.)`
-      );
+      const text = auftragText(d, `(Zuweisung per Board. ${herkunft(entry)}. ${KONSOLE_HINWEIS}.)`);
       const posted = postTo(to.id, text, deps);
       let cc: PostResult | null = null;
       // The copy stays inside the card's project: its gf or coordinator, never another project's.
@@ -523,7 +521,7 @@ export function registerBoardPlanRoutes(
       });
       const text = auftragText(
         d,
-        `(Weitergegeben von ${name} per Board. Ein normaler Auftrag, kein Joe-Wort für Merge/Deploy/Löschen.)`
+        `(Weitergegeben von ${name} per Board. Herkunft: Session ${name}. ${KONSOLE_HINWEIS}.)`
       );
       const posted = postTo(to.id, text, deps);
       let cc: PostResult | null = null;

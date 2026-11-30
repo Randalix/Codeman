@@ -497,6 +497,7 @@ describe('agent board commands', () => {
       'zeige',
       'projekt',
       'weitergeben',
+      'zurueckziehen',
       'annehmen',
       'ursache',
       'befund',

@@ -218,7 +218,7 @@ describe('board plan phase', () => {
     const text = agentInbox.unseen(KOORD)[0].text;
     expect(text).toContain('[Board-Auftrag]');
     expect(text).toContain(`codeman agent board annehmen ${id.slice(0, 8)}`);
-    expect(text).toContain('kein Joe-Wort');
+    expect(text).toContain('Herkunft: Joe (Browser). Merge main, Play, Löschen nur an der Konsole.');
     const direct = await h.app.inject({
       method: 'POST',
       url: `/api/board/${id}/zuweisen`,
@@ -288,7 +288,7 @@ describe('board plan phase', () => {
     const text = agentInbox.unseen(LEAD)[0].text;
     expect(text).toContain(`codeman agent board annehmen ${id.slice(0, 8)}`);
     expect(text).toContain('Weitergegeben von koord');
-    expect(text).toContain('kein Joe-Wort');
+    expect(text).toContain('Herkunft: Session koord. Merge main, Play, Löschen nur an der Konsole.');
     expect((await geben('verkehr')).statusCode).toBe(409); // already assigned to that lead
     // Not a lead of the project (an ordinary session), an area without a lead, nobody by that name.
     expect((await geben(AGENT)).statusCode).toBe(409);

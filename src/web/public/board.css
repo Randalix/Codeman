@@ -1270,17 +1270,7 @@
   border-radius: 16px;
   overflow: hidden;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .pb-fuer-card {
-    transition:
-      transform 0.3s,
-      opacity 0.3s;
-  }
-}
-.pb-fuer-card.weg {
-  transform: translateX(-60px) rotate(-2deg);
-  opacity: 0;
-}
+/* No animation after approving or sending back (Joe, 30.11.): the board shows the new state at once. */
 .pb-fuer-fertig {
   text-align: center;
   padding: 80px 20px;
