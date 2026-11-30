@@ -31,7 +31,7 @@ import { KEY_RE } from '../../board/board-projects.js';
 import { PUNKT_KEY_RE, startPunkte } from '../../board/board-punkte.js';
 import { MAX_MS_BYTES, MS_FELDER_LEVEL, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
 import { OHNE } from '../../board/board-paths.js';
-import { STANDARD_SEITE } from '../../board/board-seite.js';
+import { LEVEL_PUNKT_RE, seiteFuer } from '../../board/board-seite.js';
 import {
   KOMMENTAR_TYPEN,
   MAX_KOMMENTAR_CHARS,
@@ -209,9 +209,11 @@ export function registerBoardPunktKommentarRoutes(
   };
 
   /**
-   * What a point's comments may name, from its page type (B2, only checked when WRITING): a level page keeps its three
-   * kinds; a block page bears `bild` when its page has a `bilder` block and `merkmal` when it has `merkmale`, and the
-   * fields are the area's (the union of the blocks' `felder`, all of them when one block names none).
+   * What a point's comments may name, from its page (B2, G1; only checked when WRITING): `seiteFuer` says which page the
+   * point has. `karte` and `konzept` need their block AND a level number in the key (`lv-NN`: a collection point such as
+   * `lv-11-14` has no map, whatever its area says); `bild` needs a `bilder` block, `merkmal` a `merkmale` block. The
+   * fields are the area's (the union of the blocks' `felder`, all of them when one block names none). A picture may carry
+   * a place (`m`) only on a page with a `karte` block.
    */
   const seiteDes = (p: KommentarPunkt) => {
     const bereich = deps.service
@@ -219,17 +221,20 @@ export function registerBoardPunktKommentarRoutes(
       .list.find((x) => x.key === p.projekt)
       ?.bereiche.find((b) => b.key === p.bereich);
     const felder = bereich?.steckbriefFelder ?? MS_FELDER_LEVEL;
-    const seite = bereich?.seite ?? STANDARD_SEITE;
+    const seite = seiteFuer(p.key, bereich?.seite ?? null);
+    const hat = (b: string) => seite.some((a) => a.baustein === b);
+    const levelNr = LEVEL_PUNKT_RE.test(p.key);
     const bloecke = seite.filter((a) => a.baustein === 'merkmale');
     const alle = bloecke.some((b) => !b.felder);
     const namen = new Set(bloecke.flatMap((b) => b.felder ?? []));
     return {
-      teile: (p.art === 'level'
-        ? ['karte', 'bild', 'konzept']
-        : [
-            ...(seite.some((a) => a.baustein === 'bilder') ? ['bild'] : []),
-            ...(bloecke.length ? ['merkmal'] : []),
-          ]) as AnkerTeil[],
+      teile: [
+        ...(hat('karte') && levelNr ? ['karte'] : []),
+        ...(hat('bilder') ? ['bild'] : []),
+        ...(hat('konzept') && levelNr ? ['konzept'] : []),
+        ...(bloecke.length ? ['merkmal'] : []),
+      ] as AnkerTeil[],
+      bildMitStelle: hat('karte'),
       merkmale: bloecke.length
         ? felder.filter((f) => alle || namen.has(f.key)).map((f) => ({ key: f.key, label: f.label }))
         : [],
@@ -293,7 +298,7 @@ export function registerBoardPunktKommentarRoutes(
       teile: teileNeuesteZuerst(entries),
       // The concept belongs to a level page only.
       ...(teil === 'konzept' ? { konzept: geltendesKonzept(ms.readKonzept(p.projekt, p.key)) } : {}),
-      art: p.art,
+      bildMitStelle: seite.bildMitStelle,
       merkmale: seite.merkmale,
     });
     if ('fehler' in a)
