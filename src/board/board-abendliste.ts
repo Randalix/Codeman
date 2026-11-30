@@ -26,6 +26,7 @@ import type { BoardEntry, BoardStore } from './board-store.js';
 import type { BoardConfig } from './tw-source.js';
 import type { KlickWeg } from './board-leitplanke.js';
 import { bilderPfade } from './board-comments.js';
+import type { StimmtZeile } from './board-punkte.js';
 
 /** The push event key (a key of the server's PUSH_EVENT_MAP). */
 export const ABENDLISTE_EVENT = 'board:abendliste';
@@ -105,6 +106,45 @@ export function sammleKlicks(store: BoardStore, von: Date, bis: Date): KlickEint
   return out.sort((a, b) => a.ts.localeCompare(b.ts) || a.task.localeCompare(b.task));
 }
 
+/** A "Stimmt so" click on a topic's text, for the evening list. */
+export interface StimmtEintrag {
+  projekt: string;
+  knoten: string;
+  /** The topic's name. */
+  name: string;
+  ts: string;
+  quelle: 'browser-ui';
+  weg?: KlickWeg;
+}
+
+/**
+ * Every "Stimmt so" with `von < ts <= bis` over the given projects, oldest first. `zeilen` are
+ * the lines that count (written by Joe's browser click); a line without that origin is skipped here too.
+ */
+export function sammleStimmt(
+  projekte: readonly { projekt: string; zeilen: readonly StimmtZeile[]; name: (knoten: string) => string }[],
+  von: Date,
+  bis: Date
+): StimmtEintrag[] {
+  const out: StimmtEintrag[] = [];
+  for (const p of projekte) {
+    for (const z of p.zeilen) {
+      if (z.quelle !== 'browser-ui') continue;
+      const t = Date.parse(z.ts);
+      if (!(t > von.getTime() && t <= bis.getTime())) continue;
+      out.push({
+        projekt: p.projekt,
+        knoten: z.knoten,
+        name: p.name(z.knoten),
+        ts: z.ts,
+        quelle: 'browser-ui',
+        ...(z.weg ? { weg: z.weg } : {}),
+      });
+    }
+  }
+  return out.sort((a, b) => a.ts.localeCompare(b.ts) || a.knoten.localeCompare(b.knoten));
+}
+
 /** The origin words for the list; null for the one unremarkable way (UI through the domain). */
 export function herkunftKurz(k: Pick<KlickEintrag, 'quelle' | 'weg'>): string | null {
   if (k.quelle === 'api') return k.weg === 'domain' ? 'direkter API-Aufruf über Domain' : 'direkter API-Aufruf, lokal';
@@ -125,7 +165,8 @@ export function formatListe(
   klicks: KlickEintrag[],
   titel: (task: string) => string,
   zusatz: string[] = [],
-  seit?: string
+  seit?: string,
+  stimmt: StimmtEintrag[] = []
 ): string {
   const name = (k: KlickEintrag): string => {
     const t = (titel(k.task) || k.task.slice(0, 8)).replace(/\s+/g, ' ').trim();
@@ -141,6 +182,15 @@ export function formatListe(
   const nb = klicks.filter((k) => k.art === 'nachbessern').map(name);
   if (ab.length) teile.push(`${wann} abgenommen: ${ab.join(', ')}`);
   if (nb.length) teile.push(`${ab.length ? 'nachgebessert' : `${wann} nachgebessert`}: ${nb.join(', ')}`);
+  if (stimmt.length) {
+    const namen = stimmt.map((x) => {
+      const t = (x.name || x.knoten.slice(x.knoten.indexOf(':') + 1)).replace(/\s+/g, ' ').trim();
+      const kurz = t.length > MAX_TITEL ? `${t.slice(0, MAX_TITEL - 1)}…` : t;
+      const h = herkunftKurz(x);
+      return h ? `${kurz} (${h})` : kurz;
+    });
+    teile.push(`${teile.length ? 'Text bestätigt' : `${wann} Text bestätigt`}: ${namen.join(', ')}`);
+  }
   return [...teile, ...zusatz].join(' · ');
 }
 
@@ -165,6 +215,8 @@ export interface AbendlisteDeps {
    * wiki line "ins Wiki geschrieben: …" (Joe's wiki rule) plugs in here later.
    */
   zusatz?: Array<(von: Date, bis: Date) => string | null>;
+  /** "Stimmt so" clicks in a window (the wiring reads stimmt.jsonl of every project); none without it. */
+  stimmt?: (von: Date, bis: Date) => StimmtEintrag[];
 }
 
 export interface AbendlisteErgebnis {
@@ -172,6 +224,7 @@ export interface AbendlisteErgebnis {
   art: 'aus' | 'nicht-faellig' | 'leer' | 'gesendet' | 'fehler';
   text?: string;
   klicks?: number;
+  stimmt?: number;
 }
 
 export class Abendliste {
@@ -227,7 +280,8 @@ export class Abendliste {
     // Written first: a crash after this loses the list, it can never send it twice.
     this.schreibeLetzte(due);
     const klicks = sammleKlicks(this.d.store, von, due);
-    if (klicks.length === 0) return { art: 'leer' };
+    const stimmt = this.d.stimmt?.(von, due) ?? [];
+    if (klicks.length === 0 && stimmt.length === 0) return { art: 'leer' };
     const zusatz: string[] = [];
     for (const f of this.d.zusatz ?? []) {
       const z = f(von, due);
@@ -239,7 +293,8 @@ export class Abendliste {
       klicks,
       this.d.titel,
       zusatz,
-      mehrereTage ? kurzDatum(new Date(von.getTime() + 1)) : undefined
+      mehrereTage ? kurzDatum(new Date(von.getTime() + 1)) : undefined,
+      stimmt
     );
     try {
       void Promise.resolve(this.d.push(ABENDLISTE_EVENT, { text })).catch(() => undefined);
@@ -247,12 +302,12 @@ export class Abendliste {
       /* a failed push must not cost the mailbox copies */
     }
     const seen = new Set<string>();
-    for (const k of klicks) {
+    for (const k of [...klicks, ...stimmt]) {
       const to = this.d.koordinatorId(k.projekt);
       if (!to || seen.has(to)) continue;
       seen.add(to);
       this.d.post(to, `[Board-Abendliste] ${text}`);
     }
-    return { art: 'gesendet', text, klicks: klicks.length };
+    return { art: 'gesendet', text, klicks: klicks.length, stimmt: stimmt.length };
   }
 }

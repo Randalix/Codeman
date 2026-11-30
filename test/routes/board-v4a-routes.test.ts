@@ -64,6 +64,7 @@ describe('Projektbaum v4a (server)', () => {
   let service: BoardService;
   let msInfo: MsInfoStore;
   let punkte: PunktStore;
+  let entscheide: EntscheidStore;
 
   beforeEach(async () => {
     agentInbox.resetForTests();
@@ -89,6 +90,7 @@ describe('Projektbaum v4a (server)', () => {
       () => loadProjects(CFG)
     );
     punkte = new PunktStore(dir);
+    entscheide = new EntscheidStore(dir);
     msInfo = new MsInfoStore(dir);
     service.msInfo = msInfo;
     service.punkte = punkte;
@@ -97,7 +99,7 @@ describe('Projektbaum v4a (server)', () => {
       service,
       punkte,
       msInfo,
-      entscheide: new EntscheidStore(dir),
+      entscheide,
       koordinator: () => ({ id: KOORD, name: 'neon-koord', status: 'idle', suspended: false }),
     });
     app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
@@ -399,7 +401,15 @@ describe('Projektbaum v4a (server)', () => {
         ).toBe(200);
         await info('gegenverkehr', { kurz: 'Gegenverkehr' });
         const w = (await steckbrief('gegenverkehr')).joeWorte;
-        expect(w).toEqual([{ ref: `entscheid:${rec.id}`, ts: rec.ts, text: null, quelle: 'mailbox:abc' }]);
+        expect(w).toEqual([
+          {
+            ref: `entscheid:${rec.id}`,
+            ts: rec.ts,
+            text: null,
+            quelle: 'mailbox:abc',
+            erfasst: { text: 'Joe will Gegenverkehr in L6', von: 'gameplay-leitung', herkunft: 'session' },
+          },
+        ]);
       });
     });
   });
@@ -528,6 +538,43 @@ describe('Projektbaum v4a (server)', () => {
       expect((await steckbrief('gegenverkehr')).textStand).toBe('joe_ok');
     });
 
+    it('W3: a line without quelle browser-ui is no joe_ok; the click has its own limiter key, a full browser counter does not block it', async () => {
+      await themen();
+      await info('gegenverkehr', { kurz: 'k' });
+      const f = (await steckbrief('gegenverkehr')).fassung;
+      const { appendFileSync } = await import('node:fs');
+      const file = join(dir, 'projekte', 'neon', 'stimmt.jsonl');
+      // An old line, or one an agent wrote by hand: no quelle, or another one.
+      for (const extra of [{}, { quelle: 'api' }]) {
+        appendFileSync(
+          file,
+          `${JSON.stringify({ v: 1, ts: '2026-11-30T10:00:00Z', knoten: 'punkt:gegenverkehr', nutzer: 'joe', fassung: f, ...extra })}\n`
+        );
+      }
+      expect((await steckbrief('gegenverkehr')).textStand).toBe('entwurf');
+      expect(punkte.stimmtFassung('neon', 'punkt:gegenverkehr')).toBeNull();
+      // Joe's browser writes fill the shared 'browser' budget (30 per 10 minutes) ...
+      let last = 0;
+      for (let i = 0; i < 31; i++)
+        last = (await punkt({ key: `frei-${i}`, name: 'F', art: 'meilenstein' }, KOORD)).statusCode;
+      for (let i = 0; i < 31; i++) last = (await post('/punkt', asUi, { key: `joe-${i}`, name: 'J' })).statusCode;
+      expect(last).toBe(429);
+      // ... and "Stimmt so" still goes through.
+      expect((await stimmt('gegenverkehr', f)).statusCode).toBe(200);
+      expect((await steckbrief('gegenverkehr')).textStand).toBe('joe_ok');
+    });
+
+    it('W3: the click budget is its own (30 per 10 minutes) and does not eat the browser budget', async () => {
+      await themen();
+      let r = 0;
+      for (let i = 0; i < 31; i++) {
+        await info('gegenverkehr', { kurz: `Fassung ${i}` }, [LEIT, KOORD, AGENT][i % 3]); // three writers: no writer limit
+        r = (await stimmt('gegenverkehr', (await steckbrief('gegenverkehr')).fassung)).statusCode;
+      }
+      expect(r).toBe(429);
+      expect((await post('/punkt', asUi, { key: 'noch-frei', name: 'Noch frei' })).statusCode).toBe(200);
+    });
+
     it('refusals: no topic, no text, bad body, unknown point or project', async () => {
       await themen();
       await punkt({ key: 'ohne', name: 'Ohne', art: 'meilenstein', bereich: 'verkehr' });
@@ -557,7 +604,17 @@ describe('Projektbaum v4a (server)', () => {
         .trim()
         .split('\n')
         .map((l) => JSON.parse(l));
-      expect(rows).toEqual([{ v: 1, ts: expect.any(String), knoten: 'punkt:gegenverkehr', nutzer: 'joe', fassung: f }]);
+      expect(rows).toEqual([
+        {
+          v: 1,
+          ts: expect.any(String),
+          knoten: 'punkt:gegenverkehr',
+          nutzer: 'joe',
+          fassung: f,
+          quelle: 'browser-ui',
+          weg: expect.stringMatching(/^(domain|lokal)$/),
+        },
+      ]);
     });
 
     it('a link into nowhere makes the text a gap, and joe_ok stays reachable once the click is on the newest version', async () => {
