@@ -2745,3 +2745,181 @@ button.pb-bild-tile:focus-visible {
 .pb-verlauf-antwort p {
   margin: 0;
 }
+
+/* Paths, "Kenne ich", section bar, wiki excerpts, proposals (Projektbaum v4b). */
+.pb-baum-row.pb-kenne {
+  opacity: 0.55;
+}
+.pb-baum-row.pb-kenne.sel,
+.pb-baum-row.pb-kenne:hover {
+  opacity: 1;
+}
+.pb-weg-nr {
+  flex: none;
+  min-width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--pb-accent);
+  color: var(--pb-paper);
+  font-size: 12px;
+  font-weight: 700;
+}
+.pb-baum-row.pb-weg-jetzt {
+  box-shadow: inset 4px 0 0 var(--pb-accent);
+}
+.pb-weg {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pb-rule);
+  border-radius: 10px;
+  background: var(--pb-grid);
+}
+.pb-weg.abstecher {
+  border-color: #4f8fd6;
+  box-shadow: inset 4px 0 0 #4f8fd6;
+}
+.pb-weg-kopf {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+.pb-weg-zu {
+  margin-inline-start: auto;
+  min-height: 44px;
+  min-width: 44px;
+}
+.pb-weg-punkte {
+  display: flex;
+  flex-wrap: wrap;
+}
+.pb-weg-punkt {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.pb-weg-punkt::before {
+  content: '';
+  position: absolute;
+  inset: 16px;
+  border-radius: 50%;
+  background: var(--pb-rule);
+}
+.pb-weg-punkt.ab::before {
+  background: #4f8fd6;
+}
+.pb-weg-punkt.jetzt::before {
+  inset: 13px;
+  background: var(--pb-accent);
+}
+.pb-weg-ab {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #1c3550;
+  color: #cfe3fa;
+}
+.pb-weg-nav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pb-weg-nav .pb-btn,
+.pb-weg-zurueck,
+.pb-weg-start {
+  min-height: 44px;
+}
+.pb-weg-weiter {
+  margin-inline-start: auto;
+}
+.pb-weg-frage h2 {
+  margin: 2px 0 6px;
+}
+.pb-weg-karte {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--pb-accent);
+  border-radius: 10px;
+  background: var(--pb-accent-soft);
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.pb-kenne-knopf[aria-pressed='true'] {
+  background: var(--pb-ok-soft);
+  color: var(--pb-ok);
+}
+.pb-abschn-leiste {
+  display: flex;
+  gap: 2px;
+}
+.pb-abschn-s {
+  flex: 1 1 0;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--pb-rule);
+  color: var(--pb-ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+.pb-abschn-s:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.pb-abschn-s.art-U {
+  background: #3a5f8f;
+}
+.pb-abschn-s.art-B {
+  background: #8f6a3a;
+}
+.pb-abschn-s.art-E {
+  background: #3f7a55;
+}
+.pb-abschn-s.art-K {
+  background: #7a4a8f;
+}
+.pb-wiki {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--pb-rule);
+  border-inline-start: 4px solid #4f8fd6;
+  border-radius: 8px;
+}
+.pb-wiki-text p,
+.pb-wiki-text ul,
+.pb-wiki-text ol {
+  margin: 0 0 8px;
+}
+.pb-wiki-kopf {
+  font-weight: 700;
+}
+.pb-vorschlag {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+}
+.pb-vorschlag-ok {
+  min-height: 44px;
+  margin-inline-start: auto;
+}

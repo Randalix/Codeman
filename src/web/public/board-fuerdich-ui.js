@@ -470,6 +470,8 @@ Object.assign(CodemanApp.prototype, {
     other.onclick = () => this._boardFuerOpen('anderes');
     opts.append(other);
     body.append(opts);
+    const weg = this._boardWegKnopfFrage?.(e.id);
+    if (weg) body.append(weg);
     if (b.fuerOpen === 'anderes')
       body.append(
         this._boardFuerText(c, 'anderes', 'Deine Antwort in eigenen Worten', 'Antwort senden', async (text) =>
