@@ -193,7 +193,10 @@ export function registerBoardCommentRoutes(
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, bilder.fehler);
     }
     const who = authorOf(req, reply);
-    if ('error' in who) return who.error;
+    if ('error' in who) {
+      deps.bilder.release(bilder.ids);
+      return who.error;
+    }
     try {
       const { entry } = deps.store.append({
         task: r.task,
@@ -221,6 +224,7 @@ export function registerBoardCommentRoutes(
         },
       };
     } catch (err) {
+      deps.bilder.release(bilder.ids); // a no-op once the entry named them
       return storeError(err, reply);
     }
   });

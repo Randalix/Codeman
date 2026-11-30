@@ -311,6 +311,64 @@ describe('Joe pictures', () => {
       }
     });
 
+    it('K2: an expired upload is removed from disk (swept by the next upload or claim)', async () => {
+      await openRequest();
+      const old = (await upload(pngPlain())).json().data.id;
+      expect(filesOf()).toContain(old);
+      const real = Date.now;
+      Date.now = () => real() + 3_700_000;
+      try {
+        const fresh = (await upload(pngPlain())).json().data.id;
+        expect(filesOf()).toContain(fresh);
+        expect(filesOf()).not.toContain(old);
+        // A claim of an expired id sweeps too.
+        Date.now = () => real() + 2 * 3_700_000;
+        expect((await klick({ art: 'nachbessern', text: 'x', ort: 'Board', bilder: [fresh] })).statusCode).toBe(400);
+        expect(filesOf()).not.toContain(fresh);
+      } finally {
+        Date.now = real;
+      }
+    });
+
+    it('K2: pictures of a click that fails afterwards are removed; named ones stay', async () => {
+      const anfrage = await openRequest();
+      const a = (await upload(pngPlain())).json().data.id;
+      // A stale view (another request id): 409, the upload goes.
+      const stale = await klick({ art: 'nachbessern', text: 'x', ort: 'Board', anfrage: 'stale', bilder: [a] });
+      expect(stale.statusCode).toBe(409);
+      expect(filesOf()).not.toContain(a);
+      // The retry with the same id is now 400: the draft is gone, Joe attaches again.
+      const b = (await upload(pngPlain())).json().data.id;
+      expect((await klick({ art: 'nachbessern', text: 'x', ort: 'Board', anfrage, bilder: [b] })).statusCode).toBe(200);
+      expect(filesOf()).toContain(b);
+      // Decided already: a second click with a picture is refused before anything is claimed.
+      const c = (await upload(pngPlain())).json().data.id;
+      const again = await klick({ art: 'abnahme', ort: 'Board', anfrage, bilder: [c] });
+      expect(again.statusCode).toBe(409);
+      expect(filesOf()).toContain(c); // not claimed yet, still pending until its hour is over
+    });
+
+    it('K2: a comment refused after its pictures were claimed removes them', async () => {
+      const a = (await upload(pngPlain())).json().data.id;
+      // 30 comments per 10 minutes: the 31st is refused with 429 and its picture goes.
+      for (let i = 0; i < 30; i++) {
+        await app.inject({
+          method: 'POST',
+          url: `/api/board/${T1}/kommentar`,
+          headers: asUi,
+          payload: { text: `k${i}` },
+        });
+      }
+      const r = await app.inject({
+        method: 'POST',
+        url: `/api/board/${T1}/kommentar`,
+        headers: asUi,
+        payload: { text: 'zu viel', bilder: [a] },
+      });
+      expect(r.statusCode).toBe(429);
+      expect(filesOf()).not.toContain(a);
+    });
+
     it('a session cannot click (403), with or without bilder', async () => {
       await openRequest();
       const id = (await upload(pngPlain())).json().data.id;
