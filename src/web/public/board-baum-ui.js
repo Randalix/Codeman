@@ -242,6 +242,11 @@ Object.assign(CodemanApp.prototype, {
         if (n.textStand)
           meta.append(boardEl('span', `pb-pill stand-${n.textStand}`, BAUM_STAND[n.textStand] ?? n.textStand));
       }
+      if (n.elternKonflikt) {
+        const k = boardEl('span', 'pb-pill warn pb-baum-konflikt', 'Eltern?');
+        k.title = n.elternKonflikt;
+        meta.append(k);
+      }
       if (n.art === 'karte' && !n.haupt) meta.append(boardEl('span', 'pb-pill', 'Bezug'));
       else if (n.art === 'karte' && n.status)
         meta.append(boardEl('span', `pb-pill ${n.status === 'fertig' ? 'ok' : ''}`, n.status));

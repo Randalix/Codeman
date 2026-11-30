@@ -128,6 +128,20 @@ describe('Baum view', () => {
     expect(row(doc, 'punkt:lv-06')!.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('P1b K3: a point whose parent does not count shows "Eltern?" with the reason as text', async () => {
+    const { app, doc } = await boot();
+    const tree = (await app._apiJson()) as any;
+    tree.wurzeln[0].kinder[1].elternKonflikt = 'eltern lv-6-10 liegt im Bereich <b>autos</b>, dieser Punkt in level';
+    app._apiJson = vi.fn(async () => tree);
+    app._board.baum = null;
+    await app._boardBaumLoad();
+    const k = row(doc, 'punkt:lv-07')!.querySelector('.pb-baum-konflikt')!;
+    expect(k.textContent).toBe('Eltern?');
+    expect(k.getAttribute('title')).toBe('eltern lv-6-10 liegt im Bereich <b>autos</b>, dieser Punkt in level');
+    expect(row(doc, 'punkt:lv-06')!.querySelector('.pb-baum-konflikt')).toBeNull();
+    expect(doc.querySelector('.pb-baum-row b')).toBeNull();
+  });
+
   it('every row carries data-knoten; an unknown kind shows its own name', async () => {
     const { app, doc } = await boot();
     const tree = (await app._apiJson()) as any;

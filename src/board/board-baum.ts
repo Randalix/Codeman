@@ -115,6 +115,8 @@ export interface BaumKnoten {
   wartet?: number;
   /** A point: how many of its children live in folders. */
   inOrdnern?: number;
+  /** A point whose `eltern` does not count (a loop, or the parent lies in another area): why (P1b K3). */
+  elternKonflikt?: string;
 }
 
 export interface Baum {
@@ -126,6 +128,8 @@ export interface Baum {
   summe: { punkte: number; karten: number; bezuege: number; stellen: number };
   /** Homes, folders and links of the order layer that do not fit the tree (they are left out). */
   ordnungKonflikte?: { knoten: string; grund: string }[];
+  /** Points whose parent does not count; they stand under their own area (P1b K3). */
+  elternKonflikte?: { knoten: string; grund: string }[];
 }
 
 export interface BaumInput {
@@ -245,17 +249,40 @@ export function deriveBaum(input: BaumInput): Baum {
   }
   const wurzelKinder = new Map<string, BaumKnoten[]>();
   const anWurzel = (w: string, k: BaumKnoten) => wurzelKinder.set(w, [...(wurzelKinder.get(w) ?? []), k]);
+  const elternKonflikte: { knoten: string; grund: string }[] = [];
   for (const p of [...punkte.values()].sort((a, b) => a.key.localeCompare(b.key, 'de', { numeric: true }))) {
     const k = knoten.get(p.key)!;
     // A parent chain that loops (or names a missing parent) puts the point under its area instead.
     let parent = p.eltern ? knoten.get(p.eltern) : undefined;
+    let grund: string | null = null;
+    // The parent's area: the first one named up its chain (as bereichVonPunkt reads it).
+    let elternBereich: string | null = null;
     const seen = new Set<string>([p.key]);
     for (let q = p.eltern ? punkte.get(p.eltern) : undefined; q; q = q.eltern ? punkte.get(q.eltern) : undefined) {
       if (seen.has(q.key)) {
         parent = undefined;
+        grund = `eltern ${p.eltern}: das wäre ein Kreis`;
         break;
       }
       seen.add(q.key);
+      elternBereich ??= q.bereich;
+    }
+    // A point with an area of its own never hangs under a parent of another area (P1b K3): its rights
+    // area and its place in the tree would part ways. It stays under its own area, with a hint.
+    if (
+      parent &&
+      p.bereich &&
+      bereichKeys.has(p.bereich) &&
+      elternBereich &&
+      bereichKeys.has(elternBereich) &&
+      elternBereich !== p.bereich
+    ) {
+      parent = undefined;
+      grund = `eltern ${p.eltern} liegt im Bereich ${elternBereich}, dieser Punkt in ${p.bereich}`;
+    }
+    if (grund) {
+      k.elternKonflikt = grund;
+      elternKonflikte.push({ knoten: k.id, grund });
     }
     if (parent) parent.kinder.push(k);
     else anWurzel(wurzelVon(p), k);
@@ -445,6 +472,7 @@ export function deriveBaum(input: BaumInput): Baum {
     wurzeln,
     summe: { punkte: anzahlPunkte, karten: input.karten.length, bezuege: bez.length, stellen: anzahlStellen },
     ...(konflikte?.length ? { ordnungKonflikte: konflikte } : {}),
+    ...(elternKonflikte.length ? { elternKonflikte } : {}),
   };
 }
 
