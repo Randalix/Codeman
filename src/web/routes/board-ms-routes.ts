@@ -37,6 +37,7 @@ import { parseTextLinks } from '../../board/board-textlinks.js';
 import { BEISPIEL_LEVEL_FELD, Themen } from '../../board/board-themen.js';
 import {
   MAX_MS_BYTES,
+  normalizeAbschnitte,
   normalizeFelder,
   namedKopie,
   type MsFeldDef,
@@ -219,6 +220,47 @@ export function registerBoardMsRoutes(
       for (const id of named) pending.delete(id);
       ctx.broadcast(BOARD_UPDATED_EVENT, { meilenstein: `${k.projekt}/${k.key}` });
       return { success: true, data: { id: e.id, projekt: k.projekt, key: k.key } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // The stretches of a level (v4b): a new list replaces the old one, an empty list clears it. A topic a stretch names must exist.
+  app.post(`${base}/abschnitte`, async (req, reply) => {
+    const from = deps.caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'Abschnitte kommen von einer Codeman-Session (codeman agent board abschnitte).'
+      );
+    }
+    const k = await known(req, reply);
+    if ('error' in k) return k.error;
+    const punkte = deps.punkte
+      ? deps.punkte.punkte(k.projekt, startPunkte(deps.service.projects().list.find((x) => x.key === k.projekt)!))
+      : [];
+    const n = normalizeAbschnitte(
+      (req.body as { abschnitte?: unknown } | null)?.abschnitte,
+      new Set(punkte.filter((x) => x.thema).map((x) => x.key))
+    );
+    if ('error' in n) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, n.error);
+    }
+    if (!deps.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    try {
+      const e = ms.appendAbschnitte({
+        projekt: k.projekt,
+        key: k.key,
+        liste: n.liste,
+        autor: { session: from, name: ctx.sessions.get(from)?.name ?? from.slice(0, 8) },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { meilenstein: `${k.projekt}/${k.key}` });
+      return { success: true, data: { id: e.id, projekt: k.projekt, key: k.key, abschnitte: n.liste.length } };
     } catch (err) {
       return storeError(err, reply);
     }

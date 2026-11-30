@@ -16,15 +16,18 @@
 import type { BoardProject } from './board-projects.js';
 import type { BoardService } from './board-service.js';
 import type { PunktStore, Punkt } from './board-punkte.js';
-import { bereichVonPunkt, gilt, startPunkte } from './board-punkte.js';
+import { bereichVonPunkt, gilt, normRef, startPunkte } from './board-punkte.js';
 import {
   MS_FELDER_LEVEL,
+  type MsAbschnitt,
   type MsFeldDef,
   type MsInfoEntry,
   type MsInfoStore,
   type Steckbrief,
 } from './board-ms-info.js';
 import type { EntscheidStore } from './board-entscheide.js';
+import { berId, findeTreffer, VORSCHLAEGE_MAX, VORSCHLAG_ART } from './board-vorschlaege.js';
+import type { KnotenAufloesung } from './board-wege.js';
 import { deriveDecisions } from './board-decisions.js';
 import { deriveComments } from './board-comments.js';
 import type { BoardEntry } from './board-store.js';
@@ -103,7 +106,42 @@ export type SteckbriefMitThema = Omit<Steckbrief, 'felder'> & {
   joeWorte: JoeWort[];
   beispielLevel: { key: string; name: string } | null;
   links: TextLinkZeile[];
+  /** The level's stretches (v4b), or null. */
+  abschnitte: { liste: MsAbschnitt[]; ts: string; autor: string } | null;
+  /** Wiki extracts put on this point, the newest per page section (v4b). */
+  wiki: WikiAuszug[];
+  /** Open proposals that tie a card or decision to this topic (v4b); only confirmed ones count elsewhere. */
+  vorschlaege: Vorschlag[];
 };
+
+export interface WikiAuszug {
+  pfad: string;
+  abschnitt: string;
+  text: string;
+  sha256: string;
+  mtime: string;
+  seitenStatus?: string;
+  ts: string;
+  autor: string;
+  /** A newer change of the same page was reported since this extract. */
+  veraltet: boolean;
+}
+
+export interface Vorschlag {
+  id: string;
+  von: string;
+  nach: string;
+  art: string;
+  artName: string;
+  herkunft: 'berechnet';
+  bestaetigt: false;
+  vonName: string;
+  vonArt: 'karte' | 'entscheidung';
+  treffer: string;
+  warum: string;
+  /** What the confirmed relation will carry as its `quelle`. */
+  quelle: string;
+}
 
 export interface Frage {
   art: 'entscheidung' | 'abnahme';
@@ -177,6 +215,10 @@ export class Themen {
         return q
           ? { ref: `punkt:${q.key}`, name: q.name, art: q.thema ? 'thema' : q.art }
           : { hinweis: `Link ins Leere: ${key}` };
+      }
+      if (art === 'bereich') {
+        const b = p.bereiche.find((x) => x.key === key);
+        return b ? { ref: `bereich:${b.key}`, name: b.name, art: 'bereich' } : { hinweis: `Link ins Leere: ${key}` };
       }
       if (art === 'karte') {
         const hits = karten.filter((k) => k.task.startsWith(key));
@@ -449,7 +491,129 @@ export class Themen {
       joeWorte: await this.joeWorte(p, punkt?.joe ?? []),
       beispielLevel: level,
       links,
+      abschnitte: this.abschnitteVon(s.key, p),
+      wiki: this.wikiVon(s.key, p),
+      vorschlaege: thema ? (await this.vorschlaege(p)).filter((v) => v.nach === knoten) : [],
     };
+  }
+
+  /** The newest list of level stretches of a point, or null (an empty list clears). */
+  private abschnitteVon(key: string, p: BoardProject): { liste: MsAbschnitt[]; ts: string; autor: string } | null {
+    const e = [...(this.d.msInfo?.readAbschnitte(p.key, key) ?? [])].pop();
+    return e && e.liste.length ? { liste: e.liste, ts: e.ts, autor: e.autor.name } : null;
+  }
+
+  /** The wiki extracts of a point: the newest per (page, section); `veraltet` once a newer change of the page was reported. */
+  private wikiVon(key: string, p: BoardProject): WikiAuszug[] {
+    const alle = this.d.msInfo?.readWiki(p.key, key) ?? [];
+    const neuesteSeite = new Map<string, string>();
+    for (const e of alle) if (e.mtime > (neuesteSeite.get(e.pfad) ?? '')) neuesteSeite.set(e.pfad, e.mtime);
+    const je = new Map<string, WikiAuszug>();
+    for (const e of alle) {
+      je.set(`${e.pfad}#${e.abschnitt}`, {
+        pfad: e.pfad,
+        abschnitt: e.abschnitt,
+        text: e.text,
+        sha256: e.sha256,
+        mtime: e.mtime,
+        ...(e.seitenStatus ? { seitenStatus: e.seitenStatus } : {}),
+        ts: e.ts,
+        autor: e.autor.name,
+        veraltet: e.mtime < (neuesteSeite.get(e.pfad) ?? e.mtime),
+      });
+    }
+    return [...je.values()];
+  }
+
+  /** A node reference as a path step or a goal: it must exist; cards and decisions may come as a prefix (8+). */
+  async knotenPruefer(p: BoardProject): Promise<(ref: string) => KnotenAufloesung> {
+    const aufl = await this.aufloeser(p, this.punkteOf(p));
+    return (raw) => {
+      const n = normRef(raw, true);
+      if ('error' in n || n.ref.startsWith('wiki:'))
+        return { error: `${String(raw)}: so angeben: punkt:<key>, bereich:<key>, karte:<uuid> oder entscheid:<id>` };
+      const key = n.ref.slice(n.ref.indexOf(':') + 1);
+      if ((n.ref.startsWith('karte:') || n.ref.startsWith('entscheid:')) && key.length < 8)
+        return { error: `${n.ref}: mindestens 8 Zeichen der Id angeben` };
+      const z = aufl(n.ref);
+      return 'ref' in z ? z : { error: z.hinweis.replace('Link ins Leere', 'Das gibt es im Projekt nicht') };
+    };
+  }
+
+  /** What a stored node id is called and what it is (for a path's step list); art null when it is gone. */
+  async knotenAnzeige(
+    p: BoardProject,
+    refs: readonly string[]
+  ): Promise<Map<string, { name: string; art: string | null }>> {
+    const aufl = await this.aufloeser(p, this.punkteOf(p));
+    const out = new Map<string, { name: string; art: string | null }>();
+    for (const r of refs) {
+      const z = aufl(r);
+      out.set(r, 'ref' in z ? { name: z.name, art: z.art } : { name: r, art: null });
+    }
+    return out;
+  }
+
+  /** The card a card decision belongs to (its full decision id), or null. */
+  async entscheidKarte(p: BoardProject, id: string): Promise<string | null> {
+    for (const k of await this.karten(p)) if (deriveDecisions(k.entries).some((d) => d.id === id)) return k.task;
+    return null;
+  }
+
+  /**
+   * Open proposals: cards and card decisions whose words name a topic (its name or an alias),
+   * minus those already tied to it by any stored relation, rejected ones, and cards that stand at
+   * the topic. Newest sources do not matter: the order is stable by id.
+   */
+  async vorschlaege(p: BoardProject): Promise<Vorschlag[]> {
+    const punkte = this.punkteOf(p);
+    const themen = punkte.filter((x) => x.thema);
+    if (!themen.length) return [];
+    const karten = await this.karten(p);
+    const gespeichert = this.d.punkte.beziehungen(p.key);
+    const abgelehnt = this.d.punkte.abgelehnt(p.key);
+    const verbunden = new Set(gespeichert.flatMap((b) => [`${b.von}|${b.nach}`, `${b.nach}|${b.von}`]));
+    const quelle = await this.d.service.baumQuelle(p.key);
+    const haupt = new Map((quelle?.karten ?? []).map((c) => [c.task, c.meilenstein]));
+    const artName = p.bezugsarten.find((a) => a.key === VORSCHLAG_ART)?.name ?? 'bezieht sich auf';
+    const out = new Map<string, Vorschlag>();
+    const pruefe = (
+      von: string,
+      vonName: string,
+      vonArt: Vorschlag['vonArt'],
+      text: string,
+      hauptKey: string | null
+    ) => {
+      for (const t of themen) {
+        const nach = `punkt:${t.key}`;
+        if (hauptKey === t.key || verbunden.has(`${von}|${nach}`)) continue;
+        const wort = findeTreffer(text, [t.name, ...t.alias]);
+        if (!wort) continue;
+        const id = berId(von, nach);
+        if (abgelehnt.has(id) || out.has(id)) continue;
+        const was = vonArt === 'karte' ? 'Titel' : 'Frage';
+        out.set(id, {
+          id,
+          von,
+          nach,
+          art: VORSCHLAG_ART,
+          artName,
+          herkunft: 'berechnet',
+          bestaetigt: false,
+          vonName: kurzText(vonName, 60),
+          vonArt,
+          treffer: wort,
+          warum: `${was} nennt „${wort}“`,
+          quelle: `${was} nennt „${wort}“`,
+        });
+      }
+    };
+    for (const k of karten) {
+      pruefe(`karte:${k.task}`, k.title, 'karte', k.title, haupt.get(k.task) ?? null);
+      for (const d of deriveDecisions(k.entries))
+        pruefe(`entscheid:${d.id}`, d.titel ?? d.frage, 'entscheidung', `${d.titel ?? ''}\n${d.frage}`, null);
+    }
+    return [...out.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, VORSCHLAEGE_MAX);
   }
 
   /** The level a topic's example is about: its own `beispiel_level` field when that names a point, else lv-07. */
