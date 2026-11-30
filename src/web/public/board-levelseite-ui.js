@@ -180,6 +180,12 @@ Object.assign(CodemanApp.prototype, {
       return sec;
     };
     const bilder = d ? boardLvBilder(d, e.k?.route_length_m, (id) => this._boardLevelBildSrc(d, id)) : null;
+    // Level concept (L3, board-levelkonzept-ui.js): its highlights with a metre are marks in the layer "Konzept".
+    const hoehe = this._boardLevelKonzeptHoehepunkte(d, e.k?.route_length_m);
+    const konzeptEbene = this._boardLevelKonzeptEbene(hoehe, {
+      onHover: (i) => this._boardLevelKonzeptHover(main, karte, i),
+      onKlick: (i) => this._boardLevelKonzeptZuZeile(main, karte, i),
+    });
 
     // 1 Karte
     const sk = teil('lv-karte', 'Karte');
@@ -191,14 +197,17 @@ Object.assign(CodemanApp.prototype, {
       karte = boardLevelkarteEl({
         karte: e.k,
         bildUrl: e.bildUrl,
-        ebenen: marken.length
-          ? [
-              boardLkMarkenEbene(marken, {
-                onHover: (nr) => this._boardLevelHover(main, karte, nr),
-                onKlick: (nr) => this._boardLevelZuBild(main, karte, nr),
-              }),
-            ]
-          : [],
+        ebenen: [
+          ...(marken.length
+            ? [
+                boardLkMarkenEbene(marken, {
+                  onHover: (nr) => this._boardLevelHover(main, karte, nr),
+                  onKlick: (nr) => this._boardLevelZuBild(main, karte, nr),
+                }),
+              ]
+            : []),
+          ...(konzeptEbene ? [konzeptEbene] : []),
+        ],
       });
       sk.append(karte);
     } else if (e.z === 'unlesbar') sk.append(boardEl('p', 'pb-note pb-lv-keine', 'Karte gerade nicht lesbar'));
@@ -227,6 +236,9 @@ Object.assign(CodemanApp.prototype, {
       }
     }
 
+    // 3 Level-Konzept (board-levelkonzept-ui.js)
+    this._boardLevelKonzeptTeil(teil('lv-konzept', 'Level-Konzept'), main, n, d, e, karte, hoehe);
+
     // 5 Eckdaten with Details
     const se = teil('lv-eckdaten', 'Eckdaten');
     const dl = boardEl('dl', 'pb-baum-kv pb-lv-eck');
@@ -242,6 +254,12 @@ Object.assign(CodemanApp.prototype, {
     se.append(this._boardLevelDetails(d, e, offen));
 
     // Mehr: the rest of the point page, unchanged
+    main.append(this._boardLevelMehrEl(n, offen));
+    return main;
+  },
+
+  /** "Mehr" (closed): cards, questions, relations, history, chat, rights; the rest of the point page, unchanged. */
+  _boardLevelMehrEl(n) {
     const mehr = boardEl('details', 'pb-lv-mehr');
     mehr.dataset.ps = 'lv-mehr';
     mehr.append(boardEl('summary', null, 'Mehr'));
@@ -256,8 +274,7 @@ Object.assign(CodemanApp.prototype, {
       if (zahl != null) h.append(boardEl('span', 'pb-ps-n', ` ${zahl}`));
       mehr.append(sec);
     }
-    main.append(mehr);
-    return main;
+    return mehr;
   },
 
   /** The copy of a part's picture, served by the milestone's own copy route. */
@@ -395,7 +412,8 @@ Object.assign(CodemanApp.prototype, {
       dl.append(boardEl('dt', null, k), boardEl('dd', null, v));
     };
     zeile('Länge', boardLvLaenge(e.k?.route_length_m) || this._boardLevelFeld(d, 'laenge'));
-    zeile('Spieltyp', BOARD_LV_SPIELTYP[e.k?.objective] || '');
+    zeile('Spieltyp', this._boardLevelKonzeptSpieltyp(d, e));
+    zeile('Kapitel', this._boardLevelKonzeptKapitel(d));
     const ab = e.k?.choreo_abschnitte || [];
     if (ab.length) {
       const autos = ab.reduce((a, x) => a + (x.cars || 0), 0);

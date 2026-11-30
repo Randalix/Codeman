@@ -258,6 +258,15 @@ Object.assign(CodemanApp.prototype, {
       main.scrollTop = scroll;
       return true;
     }
+    // A collection point with levels under it (board-levelkonzept-ui.js): a plain overview of them, no jump bar.
+    const sammel = this._boardLevelSammelBau?.(n, hit, offen);
+    if (sammel) {
+      seite.append(sammel);
+      box.append(seite);
+      for (const det of seite.querySelectorAll('details')) if (offen.has(det.dataset.ps)) det.open = true;
+      sammel.scrollTop = scroll;
+      return true;
+    }
     const nav = boardEl('nav', 'pb-ps-nav');
     nav.setAttribute('aria-label', 'Abschnitte');
     const main = boardEl('div', 'pb-ps-main');

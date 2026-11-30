@@ -318,6 +318,22 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
   });
   wrap.append(leiste, stage);
   wrap.boardLk = {
+    /** Zoom in on metre `m` of the route (3x, centred where the layout is known). */
+    zoomZuM(m) {
+      const xz = boardLkMZuXz(k, m);
+      if (!xz) return;
+      const [px, py] = boardLkWeltZuPx(k, xz[0], xz[1]);
+      const s = 3;
+      zoom.zoomTo(1, 0, 0);
+      const r = stage.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) {
+        zoom.zoomTo(s, 0, 0);
+        return;
+      }
+      const dx = (px / k.bild.breite_px - 0.5) * r.width;
+      const dy = (py / k.bild.hoehe_px - 0.5) * r.height;
+      zoom.zoomTo(s, (s * dx) / (s - 1), (s * dy) / (s - 1));
+    },
     /** Highlight (or release) the mark and arc of picture `nr`. */
     hervor(nr, an) {
       for (const e of svg.querySelectorAll('[data-nr]'))

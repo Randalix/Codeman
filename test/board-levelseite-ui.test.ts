@@ -29,6 +29,7 @@ const FILES = [
   'board-punkt-verlauf-ui.js',
   'board-levelkarte-ui.js',
   'board-levelseite-ui.js',
+  'board-levelkonzept-ui.js',
 ];
 const U = (n: number) => `${String(n).padStart(8, '0')}-1111-4222-8333-444455556666`;
 const node = (key: string, art: string, name: string, over: Record<string, unknown> = {}) => ({
@@ -189,17 +190,17 @@ const fire = (doc: Document, el: Element, type: string) =>
   el.dispatchEvent(new (doc.defaultView as any).MouseEvent(type, { bubbles: true }));
 
 describe('Level page: head and order', () => {
-  it("shows pills for state, length, play type, lead and cards; one column in Joe's order, no parts 3/4", async () => {
+  it("shows pills for state, length, play type, lead and cards; one column in Joe's order (part 3 is the concept, L3; no bots part 4)", async () => {
     const { app, doc } = await boot();
     await oeffne(app, 'lv-07');
     const pillen = [...doc.querySelectorAll('.pb-lv-pillen .pb-pill')].map((p) => p.textContent);
     expect(pillen).toEqual(['offen', '2,3 km', 'Abschütteln', 'Leitung gameplay-leitung', '1 Karten']);
-    expect(titel(doc)).toEqual(['Karte', 'Bilder entlang der Strecke', 'Eckdaten', 'Mehr']);
+    expect(titel(doc)).toEqual(['Karte', 'Bilder entlang der Strecke', 'Level-Konzept', 'Eckdaten', 'Mehr']);
     expect(doc.querySelector('.pb-ps-nav')).toBe(null);
     expect(doc.querySelector('.pb-ps-zahlen')).toBe(null);
     expect(doc.querySelector('.pb-ps-verwalten')).toBe(null);
     const text = doc.querySelector('.pb-ps')!.textContent!;
-    expect(text).not.toMatch(/Konzept|Bots|Platzhalter|kein Bild, kein Platz/);
+    expect(text).not.toMatch(/Bots|Platzhalter|kein Bild, kein Platz/);
     expect(doc.querySelector('.pb-ps-titel')!.textContent).toBe('Level 7');
   });
 
@@ -349,7 +350,7 @@ describe('Level page: map and pictures', () => {
   it('a level without pictures has no pictures part at all', async () => {
     const { app, doc } = await boot({ bilder: false });
     await oeffne(app, 'lv-07');
-    expect(titel(doc)).toEqual(['Karte', 'Eckdaten', 'Mehr']);
+    expect(titel(doc)).toEqual(['Karte', 'Level-Konzept', 'Eckdaten', 'Mehr']);
   });
 });
 

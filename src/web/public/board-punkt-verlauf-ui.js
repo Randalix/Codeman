@@ -31,6 +31,7 @@ const PUNKT_VERLAUF_ART = {
   feld: 'Feld',
   'joe-satz': 'Satz für Joe',
   bilder: 'Bilder',
+  konzept: 'Konzept',
   entscheid: 'Entscheidung',
   klick: 'Klick',
   'board-entscheidung': 'Antwort',
