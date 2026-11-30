@@ -71,6 +71,7 @@ export function registerBoardVerlaufRoute(
     const v = deriveVerlauf({
       key,
       punkte,
+      bereiche: p.bereiche.map((b) => b.key),
       felder: p.bereiche.find((b) => b.key === bereich)?.steckbriefFelder ?? MS_FELDER_LEVEL,
       msInfo: deps.msInfo?.read(p.key, key) ?? [],
       entscheide: deps.entscheide?.read(p.key) ?? [],
