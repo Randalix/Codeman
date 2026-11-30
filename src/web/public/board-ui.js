@@ -133,7 +133,7 @@ function boardTeileEl(task, teile, refs, onOpen, srcOf) {
               kind: r.kopie.mime.startsWith('video/') ? 'video' : 'bild',
               name: teil ? teil.name : r.pfad.split('/').pop() || r.pfad,
               src: src(r.kopie.id),
-              ...(teil?.text ? { achten: teil.text } : {}),
+              ...(teil?.text ? { hinweis: teil.text } : {}),
             };
           });
           m.tabIndex = 0;

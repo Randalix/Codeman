@@ -149,7 +149,7 @@ Object.assign(CodemanApp.prototype, {
         name: t.name,
         title: boardKurzTitel(t.title),
         src: ktSrc(t),
-        ...(t.text ? { achten: t.text } : {}),
+        ...(t.text ? { hinweis: t.text } : {}),
       }));
       for (const t of d.kartenTeile) {
         const row = boardEl('div', 'pb-sb-kteil');

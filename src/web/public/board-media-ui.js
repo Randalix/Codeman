@@ -188,9 +188,9 @@ Object.assign(CodemanApp.prototype, {
   /**
    * Big view (Joe 30.11. "bilder navigierbar"): one picture or video at a time over the whole list, arrows
    * (buttons and ←/→), swipe on touch, Escape or the backdrop closes, counter "2 / 5", zoom by double click or
-   * pinch (drag pans while zoomed). Under the picture its line "worauf achten" (`achten`) when it has one.
-   * Every change is instant (no animation, Joe's rule). List entries: `{ kind, src, name?, station?, title?,
-   * achten? }`.
+   * pinch (drag pans while zoomed). Under the picture Joe's "worauf achten" (`achten`, Prüfpunkte) and the
+   * agent's note on a part (`hinweis`), each when present. Every change is instant (no animation, Joe's rule).
+   * List entries: `{ kind, src, name?, station?, title?, achten?, hinweis? }`.
    */
   _boardOpenLightbox(list, start) {
     if (!list?.length) return;
@@ -206,6 +206,7 @@ Object.assign(CodemanApp.prototype, {
     const cap = boardEl('p', 'pb-lightbox-cap');
     cap.append(zahl, info);
     const achten = boardEl('p', 'pb-lightbox-achten');
+    const hinweis = boardEl('p', 'pb-lightbox-hinweis');
     const prev = boardEl('button', 'pb-chip pb-lightbox-nav', '‹');
     prev.type = 'button';
     prev.setAttribute('aria-label', 'Vorheriges Bild');
@@ -215,8 +216,15 @@ Object.assign(CodemanApp.prototype, {
     // Zoom of the shown picture: scale and offset in px (reset on every change).
     let z = { s: 1, x: 0, y: 0 };
     let el = null;
+    const pts = new Map();
+    let g = null;
     const paint = () => {
       if (el?.tagName !== 'IMG') return;
+      // Review K3: the picture never leaves the stage (offset within ±(s−1)·size/2; unknown size: no limit).
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      if (w > 0) z.x = Math.max(-((z.s - 1) * w) / 2, Math.min(((z.s - 1) * w) / 2, z.x));
+      if (h > 0) z.y = Math.max(-((z.s - 1) * h) / 2, Math.min(((z.s - 1) * h) / 2, z.y));
       el.style.transform = z.s === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
       stage.classList.toggle('zoom', z.s > 1);
     };
@@ -229,6 +237,9 @@ Object.assign(CodemanApp.prototype, {
     const show = () => {
       const m = list[i];
       z = { s: 1, x: 0, y: 0 };
+      // Review K1: a pointer left over from the last picture never turns the next finger into a pinch.
+      pts.clear();
+      g = null;
       if (m.kind === 'video') {
         el = boardEl('video');
         el.controls = true;
@@ -249,6 +260,9 @@ Object.assign(CodemanApp.prototype, {
       info.textContent = rest ? ` · ${rest}` : '';
       achten.textContent = m.achten ? `Worauf achten: ${m.achten}` : '';
       achten.hidden = !m.achten;
+      hinweis.textContent = m.hinweis ? `Hinweis des Agenten: ${m.hinweis}` : '';
+      hinweis.hidden = !m.hinweis;
+      stage.classList.toggle('mit-zeile', !!(m.achten || m.hinweis));
       prev.disabled = i === 0;
       next.disabled = i === list.length - 1;
     };
@@ -280,8 +294,6 @@ Object.assign(CodemanApp.prototype, {
       else zoomTo(2.5, ...rel(ev.clientX, ev.clientY));
     });
     // Pointers: one finger swipes (unzoomed) or pans (zoomed), two fingers pinch. A video keeps its controls.
-    const pts = new Map();
-    let g = null;
     const two = () => [...pts.values()];
     stage.addEventListener('pointerdown', (ev) => {
       if (ev.target?.tagName === 'VIDEO' || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
@@ -321,9 +333,10 @@ Object.assign(CodemanApp.prototype, {
     };
     stage.addEventListener('pointerup', up);
     stage.addEventListener('pointercancel', up);
+    stage.addEventListener('lostpointercapture', up);
     const row = boardEl('div', 'pb-lightbox-row');
     row.append(prev, stage, next);
-    body.append(row, cap, achten);
+    body.append(row, cap, achten, hinweis);
     show();
     back.tabIndex = -1;
     back.focus();

@@ -28,7 +28,7 @@ function boot() {
 
 const LIST = [
   { kind: 'bild', src: '/a.png', name: 'a.png', achten: 'Kante links sauber?' },
-  { kind: 'bild', src: '/b.png', name: 'b.png' },
+  { kind: 'bild', src: '/b.png', name: 'b.png', hinweis: 'Rad noch ohne Profil' },
   { kind: 'video', src: '/c.mp4', name: 'c.mp4', achten: 'Ruckelt der Übergang?' },
 ];
 
@@ -52,6 +52,7 @@ describe('Bildansicht', () => {
     (doc.querySelectorAll('.pb-lightbox-nav')[1] as HTMLButtonElement).click();
     expect(zahl()).toBe('2 / 3');
     expect(achten().hidden).toBe(true);
+    expect(doc.querySelector('.pb-lightbox-hinweis')!.textContent).toBe('Hinweis des Agenten: Rad noch ohne Profil');
     (doc.querySelectorAll('.pb-lightbox-nav')[1] as HTMLButtonElement).click();
     expect(doc.querySelector('.pb-lightbox-stage video')).toBeTruthy();
     expect(achten().textContent).toBe('Worauf achten: Ruckelt der Übergang?');
@@ -100,6 +101,19 @@ describe('Bildansicht', () => {
     expect(stage.classList.contains('zoom')).toBe(false);
   });
 
+  it('a pointer left hanging on the last picture does not turn the next finger into a pinch (K1)', () => {
+    const { win, app, doc } = boot();
+    app._boardOpenLightbox(LIST, 0);
+    const stage = doc.querySelector('.pb-lightbox-stage')!;
+    stage.dispatchEvent(ptr(win, 'pointerdown', 7, 0, 0));
+    (doc.querySelectorAll('.pb-lightbox-nav')[1] as HTMLButtonElement).click();
+    stage.dispatchEvent(ptr(win, 'pointerdown', 1, 200, 0));
+    stage.dispatchEvent(ptr(win, 'pointermove', 1, 400, 0));
+    expect((stage.querySelector('img') as HTMLImageElement).style.transform).toBe('');
+    stage.dispatchEvent(ptr(win, 'pointerup', 1, 400, 0));
+    expect(doc.querySelector('.pb-lightbox-zahl')!.textContent).toBe('1 / 3');
+  });
+
   it('two fingers pinch the zoom (clamped to 1..4)', () => {
     const { win, app, doc } = boot();
     app._boardOpenLightbox(LIST, 0);
@@ -130,8 +144,9 @@ describe('Bildansicht', () => {
     (el.querySelector('.pb-teil-big img') as HTMLElement).click();
     const [list, k] = opened[0];
     expect(list.map((m: any) => m.kind)).toEqual(['bild', 'video', 'bild']);
-    expect(list[0]).toMatchObject({ name: 'Rad', achten: 'Speichen gleichmäßig?' });
-    expect(list[1].achten).toBeUndefined();
+    expect(list[0]).toMatchObject({ name: 'Rad', hinweis: 'Speichen gleichmäßig?' });
+    expect(list[0].achten).toBeUndefined();
+    expect(list[1].hinweis).toBeUndefined();
     expect(list[k].src).toContain('/kopie/k3');
   });
 });

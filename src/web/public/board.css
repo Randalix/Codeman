@@ -853,11 +853,20 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.pb-lightbox-achten {
+.pb-lightbox-achten,
+.pb-lightbox-hinweis {
   margin: 0;
   font-size: 14px;
   color: var(--pb-ink);
   overflow-wrap: anywhere;
+}
+.pb-lightbox-hinweis {
+  color: var(--pb-ink-2);
+}
+/* Review K4: with a line under the picture, the picture gives up room so the modal does not scroll. */
+.pb-lightbox-stage.mit-zeile img,
+.pb-lightbox-stage.mit-zeile video {
+  max-height: calc(100dvh - 8vh - 150px - 5.5em);
 }
 @media (max-width: 760px) {
   .pb-lightbox-row {
