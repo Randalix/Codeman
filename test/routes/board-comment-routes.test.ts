@@ -236,6 +236,24 @@ describe('board annotations', () => {
     expect(d.card.owner.mehrdeutig).toBe(2);
   });
 
+  it('import card: owner from its zustaendig line, never "Import aus Taskwarrior"', async () => {
+    const T4 = '6c6c6c6c-1111-4111-8111-000000000004';
+    h.twTasks.push({ uuid: T4, description: 'Ohne Owner in TW', project: 'neon.welt', tags: [] });
+    const kopf = { titel: 'Ohne Owner in TW', abt: 'welt', art: 'task' as const, tw: T4 };
+    h.store.append({ task: T4, station: 'karte', karte: kopf, text: 'Import aus Taskwarrior', autor: IMPORT_AUTOR });
+    let d = (await h.app.inject({ method: 'GET', url: `/api/board/${T4}` })).json().data;
+    expect(d.card.owner).toBeNull();
+    h.store.append({
+      task: T4,
+      station: 'zustaendig',
+      zustaendig: { session: null, name: 'welt-w2' },
+      text: 'Zuständig: welt-w2',
+      autor: IMPORT_AUTOR,
+    });
+    d = (await h.app.inject({ method: 'GET', url: `/api/board/${T4}` })).json().data;
+    expect(d.card.owner).toMatchObject({ name: 'welt-w2', session: { id: OWNER } });
+  });
+
   it('who may close: Joe, the author or the recipient; a third party may answer but that is not "seen"', async () => {
     const kid = (await comment(T1, 'Für welt-w2')).json().data.kid as string;
     const post = (url: string, headers: Record<string, string>, payload: unknown = {}) =>

@@ -16,7 +16,7 @@ import type { BoardEntry, BoardStore } from './board-store.js';
 import { deriveDecisions, openDecisions, type BoardEntscheidung } from './board-decisions.js';
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
-import { deriveComments, openComments, type BoardKommentar } from './board-comments.js';
+import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { deriveFlow, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProjects } from './board-projects.js';
@@ -388,13 +388,16 @@ export class BoardService {
     const lastAuthor = lastAgent(list);
     // A draft nobody accepted yet belongs to whoever it is assigned to.
     const assignee = flow.plan && !flow.plan.angenommen ? flow.plan.an : null;
-    const bySession = assignee ?? lastAuthor;
-    const ownerName = tw?.owner ?? bySession?.name;
+    // A board card's own `zustaendig` (board start, or the import's owner annotation) comes next.
+    const zust = deriveKarte(all)?.zustaendig ?? null;
+    const bySession = assignee ?? (zust?.session ? zust : null) ?? lastAuthor;
+    const byName = tw?.owner ?? (zust && !zust.session ? zust.name : null);
+    const ownerName = byName ?? bySession?.name;
     if (ownerName) {
-      const s = tw?.owner
-        ? matchOwner(tw.owner, this.sessions())
+      const s = byName
+        ? matchOwner(byName, this.sessions())
         : (this.sessions().find((x) => x.id === bySession?.session) ?? null);
-      const key = tw?.owner ? tw.owner.trim().toLowerCase() : '';
+      const key = byName ? byName.trim().toLowerCase() : '';
       const traeger = key ? this.sessions().filter((x) => x.name.toLowerCase() === key).length : 0;
       owner = {
         name: ownerName,
@@ -696,7 +699,8 @@ export function twSummary(snap: TwSnapshot): BoardList['tw'] {
 function lastAgent(entries: readonly BoardEntry[]): { name: string; session: string } | undefined {
   for (let i = entries.length - 1; i >= 0; i--) {
     const a = entries[i].autor;
-    if (a) return a;
+    // The import wrote those lines; it is nobody's owner.
+    if (a && a.session !== IMPORT_SESSION) return a;
   }
   return undefined;
 }
