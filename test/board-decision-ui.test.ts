@@ -75,6 +75,21 @@ describe('decisions in the board UI', () => {
     expect(calls).toEqual([{ url: `/api/board/entscheidung/${open.id}/antwort`, body: { option: 'b' } }]);
   });
 
+  it('Enter on a focused option button confirms a mark; without a mark it stays normal', async () => {
+    const { box, calls, doc } = boot([open]);
+    const Ev = (doc.defaultView as any).KeyboardEvent;
+    const opt = () => box.querySelector('[data-ent-opt="b"]') as HTMLButtonElement;
+    const leer = new Ev('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    opt().dispatchEvent(leer);
+    expect(leer.defaultPrevented).toBe(false);
+    opt().click();
+    const ev = new Ev('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    opt().dispatchEvent(ev);
+    await tick();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(calls).toEqual([{ url: `/api/board/entscheidung/${open.id}/antwort`, body: { option: 'b' } }]);
+  });
+
   it('the mark can be lifted (same option again), switched, and survives a re-render', () => {
     const { app, box } = boot([open]);
     const opt = (k: string) => box.querySelector(`[data-ent-opt="${k}"]`) as HTMLButtonElement;

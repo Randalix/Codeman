@@ -298,6 +298,16 @@ Object.assign(CodemanApp.prototype, {
       if (focus) ta.focus();
     };
     other.onclick = () => openOther(true);
+    // Enter on a focused option button confirms a marked choice (instead of the button's own toggle).
+    for (const b of acts.querySelectorAll('[data-ent-opt]')) {
+      b.onkeydown = (ev) => {
+        if (ev.key !== 'Enter' || !this._boardEntWahl(e.id)) return;
+        const btn = el.querySelector('.pb-ent-bestaetigen');
+        if (!btn || btn.disabled) return;
+        ev.preventDefault();
+        btn.click();
+      };
+    }
     const ok = this._boardEntBestaetigenEl(e, {
       root: el,
       bisher,

@@ -301,6 +301,32 @@ describe('"Für dich" start view', () => {
     expect(posts).toHaveLength(1);
   });
 
+  it('Enter on a focused option button (after a mouse click) confirms the mark instead of toggling it', async () => {
+    const { doc, posts, key, win, tick } = await boot();
+    await key('j');
+    const opt = doc.querySelectorAll('.pb-fuer-opt[data-key]')[1] as HTMLElement;
+    opt.click();
+    const neu = doc.querySelectorAll('.pb-fuer-opt[data-key]')[1] as HTMLElement;
+    neu.focus();
+    const ev = new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    neu.dispatchEvent(ev);
+    for (let i = 0; i < 5; i++) await tick();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(posts).toEqual([{ url: '/api/board/entscheidung/e2/antwort', body: { option: 'b' } }]);
+  });
+
+  it('Enter on an option button without a mark does nothing special (no send, not prevented)', async () => {
+    const { doc, posts, key, win, tick } = await boot();
+    await key('j');
+    const opt = doc.querySelectorAll('.pb-fuer-opt[data-key]')[0] as HTMLElement;
+    opt.focus();
+    const ev = new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    opt.dispatchEvent(ev);
+    for (let i = 0; i < 5; i++) await tick();
+    expect(ev.defaultPrevented).toBe(false);
+    expect(posts).toHaveLength(0);
+  });
+
   it('"Anderes": the text is the choice, no "Antwort senden"; "Bestätigen" sends it', async () => {
     const { doc, posts, key, win, tick } = await boot();
     await key('j');

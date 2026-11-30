@@ -813,7 +813,10 @@ Object.assign(CodemanApp.prototype, {
     if (ev.key === 'Enter' && art === 'entscheidung') {
       // Confirms a marked choice, but only where Enter means nothing else: never on a button, link
       // or field, which do their own thing (Weiter, Ändern, Anmerkung), never both (Review K2).
-      if (/^(BUTTON|A|INPUT|TEXTAREA|SELECT)$/.test(tag || '')) return false;
+      // The exception: an option button (data-ent-opt) holding the focus after a mouse click, with a
+      // mark set: Enter confirms, and the button's own click (a toggle) must not fire.
+      const istOption = tag === 'BUTTON' && ev.target.dataset?.entOpt !== undefined;
+      if (!istOption && /^(BUTTON|A|INPUT|TEXTAREA|SELECT)$/.test(tag || '')) return false;
       const ok = document.querySelector('#pbFuer .pb-ent-bestaetigen');
       if (ok && !ok.disabled) {
         ev.preventDefault();
