@@ -92,6 +92,7 @@ import { registerBoardKarteRoutes } from './board-karte-routes.js';
 import { registerBoardMsRoutes } from './board-ms-routes.js';
 import { registerBoardPunktKommentarRoutes } from './board-punkt-kommentar-routes.js';
 import { lookDienst } from './board-look-routes.js';
+import { familieDienst, registerBoardFamilieRoutes, type BaumHolder } from './board-familie-routes.js';
 import { MsLookStore } from '../../board/board-ms-look.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { MsPending } from '../../board/board-ms-pending.js';
@@ -1813,12 +1814,17 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     caller,
   });
   registerBoardLevelkarteRoutes(app, { levelkarten: deps.levelkarten });
+  let baumHolder: BaumHolder | undefined;
   if (deps.msInfo) {
     const msInfo = deps.msInfo;
     const kommentare = new MsKommentarStore((p, k) => msInfo.dateiPfad(p, k));
     // The look stage of a point (G2a): one store and one check, asked by the profile answer and by the look routes.
     const looks = new MsLookStore((p, k) => msInfo.dateiPfad(p, k));
     const look = lookDienst({ service: deps.service, punkte: deps.punkte, looks });
+    // Families and the picture board (G2b) read the tree the points' routes build: they fill the holder.
+    baumHolder = { baumVon: null };
+    const familie = familieDienst({ service: deps.service, msInfo, looks, ordnung: deps.ordnung, baum: baumHolder });
+    registerBoardFamilieRoutes(app, familie);
     // ONE place knows what waits for an entry (a session's copies and Joe's drawing views): the sweep asks only there.
     const pending = new MsPending(kommentare);
     registerBoardMsRoutes(app, ctx, {
@@ -1827,6 +1833,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       kommentare,
       pending,
       look,
+      familie,
       take: (key) => limiter.take(key),
       caller,
     });
@@ -1854,6 +1861,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     registerBoardPunkteRoutes(app, ctx, {
       ...deps,
       punkte: deps.punkte,
+      baumHolder,
       take: (key) => limiter.take(key),
       caller,
     });

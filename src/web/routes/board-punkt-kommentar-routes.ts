@@ -206,17 +206,22 @@ export function registerBoardPunktKommentarRoutes(
     const bloecke = seite.filter((a) => a.baustein === 'merkmale');
     const alle = bloecke.some((b) => !b.felder);
     const namen = new Set(bloecke.flatMap((b) => b.felder ?? []));
+    // G2b: a page with the block `familie` bears comments at the field `gemeinsam` (the family's common rules) when the
+    // area has that field, with or without a `merkmale` block.
+    const gemeinsam = hat('familie') ? (felder.find((f) => f.key === 'gemeinsam') ?? null) : null;
+    const merkmale = [
+      ...(bloecke.length ? felder.filter((f) => alle || namen.has(f.key)) : []),
+      ...(gemeinsam && !(bloecke.length && (alle || namen.has('gemeinsam'))) ? [gemeinsam] : []),
+    ].map((f) => ({ key: f.key, label: f.label }));
     return {
       teile: [
         ...(hat('karte') && levelNr ? ['karte'] : []),
         ...(hat('bilder') ? ['bild'] : []),
         ...(hat('konzept') && levelNr ? ['konzept'] : []),
-        ...(bloecke.length ? ['merkmal'] : []),
+        ...(bloecke.length || gemeinsam ? ['merkmal'] : []),
       ] as AnkerTeil[],
       bildMitStelle: hat('karte'),
-      merkmale: bloecke.length
-        ? felder.filter((f) => alle || namen.has(f.key)).map((f) => ({ key: f.key, label: f.label }))
-        : [],
+      merkmale,
     };
   };
 

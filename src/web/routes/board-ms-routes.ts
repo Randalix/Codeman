@@ -45,6 +45,7 @@ import {
 } from '../../board/board-ms-info.js';
 import type { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import type { LookDienst } from './board-look-routes.js';
+import type { FamilieDienst } from './board-familie-routes.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { jargonIn } from '../../board/joe-text.js';
 import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
@@ -66,6 +67,8 @@ export function registerBoardMsRoutes(
     pending?: MsPending;
     /** The look stage (G2a): the stage joins the profile answer of a point that has one. */
     look?: LookDienst;
+    /** Families (G2b): a page with the block `familie` gets the field `familie` in the profile answer. */
+    familie?: FamilieDienst;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -111,6 +114,7 @@ export function registerBoardMsRoutes(
     const kommentare = deps.kommentare?.fuerSeite(projekt, key);
     // Only a point whose page has a look stage carries the field (no second request per page).
     const look = await deps.look?.fuer(projekt, key);
+    const familie = await deps.familie?.fuer(projekt, key);
     return {
       success: true,
       data: {
@@ -119,6 +123,7 @@ export function registerBoardMsRoutes(
         ...konzeptDaten(ms, projekt, key),
         ...(kommentare ? { kommentare } : {}),
         ...(look ? { look } : {}),
+        ...(familie ? { familie } : {}),
       },
     };
   });

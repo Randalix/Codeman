@@ -117,6 +117,8 @@ export interface BoardBereich extends BoardQuelle {
   steckbriefFelder: MsFeldDef[] | null;
   /** The page of its milestones (`seite`, page builder G0a, checked by `seiteOf`); null = the standard page. */
   seite: SeitenAbschnitt[] | null;
+  /** The area's own page: `tafel` = the picture board of its families on top (G2b); null = as before. */
+  uebersicht: 'tafel' | null;
   /** What `seiteOf` dropped or changed, for the log and the page (no text from board.json over 80 characters). */
   seiteWarnungen: string[];
   /** The area's lead (`leitung`: session name or id prefix): sets points and relations here directly. */
@@ -219,6 +221,13 @@ export function loadProjectMap(
     const felder = feldDefs(b.steckbrief_felder, key);
     const seite = seiteOf(b.seite, felder ?? MS_FELDER_LEVEL);
     warnSeite(key, seite.warnungen);
+    // G2b: `uebersicht` only 'tafel'; another value is a warning and falls away.
+    const uebersicht = b.uebersicht === 'tafel' ? ('tafel' as const) : null;
+    if (b.uebersicht !== undefined && uebersicht === null) {
+      const w = `uebersicht ${JSON.stringify(b.uebersicht)?.slice(0, 40)} unbekannt, ohne Übersicht`;
+      seite.warnungen.push(w);
+      warnSeite(key, [w]);
+    }
     bereiche.push({
       key,
       name,
@@ -229,6 +238,7 @@ export function loadProjectMap(
       bautAuf: [],
       steckbriefFelder: felder,
       seite: seite.seite,
+      uebersicht,
       seiteWarnungen: seite.warnungen,
       leitung: oneLine(b.leitung, 64),
       ...quelleOf(b),

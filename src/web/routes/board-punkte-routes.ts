@@ -15,6 +15,7 @@
  * herkunft per role: see board-punkte.ts.
  */
 
+import type { BaumHolder } from './board-familie-routes.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
@@ -56,6 +57,8 @@ export function registerBoardPunkteRoutes(
     wege?: WegStore;
     /** Folders and order (vertrag-ordner.md); their routes exist only when given. */
     ordnung?: OrdnungStore;
+    /** Families and the picture board read the tree through this (G2b): filled here, read when a request comes. */
+    baumHolder?: BaumHolder;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -288,6 +291,8 @@ export function registerBoardPunkteRoutes(
       ...(ordnung?.zeilen ? { ordnung } : {}),
     });
   };
+
+  if (deps.baumHolder) deps.baumHolder.baumVon = baumVon;
 
   // The project tree: read only, derived from points, relations, cards and the order. Writes nothing.
   app.get(`${base}/baum`, async (req, reply) => {

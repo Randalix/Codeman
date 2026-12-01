@@ -38,6 +38,8 @@ export const SEITE_BAUSTEINE = [
   'karte',
   'konzept',
   'eckdaten',
+  // G2b: the family of a type (its parent type's common rules and its siblings as tiles).
+  'familie',
 ] as const;
 export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
 
@@ -74,6 +76,8 @@ const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
   'karte',
   'konzept',
   'eckdaten',
+  // G2b: one family section per page.
+  'familie',
 ]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
@@ -294,6 +298,11 @@ export function seiteFuer(key: string, seite: readonly SeitenAbschnitt[] | null)
   if (seite && seite.length) return seite;
   if (LEVEL_PUNKT_RE.test(key)) return VORLAGE_LEVEL; // TRANSITION (G1): remove only after talking to the owner
   return VORLAGE_STANDARD;
+}
+
+/** Whether a page has the block `familie` (G2b). */
+export function seiteHatFamilie(seite: readonly SeitenAbschnitt[]): boolean {
+  return seite.some((a) => a.baustein === 'familie');
 }
 
 /** Whether a page carries the look stage (G2a): a `kopf` block with `stand: "look"`. */
