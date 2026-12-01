@@ -48,7 +48,9 @@ export interface GefundeneFamilie {
   mitglieder: { key: string; name: string }[];
 }
 
-const istMeilenstein = (k: BaumKnoten): boolean => k.art === 'meilenstein' && k.id.startsWith('punkt:');
+// `haupt !== false`: a copy of a node in a folder (a reference row) is no member.
+const istMeilenstein = (k: BaumKnoten): boolean =>
+  k.art === 'meilenstein' && k.id.startsWith('punkt:') && k.haupt !== false;
 const keyVon = (k: BaumKnoten): string => k.id.slice('punkt:'.length);
 const mitglied = (k: BaumKnoten) => ({ key: keyVon(k), name: k.name });
 
