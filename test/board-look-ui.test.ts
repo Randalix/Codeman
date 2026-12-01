@@ -1,7 +1,7 @@
 /**
  * @fileoverview The look stage on the point page (G2a, board-look-ui.js and its hooks in board-seite-ui.js and
  * board-punkt-verlauf-ui.js): the pill per stage (and "abgenommen (älter) · neuer Kandidat" / "· jetzt offen"), the button
- * "✓ Look abnehmen …" (visible when the newest line is no valid approval), the field with a required single picture (the
+ * "✓ Look abnehmen …" (visible only while the newest line is a candidate), the field with a required single picture (the
  * candidate preselected, "Ohne Bild keine Abnahme"), errors (4xx a line, 5xx "Neu versuchen"), "Rückgängig", the marks at the
  * pictures (none for a picture that left the set; the pill names it), pages without a look unchanged, and no innerHTML.
  */
@@ -255,23 +255,28 @@ describe('the pill', () => {
 });
 
 describe('the button "✓ Look abnehmen …"', () => {
-  it('visible while the newest line is no approval (offen, Kandidat, an older approval with a newer line)', async () => {
+  it('visible while the newest line is a candidate (also with an older approval before it)', async () => {
     const ab = STAND.abgenommen().abnahme;
     for (const look of [
-      STAND.offen,
       STAND.kandidat,
       { stufe: 'kandidat', aktuell: eintrag(A2), abnahme: ab, rueckgaengigBis: null },
-      { stufe: 'offen', aktuell: eintrag(A2, { stufe: 'offen' }), abnahme: ab, rueckgaengigBis: null },
     ]) {
       const { oeffne, doc } = await boot({ look });
       await oeffne();
       expect(knopf(doc.querySelector('.pb-look'), '✓ Look abnehmen …'), JSON.stringify(look.stufe)).toBeTruthy();
     }
   });
-  it('invisible when the newest line is the approval', async () => {
-    const { oeffne, doc } = await boot({ look: STAND.abgenommen() });
-    await oeffne();
-    expect(knopf(doc.querySelector('.pb-look'), '✓ Look abnehmen …')).toBeUndefined();
+  it('invisible at "offen" (also with an older approval before it) and when the newest line is the approval', async () => {
+    const ab = STAND.abgenommen().abnahme;
+    for (const look of [
+      STAND.offen,
+      { stufe: 'offen', aktuell: eintrag(A2, { stufe: 'offen' }), abnahme: ab, rueckgaengigBis: null },
+      STAND.abgenommen(),
+    ]) {
+      const { oeffne, doc } = await boot({ look });
+      await oeffne();
+      expect(knopf(doc.querySelector('.pb-look'), '✓ Look abnehmen …'), JSON.stringify(look.stufe)).toBeUndefined();
+    }
   });
 });
 
@@ -292,8 +297,8 @@ describe('the field of the approval', () => {
     expect(pop.textContent).toContain('Tunnel (Kandidat)');
     expect(knopf(pop, 'Abnehmen')!.disabled).toBe(false);
   });
-  it('no candidate: nothing chosen, "Abnehmen" is off until one is picked', async () => {
-    const { doc, win } = await offen(STAND.offen);
+  it('a candidate whose picture left the set: nothing chosen, "Abnehmen" is off until one is picked', async () => {
+    const { doc, win } = await offen({ ...STAND.kandidat, aktuell: eintrag(A1, { bild: GONE }) });
     const pop = doc.querySelector('.pb-look-pop') as HTMLElement;
     expect(knopf(pop, 'Abnehmen')!.disabled).toBe(true);
     const r = pop.querySelectorAll('input[type=radio]')[1] as HTMLInputElement;
@@ -302,7 +307,7 @@ describe('the field of the approval', () => {
     expect(knopf(pop, 'Abnehmen')!.disabled).toBe(false);
   });
   it('without pictures at the point: "Ohne Bild keine Abnahme", the button stays off', async () => {
-    const { doc } = await offen(STAND.offen, { bilder: false });
+    const { doc } = await offen(STAND.kandidat, { bilder: false });
     const pop = doc.querySelector('.pb-look-pop') as HTMLElement;
     expect(pop.querySelectorAll('input[type=radio]')).toHaveLength(0);
     const hinweis = pop.querySelector('.pb-look-leer') as HTMLElement;

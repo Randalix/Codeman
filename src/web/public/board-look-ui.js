@@ -6,7 +6,8 @@
  * field `look` (the server sends it for a point that has a look; nothing is asked a second time). In the head: a pill
  * "Look: offen | Kandidat | abgenommen"; Joe's approval stays visible until he takes it back himself, so after a new
  * candidate or "offen" of the lead the pill reads "abgenommen (älter) · neuer Kandidat" / "· jetzt offen". The button
- * "✓ Look abnehmen …" opens a small field: one picture of the point (required, the candidate preselected) and a free
+ * "✓ Look abnehmen …" appears only while the newest line is a candidate (Joe): not at "offen", not after an approval, and
+ * not for an older approval with a newer "offen". It opens a small field: one picture of the point (required, the candidate preselected) and a free
  * sentence; "Rückgängig" in the pill while the server still allows it. At the pictures of the `bilder` block the
  * candidate's and the approved one carry a small mark ("Kandidat", "✓ abgenommen", "abgenommen (älter)"); a picture that
  * is no longer in the current set gets no mark and the pill names it from the stored line instead.
@@ -64,7 +65,7 @@ Object.assign(CodemanApp.prototype, {
     return s && s.key === key && s.data ? boardSeiteBilder(s.data) : [];
   },
 
-  /** The line of the head: the pill(s), "Rückgängig" and "✓ Look abnehmen …"; null on a page without a look. */
+  /** The line of the head: the pill(s), "Rückgängig" and, only at a candidate, "✓ Look abnehmen …"; null on a page without a look. */
   _boardLookKopfEl(n, hit) {
     const key = n?.id?.startsWith('punkt:') ? n.id.slice(6) : '';
     if (!key) return null;
@@ -105,7 +106,7 @@ Object.assign(CodemanApp.prototype, {
       r.onclick = () => this._boardLookZurueck(ab.id);
       box.append(r);
     }
-    if (look.stufe !== 'abgenommen') {
+    if (look.stufe === 'kandidat') {
       const b = boardEl('button', 'pb-btn primary pb-look-abnehmen', '✓ Look abnehmen …');
       b.type = 'button';
       b.onclick = () => this._boardLookDialog(box, look, key);
