@@ -616,6 +616,9 @@ Object.assign(CodemanApp.prototype, {
     const wartetZeile = this._boardWartetZeileEl(n);
     if (wartetZeile) pane.append(wartetZeile);
     if (level && this._boardLevelBaumPane(pane, n, hit)) return;
+    // The picture board of an area (G2b, `uebersicht: "tafel"`) stands on top; everything the pane showed before stays below it.
+    const tafel = n.art === 'bereich' ? this._boardTafelEl?.(n) : null;
+    if (tafel) pane.append(tafel);
     // The whole page of a main point (not a ↗ copy); below 600px this is the only way in.
     if (n.id.startsWith('punkt:') && n.haupt !== false && this._boardPunktOeffnen) {
       const seite = boardEl('button', 'pb-btn primary pb-baum-seite', 'Ganze Seite ↗');

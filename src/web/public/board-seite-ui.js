@@ -287,6 +287,14 @@ const BOARD_BAUSTEINE = {
     },
   },
 
+  // G2b: the family of a type (its parent type's common rules and its siblings as tiles), built by board-familie-ui.js.
+  familie: {
+    titel: 'Familie',
+    bau(ctx, cfg) {
+      return ctx.app._boardFamilieBau?.(ctx, cfg) ?? null;
+    },
+  },
+
   merkmale: {
     titel: 'Merkmale',
     /**

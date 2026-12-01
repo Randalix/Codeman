@@ -4913,3 +4913,130 @@ span.pb-kz-mchip {
     font-size: 16px;
   }
 }
+
+/* ── Families and the picture board (G2b, board-familie-ui.js) ── */
+.pb-fam-h {
+  margin: 12px 0 6px;
+  font-size: 1rem;
+}
+.pb-fam-regeln {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pb-fam-regel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--pb-rule);
+}
+.pb-fam-regeltext {
+  flex: 1 1 14em;
+  min-width: 0;
+}
+.pb-fam-eltern {
+  margin: 0 0 10px;
+}
+.pb-fam-raster {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+.pb-fam-kachel {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  background: var(--pb-sheet);
+  overflow: hidden;
+  cursor: pointer;
+}
+.pb-fam-bildflaeche {
+  aspect-ratio: 16 / 9;
+  background: var(--pb-grid);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.pb-fam-bildbild {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.pb-fam-unter {
+  padding: 8px 10px 10px;
+}
+.pb-fam-titel {
+  font-weight: 600;
+  min-height: 32px;
+  text-align: left;
+}
+.pb-fam-look {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pb-fam-warnung,
+.pb-fam-weitere {
+  margin: 8px 0 0;
+  color: var(--pb-ink-2);
+  font-size: 0.85rem;
+}
+.pb-tafel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 16px;
+}
+.pb-tafel-zahlen {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pb-tafel-zahl {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  background: var(--pb-sheet);
+}
+.pb-tafel-zahl b {
+  font-size: 1.25rem;
+}
+.pb-tafel-zahl span {
+  color: var(--pb-ink-2);
+  font-size: 0.85rem;
+}
+.pb-tafel-familie {
+  margin-top: 6px;
+}
+.pb-tafel-ordner {
+  font-size: 1rem;
+  font-weight: 600;
+  min-height: 32px;
+}
+.pb-tafel-leitsatz {
+  margin: 0 0 8px;
+}
+@media (max-width: 699px) {
+  .pb-fam-raster {
+    grid-template-columns: 1fr;
+  }
+  .pb-fam-titel,
+  .pb-tafel-ordner,
+  .pb-fam-kachel .pb-seite-akt .pb-link,
+  .pb-fam-eltern-link,
+  .pb-fam-regel .pb-link {
+    min-height: 44px;
+  }
+}

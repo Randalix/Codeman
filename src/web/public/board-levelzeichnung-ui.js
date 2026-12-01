@@ -384,7 +384,8 @@ Object.assign(CodemanApp.prototype, {
     root.append(box);
     let ohneAnsicht = false;
     senden.onclick = async () => {
-      const basis = this._boardKmBasis?.();
+      // `x.basis`: a tile of the family board writes to its MEMBER's point (G2b).
+      const basis = x.basis ?? this._boardKmBasis?.();
       if (!basis) return;
       senden.disabled = true;
       zurueck.disabled = true;
@@ -418,7 +419,7 @@ Object.assign(CodemanApp.prototype, {
         return;
       }
       this._boardZeZu();
-      this._boardKmUndoToast?.(r.data.id);
+      this._boardKmUndoToast?.(r.data.id, x.basis);
       this._boardSteckbriefLoad?.();
     };
   },

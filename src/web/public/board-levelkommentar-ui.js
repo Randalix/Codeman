@@ -197,7 +197,8 @@ Object.assign(CodemanApp.prototype, {
     });
     ab.onclick = () => this._boardKmZu();
     senden.onclick = async () => {
-      const basis = this._boardKmBasis();
+      // `o.basis`: a tile of the family board writes to its MEMBER's point (G2b), not to the page's own.
+      const basis = o.basis ?? this._boardKmBasis();
       const typ = pop.querySelector('input[type=radio]:checked')?.value || 'kommentar';
       if (!basis || !ta.value.trim()) return;
       senden.disabled = true;
@@ -209,7 +210,7 @@ Object.assign(CodemanApp.prototype, {
         return;
       }
       this._boardKmZu();
-      this._boardKmUndoToast(r.data.id);
+      this._boardKmUndoToast(r.data.id, o.basis);
       this._boardSteckbriefLoad?.();
     };
     this._boardKmPlatz(pop, o.host, o.fx, o.fy);
@@ -219,7 +220,7 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** "Gespeichert · Rückgängig" for 10 seconds; the button takes the entry back (server checks again). */
-  _boardKmUndoToast(kid) {
+  _boardKmUndoToast(kid, basis) {
     for (const e of document.querySelectorAll('.pb-km-toast')) e.remove();
     const t = boardEl('div', 'pb-km-toast');
     t.setAttribute('role', 'status');
@@ -228,7 +229,7 @@ Object.assign(CodemanApp.prototype, {
     b.type = 'button';
     b.onclick = async () => {
       b.disabled = true;
-      const ok = await this._boardKmZurueck(kid);
+      const ok = await this._boardKmZurueck(kid, basis);
       if (ok) t.remove();
       else b.disabled = false;
     };
@@ -240,8 +241,8 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** Take a comment back; the server's reason is shown when it refuses. Returns true when it was taken back. */
-  async _boardKmZurueck(kid) {
-    const basis = this._boardKmBasis();
+  async _boardKmZurueck(kid, basisDes) {
+    const basis = basisDes ?? this._boardKmBasis();
     if (!basis) return false;
     const r = await boardPost(boardUrl(`${basis}/kommentar/${encodeURIComponent(kid)}/zurueck`), {});
     if (!r.ok) {
@@ -425,7 +426,12 @@ Object.assign(CodemanApp.prototype, {
       x.nr ?? null
     );
     fig.scrollIntoView?.({ block: 'center' });
-    return this._boardKmDialog({ host: fig, anker: { teil: 'bild', bild: x.id }, ort: `Neuer Kommentar zu ${ort}` });
+    return this._boardKmDialog({
+      host: fig,
+      anker: { teil: 'bild', bild: x.id },
+      ort: `Neuer Kommentar zu ${ort}`,
+      ...(x.basis ? { basis: x.basis } : {}),
+    });
   },
 
   /** The URL of a milestone's copy (a picture), as every page of the profile serves it. */
