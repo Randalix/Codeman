@@ -12,6 +12,7 @@
  * Nothing here reads a file or a path; the caller hands over each member's entries.
  */
 
+import type { MiniProfil } from './board-strassenprofile.js';
 import type { Baum, BaumKnoten } from './board-baum.js';
 import type { MsInfoEntry } from './board-ms-info.js';
 import { namedKopie } from './board-ms-info.js';
@@ -34,6 +35,10 @@ export interface FamilieMitglied {
   bild?: { id: string; name: string };
   /** The field `unterschied`: what this type does differently. */
   unterschied?: string;
+  /** G2c: the road profile for the small cross-section of the tile (only when the type has one). */
+  profil?: MiniProfil;
+  /** G2c: the width of the road in metres (the chip "18 m"). */
+  breite?: number;
 }
 
 export interface OrdnerRef {

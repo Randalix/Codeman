@@ -420,3 +420,27 @@ export function strasseAntwort(
     stand: { erzeugt: datei.erzeugt, roads_md5: datei.roads_md5 },
   };
 }
+
+/** What the small drawing of a tile needs: no type name, no lamp spacing, no deck share. */
+export type MiniProfil = Omit<Strassenprofil, 'typ' | 'deck_anteil' | 'laterne_abstand' | 'gebaut'>;
+
+/** The small profile of one type for the family and board answers (G2c), or null when the type has none. */
+export function miniProfilFuer(datei: StrassenprofileDatei | null, key: string): MiniProfil | null {
+  if (!datei || !Object.hasOwn(datei.typ_zu_profil, key)) return null;
+  const name = datei.typ_zu_profil[key];
+  if (!name || !Object.hasOwn(datei.profile, name)) return null;
+  const p = datei.profile[name];
+  return {
+    breite: p.breite,
+    gesamtbreite: p.gesamtbreite,
+    spuren: p.spuren,
+    mittelstreifen: p.mittelstreifen,
+    gehweg: p.gehweg,
+    standstreifen: p.standstreifen,
+    standstreifen_seite: p.standstreifen_seite,
+    planke: p.planke,
+    deck: p.deck,
+    tunnel: p.tunnel,
+    hang: p.hang,
+  };
+}

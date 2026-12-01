@@ -20,6 +20,8 @@ import type { BoardService } from '../../board/board-service.js';
 import type { Ordnung, OrdnungStore } from '../../board/board-ordnung.js';
 import { MS_FELDER_LEVEL, type MsInfoStore } from '../../board/board-ms-info.js';
 import type { LookStand, MsLookStore } from '../../board/board-ms-look.js';
+import { miniProfilFuer, type StrassenprofileDatei } from '../../board/board-strassenprofile.js';
+import type { StrasseDienst } from './board-strasse-dienst.js';
 import { seiteFuer, seiteHatFamilie, seiteHatLook } from '../../board/board-seite.js';
 import {
   MAX_FAMILIE_MITGLIEDER,
@@ -75,6 +77,8 @@ export interface FamilieDeps {
   looks: MsLookStore;
   ordnung?: OrdnungStore;
   baum: BaumHolder;
+  /** G2c: the road profiles; a member then carries `profil` and `breite`. */
+  strasse?: StrasseDienst;
 }
 
 export function familieDienst(deps: FamilieDeps): FamilieDienst {
@@ -84,7 +88,12 @@ export function familieDienst(deps: FamilieDeps): FamilieDienst {
     deps.baum.baumVon ? deps.baum.baumVon(p, deps.ordnung?.ordnung(p.key)) : null;
 
   /** One member: its own entries (one file), its own look, its tile picture, its two fields. */
-  const mitgliedDaten = (p: BoardProject, b: BoardBereich | undefined, m: { key: string; name: string }) => {
+  const mitgliedDaten = (
+    p: BoardProject,
+    b: BoardBereich | undefined,
+    m: { key: string; name: string },
+    profile: StrassenprofileDatei | null
+  ) => {
     const entries = deps.msInfo.read(p.key, m.key);
     const defs = b?.steckbriefFelder ?? MS_FELDER_LEVEL;
     const hat = (k: string) => defs.some((f) => f.key === k);
@@ -95,9 +104,11 @@ export function familieDienst(deps: FamilieDeps): FamilieDienst {
       ? deps.looks.stand(p.key, m.key)
       : null;
     const bild = kachelBild(entries, look);
+    const profil = miniProfilFuer(profile, m.key);
     const mitglied: FamilieMitglied = {
       key: m.key,
       titel: m.name,
+      ...(profil ? { profil, breite: profil.breite } : {}),
       ...(look ? { look } : {}),
       ...(bild ? { bild } : {}),
       ...(unterschied ? { unterschied } : {}),
@@ -115,7 +126,8 @@ export function familieDienst(deps: FamilieDeps): FamilieDienst {
       const b = p.bereiche.find((x) => x.key === fam.bereich);
       if (!seiteHatFamilie(seiteFuer(key, b?.seite ?? null))) return null;
       const alle = fam.mitglieder.slice(0, MAX_FAMILIE_MITGLIEDER);
-      const daten = alle.map((m) => mitgliedDaten(p, b, m));
+      const profile = (await deps.strasse?.datei(projektKey)) ?? null;
+      const daten = alle.map((m) => mitgliedDaten(p, b, m, profile));
       const e = elternTyp(daten.map((d) => ({ key: d.mitglied.key, titel: d.mitglied.titel, gemeinsam: d.gemeinsam })));
       return {
         ordner: fam.ordner,
@@ -133,6 +145,7 @@ export function familieDienst(deps: FamilieDeps): FamilieDienst {
       if (!p || !b || b.uebersicht !== 'tafel') return null;
       const baum = await baumDes(p);
       if (!baum) return null;
+      const profile = (await deps.strasse?.datei(projektKey)) ?? null;
       const s = tafelStruktur(baum, bereich);
       let rest = MAX_TAFEL_MEILENSTEINE;
       let weitere = 0;
@@ -148,7 +161,7 @@ export function familieDienst(deps: FamilieDeps): FamilieDienst {
           weitere += f.mitglieder.length;
           continue;
         }
-        const daten = nehmen(f.mitglieder).map((m) => mitgliedDaten(p, b, m));
+        const daten = nehmen(f.mitglieder).map((m) => mitgliedDaten(p, b, m, profile));
         if (!daten.length) continue;
         const e = elternTyp(
           daten.map((d) => ({ key: d.mitglied.key, titel: d.mitglied.titel, gemeinsam: d.gemeinsam }))
@@ -163,7 +176,7 @@ export function familieDienst(deps: FamilieDeps): FamilieDienst {
           mitglieder: daten.map((d) => d.mitglied),
         });
       }
-      const ohneOrdner = nehmen(s.ohneOrdner).map((m) => mitgliedDaten(p, b, m).mitglied);
+      const ohneOrdner = nehmen(s.ohneOrdner).map((m) => mitgliedDaten(p, b, m, profile).mitglied);
       const alle = [...familien.flatMap((f) => f.mitglieder), ...ohneOrdner];
       return {
         zahlen: {

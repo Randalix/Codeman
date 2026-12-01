@@ -5040,3 +5040,157 @@ span.pb-kz-mchip {
     min-height: 44px;
   }
 }
+
+/* ── G2c: cross-section of a road type (board-querschnitt-ui.js) ─────────────────────────────────────────────
+   Colours only from the board's variables, so light and dark follow the board's switch. The SVG has a fixed size in px
+   (1 m = the page's scale) and is kept inside its column: the height follows the view box, the page never scrolls sideways. */
+.pb-qs-box {
+  max-width: 100%;
+  overflow: hidden;
+  background: var(--pb-sheet);
+  border: 1px solid var(--pb-rule);
+  border-radius: 6px;
+  padding: 6px;
+  display: flex;
+  justify-content: center;
+}
+.pb-qs {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.pb-qs-klick {
+  cursor: crosshair;
+}
+.pb-qs-boden {
+  fill: var(--pb-grid);
+  stroke: var(--pb-ink-2);
+  stroke-width: 1;
+}
+.pb-qs-stuetze {
+  fill: var(--pb-ink-2);
+}
+.pb-qs-platte {
+  fill: var(--pb-ink-2);
+}
+.pb-qs-platte.deck {
+  fill: var(--pb-ink-2);
+}
+.pb-qs-band {
+  stroke: var(--pb-ink-2);
+  stroke-width: 1;
+}
+.pb-qs-band.spur {
+  fill: var(--pb-rule);
+}
+.pb-qs-band.gehweg {
+  fill: var(--pb-sleep);
+}
+.pb-qs-band.standstreifen {
+  fill: var(--pb-warn-soft);
+  stroke: var(--pb-warn);
+}
+.pb-qs-band.mittelstreifen {
+  fill: var(--pb-ok-soft);
+  stroke: var(--pb-ok);
+}
+.pb-qs-teiler {
+  stroke: var(--pb-ink-2);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.pb-qs-pfeil circle {
+  fill: none;
+  stroke: var(--pb-ink);
+  stroke-width: 1.5;
+}
+.pb-qs-pfeil .punkt {
+  fill: var(--pb-ink);
+  stroke: none;
+}
+.pb-qs-pfeil .kreuz {
+  stroke: var(--pb-ink);
+  stroke-width: 1.5;
+}
+.pb-qs-planke {
+  stroke: var(--pb-accent);
+  stroke-width: 3;
+}
+.pb-qs-planke.ab_abfall {
+  stroke-dasharray: 4 3;
+}
+.pb-qs-laterne line {
+  stroke: var(--pb-warn);
+  stroke-width: 2;
+}
+.pb-qs-laterne .kopf {
+  fill: var(--pb-warn);
+}
+.pb-qs-bogen {
+  stroke: var(--pb-ink-2);
+  stroke-width: 3;
+  fill: none;
+}
+.pb-qs-mass {
+  stroke: var(--pb-ink-2);
+  stroke-width: 1;
+}
+.pb-qs-text {
+  fill: var(--pb-ink);
+  font: 500 11px var(--pb-f-mono);
+}
+.pb-qs-text.hinweis {
+  fill: var(--pb-ink-2);
+}
+.pb-qs-text.gesamt {
+  font-weight: 700;
+}
+.pb-qs-chip,
+.pb-qs-kopf {
+  font-family: var(--pb-f-mono);
+}
+.pb-fam-qs,
+.pb-fam-qsflaeche {
+  background: var(--pb-sheet);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 4px 6px;
+  overflow: hidden;
+}
+.pb-fam-qsflaeche {
+  background: var(--pb-grid);
+}
+.pb-fam-vergleich {
+  margin: 0 0 14px;
+}
+.pb-fam-vgl-zeile {
+  margin: 0 0 10px;
+  max-width: 100%;
+  overflow: hidden;
+}
+.pb-fam-vgl-kopf {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 2px;
+}
+.pb-is-liste {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.pb-is-zeile {
+  padding: 3px 0;
+}
+.pb-is-meter {
+  font-family: var(--pb-f-mono);
+  color: var(--pb-ink-2);
+}
+@media (max-width: 700px) {
+  .pb-is-level,
+  .pb-qs-box + .pb-seite-akt .pb-link {
+    min-height: 44px;
+  }
+}

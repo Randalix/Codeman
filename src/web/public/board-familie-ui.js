@@ -57,10 +57,10 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /**
-   * One tile of a member `m` ({key, titel, look?, bild?, unterschied?}). `eigen`: the key of the page it stands on, whose own
-   * tile is not drawn by the caller. The picture keeps a fixed 16:9 shape (nothing jumps), loads lazily and carries the buttons.
+   * One tile of a member `m` ({key, titel, look?, bild?, unterschied?, profil?, breite?}). `opt.massstab` and `opt.elternBreite`
+   * (G2c): the raster's scale for the small cross-section and the parent type's width for the chip. The picture keeps a fixed 16:9 shape (nothing jumps), loads lazily and carries the buttons.
    */
-  _boardFamilieKachel(projekt, m) {
+  _boardFamilieKachel(projekt, m, opt = {}) {
     const fig = boardEl('figure', 'pb-seite-bild pb-fam-kachel');
     fig.dataset.key = m.key;
     const basis = this._boardFamilieBasis(projekt, m.key);
@@ -83,6 +83,12 @@ Object.assign(CodemanApp.prototype, {
       flaeche.append(img);
       fig.append(flaeche);
     }
+    // G2c: the small cross-section from the profile, under the picture, or big in its place when the tile has none.
+    if (m.profil && typeof boardQuerschnittSvg === 'function') {
+      const qs = boardEl('div', m.bild ? 'pb-fam-qs' : 'pb-fam-bildflaeche pb-fam-qsflaeche');
+      qs.append(boardQuerschnittSvg(m.profil, { massstab: opt.massstab || 6, mini: true }));
+      fig.append(qs);
+    }
     const cap = boardEl('figcaption', 'pb-seite-unter pb-fam-unter');
     const titel = boardEl('button', 'pb-link pb-fam-titel', m.titel);
     titel.type = 'button';
@@ -90,6 +96,8 @@ Object.assign(CodemanApp.prototype, {
     const kopf = boardEl('div', 'pb-seite-bildkopf');
     kopf.append(titel);
     if (m.look) kopf.append(boardFamiliePille(m.look));
+    if (m.breite != null && this._boardQuerschnittChip)
+      kopf.append(this._boardQuerschnittChip(m.breite, m.key === opt.eltern ? null : opt.elternBreite));
     cap.append(kopf);
     if (m.unterschied) cap.append(boardEl('p', 'pb-seite-satz pb-fam-satz', m.unterschied));
     if (item && this._boardSeiteBildKnoepfe) {
@@ -107,9 +115,14 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** The tiles of some members in a grid (one column on a phone, `minmax(220px, 1fr)` on a desktop). */
-  _boardFamilieRaster(projekt, mitglieder) {
+  _boardFamilieRaster(projekt, mitglieder, opt = {}) {
     const grid = boardEl('div', 'pb-fam-raster');
-    for (const m of mitglieder) grid.append(this._boardFamilieKachel(projekt, m));
+    // G2c: ONE scale for the cross-sections of the raster (from the widest member of the family), and the parent's width.
+    const alle = opt.alle || mitglieder;
+    const massstab = this._boardQuerschnittKachelMassstab?.(alle);
+    const eltern = opt.eltern ?? null;
+    const elternBreite = eltern ? (alle.find((x) => x.key === eltern)?.breite ?? null) : null;
+    for (const m of mitglieder) grid.append(this._boardFamilieKachel(projekt, m, { massstab, eltern, elternBreite }));
     return grid;
   },
 
@@ -157,8 +170,29 @@ Object.assign(CodemanApp.prototype, {
       zeile.append(a);
       sec.append(zeile);
     }
+    // G2c: on the parent's page the cross-sections of all members one under the other, in the page's one scale.
+    if (istEltern && typeof boardQuerschnittSvg === 'function') {
+      const mitProfil = f.mitglieder.filter((m) => m.profil);
+      if (mitProfil.length) {
+        const vgl = boardEl('div', 'pb-fam-vergleich');
+        vgl.append(boardEl('h3', 'pb-fam-h', 'Querschnitte im Vergleich'));
+        const massstab = this._boardQuerschnittMassstab(ctx);
+        for (const m of mitProfil) {
+          const zeile = boardEl('div', 'pb-fam-vgl-zeile');
+          zeile.dataset.key = m.key;
+          const name = boardEl('button', 'pb-link pb-fam-vgl-name', m.titel);
+          name.type = 'button';
+          name.onclick = () => this._boardPunktOeffnen?.(m.key);
+          const kopf = boardEl('div', 'pb-fam-vgl-kopf');
+          kopf.append(name, this._boardQuerschnittChip(m.breite, null));
+          zeile.append(kopf, boardQuerschnittSvg(m.profil, { massstab, mini: true }));
+          vgl.append(zeile);
+        }
+        sec.append(vgl);
+      }
+    }
     const andere = f.mitglieder.filter((m) => m.key !== key);
-    if (andere.length) sec.append(this._boardFamilieRaster(projekt, andere));
+    if (andere.length) sec.append(this._boardFamilieRaster(projekt, andere, { alle: f.mitglieder, eltern: f.eltern }));
     else sec.append(boardEl('p', 'pb-note', 'Keine weiteren Typen in dieser Familie.'));
     for (const h of this._boardFamilieHinweise(f)) sec.append(h);
     sec.dataset.zahl = String(andere.length);
@@ -245,7 +279,7 @@ Object.assign(CodemanApp.prototype, {
       h.append(a);
       block.append(h);
       if (f.leitsatz) block.append(boardEl('p', 'pb-seite-satz pb-tafel-leitsatz', f.leitsatz));
-      block.append(this._boardFamilieRaster(projekt, f.mitglieder));
+      block.append(this._boardFamilieRaster(projekt, f.mitglieder, { eltern: f.eltern }));
       for (const w of this._boardFamilieHinweise({ warnung: f.warnung })) block.append(w);
       sec.append(block);
     }

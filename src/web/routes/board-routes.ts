@@ -1824,10 +1824,17 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     const look = lookDienst({ service: deps.service, punkte: deps.punkte, looks });
     // Families and the picture board (G2b) read the tree the points' routes build: they fill the holder.
     baumHolder = { baumVon: null };
-    const familie = familieDienst({ service: deps.service, msInfo, looks, ordnung: deps.ordnung, baum: baumHolder });
-    registerBoardFamilieRoutes(app, familie);
     // The road profile of a type (G2c): one reader with its cache for the server's life.
     const strasse = strasseDienst({ service: deps.service, punkte: deps.punkte });
+    const familie = familieDienst({
+      service: deps.service,
+      msInfo,
+      looks,
+      ordnung: deps.ordnung,
+      baum: baumHolder,
+      strasse,
+    });
+    registerBoardFamilieRoutes(app, familie);
     // ONE place knows what waits for an entry (a session's copies and Joe's drawing views): the sweep asks only there.
     const pending = new MsPending(kommentare);
     registerBoardMsRoutes(app, ctx, {

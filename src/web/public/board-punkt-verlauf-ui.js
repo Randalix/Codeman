@@ -113,6 +113,9 @@ Object.assign(CodemanApp.prototype, {
       if (n.textStand)
         pills.append(boardEl('span', `pb-pill stand-${n.textStand}`, BAUM_STAND[n.textStand] ?? n.textStand));
     }
+    // G2c: a road type with a profile carries its width in the head ("Breite 18 m · 4 Spuren").
+    const breite = this._boardQuerschnittKopfEl?.(n);
+    if (breite) pills.append(breite);
     kopf.append(pills);
     // The look stage (G2a, board-look-ui.js): only a page whose `kopf` says `stand: "look"` shows it.
     const lookZeile = this._boardLookKopfEl?.(n, hit);

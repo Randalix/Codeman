@@ -295,6 +295,20 @@ const BOARD_BAUSTEINE = {
     },
   },
 
+  // G2c: the cross-section drawn from the road profile, and where the type is in the game (board-querschnitt-ui.js).
+  zeichnung: {
+    titel: 'Querschnitt',
+    bau(ctx, cfg) {
+      return ctx.app._boardZeichnungBau?.(ctx, cfg) ?? null;
+    },
+  },
+  imspiel: {
+    titel: 'Wo im Spiel',
+    bau(ctx, cfg) {
+      return ctx.app._boardImSpielBau?.(ctx, cfg) ?? null;
+    },
+  },
+
   merkmale: {
     titel: 'Merkmale',
     /**
@@ -464,6 +478,7 @@ Object.assign(CodemanApp.prototype, {
       const a = k.anker || {};
       if (a.teil === 'bild') return !ctx.gezeigt.bilder.has(a.bild);
       if (a.teil === 'merkmal') return !ctx.gezeigt.felder.has(a.ref);
+      if (a.teil === 'querschnitt') return !ctx.gezeigt.querschnitt;
       return true;
     });
   },
@@ -507,7 +522,7 @@ Object.assign(CodemanApp.prototype, {
       main: null,
       level: null,
       // What the blocks showed (pictures, fields), and the comments none of them shows.
-      gezeigt: { bilder: new Set(), felder: new Set() },
+      gezeigt: { bilder: new Set(), felder: new Set(), querschnitt: false },
       weitere: [],
       sec: (cfg, titel) => {
         const sec = boardEl('section', 'pb-ps-sec');

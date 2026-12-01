@@ -37,6 +37,9 @@ function boardKmOrt(anker, nr, konzept) {
     return `Konzept, Höhepunkt${text}${liste ? ' (ältere Fassung)' : ''}`;
   }
   if (anker.teil === 'karte') return anker.m != null ? `an der Strecke bei m ${anker.m}` : 'neben der Strecke';
+  // The cross-section of a road type (G2c): `x` is the place across the road, 0 = left edge, 1 = right edge.
+  if (anker.teil === 'querschnitt')
+    return anker.x != null ? `Querschnitt (${Math.round(anker.x * 100)} % von links)` : 'Querschnitt';
   // A feature (field) of a block page: the label as it was when the comment was written.
   if (anker.teil === 'merkmal') return `Merkmal „${anker.refText ?? anker.ref ?? ''}“`;
   const stelle = anker.m != null ? `m ${anker.m}${anker.m_bis != null ? `–${anker.m_bis}` : ''}` : null;
