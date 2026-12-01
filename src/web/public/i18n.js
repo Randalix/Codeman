@@ -753,6 +753,13 @@
     'Extended Keyboard Bar': '扩展键盘栏',
     'Gesture Control (beta)': '手势控制（测试版）',
     'Wheel Scrolls Local History': '滚轮滚动本地历史',
+    'History Reload Button': '历史重新加载按钮',
+    'When scrolled up after new output, offer a Reload history action that re-reads the full tmux history (a full capture on the server).':
+      '有新输出后向上滚动时，提供“重新加载历史”操作，重新读取完整的 tmux 历史（在服务器上完整捕获）。',
+    'Recent output may be missing from this view.': '此视图可能缺少最近的输出。',
+    'Reload history': '重新加载历史',
+    'Load full history': '加载完整历史',
+    'Dismiss Reload history': '忽略“重新加载历史”',
     'Auto Copy Selection': '自动复制选中内容',
     'Selection & clipboard': '选中与剪贴板',
     'Auto Copy: selection copied': '自动复制：已复制选中内容',
@@ -1161,6 +1168,16 @@
     'Filter by date range': '按日期范围筛选',
     'Filter by session status': '按会话状态筛选',
     'Filter files...': '筛选文件…',
+    'Filter loaded files · Enter to search workspace': '筛选已加载的文件 · 按 Enter 搜索工作区',
+    'Loading folder...': '正在加载文件夹…',
+    'Incomplete folder': '文件夹内容不完整',
+    'Load more': '加载更多',
+    'Retry loading': '重试加载',
+    'No files in this folder': '此文件夹中没有文件',
+    'Folder unavailable': '文件夹不可用',
+    'Workspace changed; refresh files': '工作区已更改，请刷新文件列表',
+    'No matches in loaded folders · Enter to search workspace': '已加载的文件夹中没有匹配项 · 按 Enter 搜索工作区',
+    'Search incomplete; no matches in scanned files': '搜索未完成；已扫描的文件中没有匹配项',
     Worktree: '工作树',
     'Session folder': '会话文件夹',
     'Back to worktree': '返回工作树',
@@ -1704,6 +1721,14 @@
 
   function translateDynamic(source) {
     const patterns = [
+      [
+        /^(\d+) match(?:es)? in loaded folders · Enter to search workspace$/,
+        (_m, n) => `已加载的文件夹中有 ${n} 个匹配项 · 按 Enter 搜索工作区`,
+      ],
+      [
+        /^(\d+) files, (\d+) dirs · loaded folders( · hidden shown)?$/,
+        (_m, files, dirs, hidden) => `${files} 个文件，${dirs} 个文件夹 · 已加载${hidden ? ' · 已显示隐藏项' : ''}`,
+      ],
       [/^(\d+) tokens?$/, (_m, count) => `${count} 个 Token`],
       [/^(\d+) sessions?$/, (_m, count) => `${count} 个会话`],
       [/^(\d+) tasks?$/, (_m, count) => `${count} 个任务`],

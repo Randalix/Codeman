@@ -11929,6 +11929,36 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   cursor: default;
 }
 
+.file-tree-incomplete button {
+  margin-inline-start: 0.25rem;
+  padding: 0.2rem 0.45rem;
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font: inherit;
+  font-style: normal;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.file-tree-listing-state {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.file-tree-incomplete button:hover,
+.file-tree-incomplete button:focus-visible {
+  background: var(--bg-hover);
+}
+
+@media (pointer: coarse) {
+  .file-tree-incomplete button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .file-tree-icon {
   width: 1rem;
   text-align: center;
@@ -23751,7 +23781,13 @@ html[data-session-list='sidebar'][data-sidebar='collapsed'] .session-sidebar .ta
     font-weight: 500;
   }
 
-  .session-tabs-host > .session-tabs.tabs-ledger > .session-tab .tab-status {
+  /* The bar replaces the dot, except on a WORKING cell: the bar is green for
+     idle and working alike, so the dot and its orbiting ring
+     (.tab-status.busy::after) stay, the same "working" mark the classic strip
+     and the home screens draw. An exited agent's cell hides it anyway, as the
+     classic strip hides the ring there. */
+  .session-tabs-host > .session-tabs.tabs-ledger > .session-tab .tab-status:not(.busy),
+  .session-tabs-host > .session-tabs.tabs-ledger > .session-tab.tab-agent-exited .tab-status {
     display: none;
   }
 

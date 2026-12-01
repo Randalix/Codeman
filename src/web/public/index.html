@@ -657,7 +657,7 @@
         <button type="button" class="file-browser-root-switch" id="fileBrowserRootSwitch" onclick="app.toggleFileBrowserRoot()">Session folder</button>
       </div>
       <div class="file-browser-search">
-        <input type="text" id="fileBrowserSearch" placeholder="Filter files..." oninput="app.filterFileBrowser(this.value)">
+        <input type="text" id="fileBrowserSearch" enterkeyhint="search" placeholder="Filter loaded files · Enter to search workspace" oninput="app.filterFileBrowser(this.value)" onkeydown="if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); app.searchFileBrowser(this.value); }">
       </div>
       <div class="file-browser-body" id="fileBrowserTree">
         <div class="file-browser-empty">Select a session to view files</div>
@@ -2187,6 +2187,13 @@
                       <span class="set-row-desc">Plain wheel or two-finger swipe pages the terminal's own scrollback instead of the CLI transcript. Shift+wheel always reaches local scrollback.</span>
                     </div>
                     <label class="switch switch-sm"><input type="checkbox" id="appSettingsTerminalWheelLocal"><span class="slider"></span></label>
+                  </div>
+                  <div class="set-row" data-search="history reload button repair scrollback">
+                    <div class="set-row-text">
+                      <span class="set-row-label">History Reload Button <span class="set-scope">device</span></span>
+                      <span class="set-row-desc">When scrolled up after new output, offer a Reload history action that re-reads the full tmux history (a full capture on the server).</span>
+                    </div>
+                    <label class="switch switch-sm"><input type="checkbox" id="appSettingsHistoryReloadAction"><span class="slider"></span></label>
                   </div>
                   <div class="set-row" id="appSettingsWebglRendererItem" data-search="webgl renderer gpu terminal">
                     <div class="set-row-text">
@@ -4605,6 +4612,7 @@
   <script defer src="mobile-ime-preview.js"></script>
   <!-- Forwards committed input events that xterm drops on Android/GBoard soft keyboards. Must precede terminal-ui.js. -->
   <script defer src="terminal-keycode229-recovery.js"></script>
+  <script defer src="terminal-ios-native-input.js"></script>
   <!-- Hardened markdown HTML sanitizer (wires DOMPurify). Must precede app.js. -->
   <script defer src="sanitize-html.js"></script>
   <!-- Owner tab layout projection (grouped vertical rail); pure, read by app.js. -->

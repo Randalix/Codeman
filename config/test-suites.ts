@@ -28,6 +28,7 @@ export const BROWSER_TEST_GLOBS = [
   'test/tab-layout-editing.browser.test.ts',
   'test/tab-rail-search.browser.test.ts',
   'test/tab-focus.browser.test.ts',
+  'test/dialog-focus-return.browser.test.ts',
   'test/session-sidebar-ux.browser.test.ts',
   'test/header-divider.browser.test.ts',
   'test/tab-strip-corner.browser.test.ts',
@@ -38,7 +39,9 @@ export const BROWSER_TEST_GLOBS = [
   'test/webgl-fallback.test.ts',
   'test/terminal-copy-shortcut.test.ts',
   'test/terminal-keycode229-recovery.browser.test.ts',
+  'test/ios-native-input.browser.test.ts',
   'test/capture-load-window.browser.test.ts',
+  'test/history-gap-repair.browser.test.ts',
   'test/capture-geometry-retry.browser.test.ts',
   'test/codex-predictive-echo.test.ts', // also needs a real codex binary
   'test/split-pane-terminal.browser.test.ts',
@@ -63,6 +66,7 @@ export const BROWSER_TEST_GLOBS = [
   'test/terminal-touch-swipe-axis.browser.test.ts',
   'test/phone-press-feedback.browser.test.ts',
   'test/desktop-connect-page.browser.test.ts', // no server: the page is served by request interception
+  'test/desktop-tabs-pages.browser.test.ts', // no server: the pages are served by request interception
   'test/local-model-ui.browser.test.ts',
   'test/home-breakpoint-swap.browser.test.ts',
   'test/log-viewer-reconnect.browser.test.ts',

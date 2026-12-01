@@ -657,6 +657,8 @@ Object.assign(CodemanApp.prototype, {
     );
     document.getElementById('appSettingsTerminalWheelLocal').checked =
       settings.terminalWheelLocalScrollback ?? defaults.terminalWheelLocalScrollback ?? false;
+    document.getElementById('appSettingsHistoryReloadAction').checked =
+      settings.historyReloadAction ?? defaults.historyReloadAction ?? true;
     document.getElementById('appSettingsCjkInput').checked = settings.cjkInputEnabled ?? defaults.cjkInputEnabled ?? false;
     document.getElementById('appSettingsCjkHoldUntilEnter').checked =
       settings.cjkInputHoldUntilEnter ?? defaults.cjkInputHoldUntilEnter ?? false;
@@ -3216,6 +3218,7 @@ Object.assign(CodemanApp.prototype, {
         document.getElementById('appSettingsTerminalFontWeightBold')
       ),
       terminalWheelLocalScrollback: document.getElementById('appSettingsTerminalWheelLocal').checked,
+      historyReloadAction: document.getElementById('appSettingsHistoryReloadAction').checked,
       cjkInputEnabled: document.getElementById('appSettingsCjkInput').checked,
       cjkInputHoldUntilEnter: document.getElementById('appSettingsCjkHoldUntilEnter').checked,
       webglRendererEnabled: document.getElementById('appSettingsWebglRenderer').checked,
@@ -3305,6 +3308,7 @@ Object.assign(CodemanApp.prototype, {
     this._updateLocalEchoState();
     // Turning Keep Size Under Keyboard off while it holds releases it now.
     this._reconcileKeyboardHold?.();
+    this._syncHistoryReloadAction?.();
     this.applyTerminalFontFamily?.(settings.terminalFontFamily);
     this.applyTerminalFontWeights?.(settings);
 
@@ -3491,6 +3495,7 @@ Object.assign(CodemanApp.prototype, {
       showTileGridButton: _stg,
       webglRendererEnabled: _wgl,
       terminalWheelLocalScrollback: _twls,
+      historyReloadAction: _hra,
       // Copy-on-select. Per-device (clipboard access differs by device and by
       // origin: the plain-HTTP LAN install has no navigator.clipboard at all)
       // and absent from SettingsUpdateSchema (.strict()), so sending it would
@@ -4516,6 +4521,7 @@ Object.assign(CodemanApp.prototype, {
         cjkInputEnabled: false,
         cjkInputHoldUntilEnter: false,
         terminalWheelLocalScrollback: false, // mobile scrolls via touch, not wheel
+        historyReloadAction: true,
         webglRendererEnabled: false, // mobile always uses the DOM renderer
         skin: 'daylight-blue',
       };
@@ -5248,6 +5254,7 @@ Object.assign(CodemanApp.prototype, {
       'terminalFontFamily', 'terminalFontWeight', 'terminalFontWeightBold',
       'language',
       'terminalWheelLocalScrollback',
+      'historyReloadAction',
       'autoCopySelection', 'copyStripMargin',
       'showSessionButton', 'showAwayDigestButton', 'showCronButton', 'showGitStatus', 'gitStatusTree', 'gitStatusMaxRepos', 'gitStatusTimeoutSeconds', 'showEditHistory',
       'showTabDetachButton',

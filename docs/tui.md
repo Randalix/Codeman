@@ -216,6 +216,21 @@ exactly as it was on detach, along with each window's size. Every session the st
 can switch to is dressed and sized the same way, so switching is instant and lands
 in a pane that already fills your terminal.
 
+The window follows whoever used it last, as plain tmux does. If a browser tab (a
+phone, say) resizes the session while you are attached, the window takes that tab's
+size, and your terminal shows a smaller pane. Type, paste or resize your terminal and
+the window fills it again; type in the tab, or press its Redraw, and the tab gets it
+back. A tab that only opens the session at the size it already had changes nothing.
+The TUI does this with one hook on each session it dressed (`client-active[91]`) and
+two session options naming your terminal and the TUI process (`@codeman-tui-follow`,
+`@codeman-tui-follow-pid`), and removes all three on detach. It sets nothing on a
+session where you have a hook of your own at that index, or anywhere while you have
+a global `client-active` hook, which a session hook would hide. A TUI that was killed
+while attached (a closed window, a dropped SSH) leaves them behind; the next
+`codeman tui`, including `codeman tui <n>`, removes them before it attaches. tmux
+older than 3.3 has no `client-active` hook, so there the pane stays at the browser's
+size until you detach and attach again.
+
 Detaching leaves the agent running; typing `exit` or pressing `Ctrl+D` would end it,
 which is the difference the bar exists to make obvious. If an agent does exit, its
 pane stays as a corpse: the TUI refuses to attach to a dead pane and offers `r` to

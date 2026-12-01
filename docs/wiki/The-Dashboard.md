@@ -43,7 +43,7 @@ per device, so a sidebar on your desktop does not force one onto your phone.
 | ---------------------- | ------------------------------------------------------------------------------------ |
 | **By state**           | Groups the tabs by what each session needs from you (below).                         |
 | **By case**            | One box per case, labelled with the case and its tab count. Inside a box, `w75-api-gateway` reads just `w75`. A case with one tab gets a box with a colour swatch. |
-| **Ledger**             | The same list on an aligned column grid: equal cells, monospace names, a coloured bar on the left of each cell instead of the dot (yellow waiting, red needs you). Desktop header only. |
+| **Ledger**             | The same list on an aligned column grid: equal cells, monospace names, a coloured bar on the left of each cell instead of the dot (yellow waiting, red needs you); a working session keeps its spinning ring. Desktop header only. |
 | **Classic** (default)  | The single list in tab order, as before.                                             |
 
 **By state** groups the tabs like this, most urgent on top:
@@ -245,10 +245,14 @@ Worth knowing:
   reloads only the current screen, which keeps tab switches fast.
   Shell sessions open from a bounded recent tail so a large transcript cannot stall tab
   switching. Scrolling to the top of a Shell pane pulls the most recent 1 MiB of its tmux
-  history; press **Load full history** to pull the rest explicitly. That notice only
+  history; press **Load full history** to pull the rest explicitly. That truncation notice only
   appears once you scroll to the top, leaves when you scroll back down, and stays away
   for that tab once you close it. Sessions whose CLI keeps its own history (fullscreen
-  Claude) never show it, since there is nothing more to load. Automatic output
+  Claude) never show it, since there is nothing more to load. The same bar can also offer
+  **Reload history** while scrolled up in an agent session after new output (toggle:
+  Settings → Terminal & Input → History Reload Button). When a reload finds nothing more
+  than the browser already shows, such as fullscreen Claude whose pane keeps no tmux
+  history, the action is withdrawn until the next full capture. Automatic output
   recovery stays within the bounded browser buffer.
 - **Wheel and touch scrolling** are forwarded into Claude's own transcript when a recent
   Claude runs fullscreen (`CLAUDE_CODE_NO_FLICKER=1`, or `"tui": "fullscreen"` in
