@@ -59,7 +59,8 @@ export const MS_FELDER_LEVEL: readonly MsFeldDef[] = [
   { key: 'stand', label: 'Stand' },
 ];
 export const MS_FELD_KEY_RE = /^[a-z_]{1,20}$/;
-export const MAX_MS_FELDER = 10;
+/** The most fields an area names (`steckbrief_felder`, read by `feldDefs`) AND the most one write sets: ONE number for both. */
+export const MAX_MS_FELDER = 12;
 export const MAX_MS_FELD_LABEL = 40;
 export const MAX_MS_FELD_CHARS = 300;
 /** The longest any field may be, whatever board.json says (and what a stored line may hold). */

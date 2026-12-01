@@ -22,7 +22,7 @@
 import type { BoardConfig } from './tw-source.js';
 import { UUID_RE } from './board-store.js';
 import { PUNKT_KEY_RE } from './board-punkte.js';
-import { MS_FELDER_LEVEL, type MsFeldDef } from './board-ms-info.js';
+import { MAX_MS_FELDER, MS_FELDER_LEVEL, type MsFeldDef } from './board-ms-info.js';
 import { seiteOf, type SeitenAbschnitt } from './board-seite.js';
 
 export interface BoardProject {
@@ -163,11 +163,17 @@ const oneLine = (v: unknown, max: number): string | null => {
   return t && !/[\n\t]/.test(t) ? t.slice(0, max) : null;
 };
 
-/** An area's profile fields: up to 10 `{key, label}`, keys unique; anything else left out. Null = none named. */
-function feldDefs(raw: unknown): MsFeldDef[] | null {
+/**
+ * An area's profile fields: up to `MAX_MS_FELDER` `{key, label}`, keys unique; anything else left out. More than that
+ * is not cut silently: the first ones count and the log says how many there were (area and number, no values).
+ * Null = none named.
+ */
+function feldDefs(raw: unknown, bereich: string): MsFeldDef[] | null {
   if (!Array.isArray(raw)) return null;
+  if (raw.length > MAX_MS_FELDER)
+    warnSeite(bereich, [`steckbrief_felder: ${raw.length} Felder, nur die ersten ${MAX_MS_FELDER} zählen`]);
   const out: MsFeldDef[] = [];
-  for (const f of raw.slice(0, 10)) {
+  for (const f of raw.slice(0, MAX_MS_FELDER)) {
     const o = (f ?? {}) as Record<string, unknown>;
     const key = str(o.key);
     if (!key || !FELD_KEY_RE.test(key) || out.some((x) => x.key === key)) continue;
@@ -210,7 +216,7 @@ export function loadProjectMap(
     const name = str(b.name)?.slice(0, 80) ?? key;
     const farbe = str(b.farbe);
     const bild = str(b.bild);
-    const felder = feldDefs(b.steckbrief_felder);
+    const felder = feldDefs(b.steckbrief_felder, key);
     const seite = seiteOf(b.seite, felder ?? MS_FELDER_LEVEL);
     warnSeite(key, seite.warnungen);
     bereiche.push({
