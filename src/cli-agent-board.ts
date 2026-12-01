@@ -23,6 +23,7 @@
  * 5 rate limit.
  */
 
+import { UUID_RE } from './board/board-store.js';
 import { ankerText, type KommentarAnker } from './board/board-ms-kommentar.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -1804,6 +1805,54 @@ export async function agentBoardPunktKommentar(
   return BOARD_EXIT.ok;
 }
 
+/**
+ * `board look <punkt-key> kandidat|offen [satz…] [--bild <id>]`: the look stage of a point whose page has one (G2a). A
+ * candidate is a picture of the point the lead puts up for Joe (`--bild` is required, one of the point's own); `offen`
+ * puts the stage back to open (no picture). The approval is Joe's alone, in the board: this verb never sets it.
+ */
+export async function agentBoardLook(
+  deps: AgentDeps,
+  o: { key: string; stufe: string; text?: string; bild?: string; projekt?: string }
+): Promise<number> {
+  const key = (o.key ?? '').trim().toLowerCase();
+  if (!PUNKT_KEY_RE.test(key))
+    return failWith(deps, `${o.key ?? ''}: der key des Punkts, z.B. st-autobahn`, BOARD_EXIT.refused);
+  if (o.stufe === 'abgenommen')
+    return failWith(
+      deps,
+      'abgenommen: Das macht nur Joe im Board, mit einem Bild. Du schlägst ein Bild als „kandidat“ vor.',
+      BOARD_EXIT.refused
+    );
+  if (o.stufe !== 'kandidat' && o.stufe !== 'offen')
+    return failWith(deps, `${o.stufe}: kandidat (Bild vorschlagen) oder offen (zurück auf offen)`, BOARD_EXIT.refused);
+  const bild = (o.bild ?? '').trim().toLowerCase();
+  if (o.stufe === 'kandidat' && !UUID_RE.test(bild))
+    return failWith(
+      deps,
+      'kandidat: --bild <id> fehlt (die Id eines Bildes dieses Punkts, aus dem Steckbrief)',
+      BOARD_EXIT.refused
+    );
+  if (o.stufe === 'offen' && bild)
+    return failWith(deps, 'offen: ohne --bild (es gibt dann kein Kandidatenbild)', BOARD_EXIT.refused);
+  const text = (o.text ?? '').trim();
+  if (text.length > 300 || /[\r\n]/.test(text))
+    return failWith(deps, 'Der Satz: eine Zeile, höchstens 300 Zeichen', BOARD_EXIT.refused);
+  const pr = await projektOrStandard(deps, o.projekt);
+  if ('code' in pr) return pr.code;
+  const r = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/meilenstein/${encodeURIComponent(key)}/look`,
+    body: { stufe: o.stufe, ...(o.stufe === 'kandidat' ? { bild } : {}), ...(text ? { text } : {}) },
+  });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  if (deps.json) deps.io.out(JSON.stringify(r.json.data));
+  else
+    deps.io.out(
+      `${GLYPH.ok} ${key}: Look ${o.stufe === 'kandidat' ? 'Kandidat vorgeschlagen' : 'wieder offen'} (${pr.projekt})`
+    );
+  return BOARD_EXIT.ok;
+}
+
 /** The type a drawing view or original may have, with its file ending and the bytes its first bytes must show. */
 const ZEICHNUNG_TYPEN: Record<string, { ext: string; kopf: (b: Buffer) => boolean }> = {
   'image/png': { ext: 'png', kopf: (b) => b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) },
@@ -3325,6 +3374,31 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           agentBoardPunktKommentar(deps, { aktion: 'hinweis', key, text: satz.join(' '), ...opts })
         )
     );
+
+  board
+    .command('look <punkt-key> <stufe> [satz...]')
+    .description(
+      'Look stage of a point (only where its page shows one): "kandidat" puts a picture of the point up for Joe (--bild required), "offen" sets it back to open. Only Joe approves, in the board'
+    )
+    .option('--bild <id>', 'The id of one picture of the point (for kandidat)')
+    .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
+    .option('--json', 'Machine-readable output')
+    .action((key: string, stufe: string, satz: string[], opts: { bild?: string; projekt?: string; json?: boolean }) => {
+      // The approval is Joe's click in the browser, never a CLI verb: refused here, like `board abnehmen`, before any
+      // handler runs and without a request (the server refuses `abgenommen` on this way in as well).
+      if (stufe !== 'kandidat' && stufe !== 'offen') {
+        console.error(
+          palette.err(
+            `${GLYPH.fail} look ${stufe}: ${stufe === 'abgenommen' ? "the approval is Joe's click in the browser, never a CLI verb (you set 'kandidat' with a picture, or 'offen')" : "only 'kandidat' or 'offen'"}`
+          )
+        );
+        process.exitCode = BOARD_EXIT.refused;
+        return;
+      }
+      return run(Boolean(opts.json), (deps) =>
+        agentBoardLook(deps, { key, stufe, text: (satz ?? []).join(' '), bild: opts.bild, projekt: opts.projekt })
+      );
+    });
 
   board
     .command('wiki-auszug <punkt-key> <seite>')
