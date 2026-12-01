@@ -219,6 +219,8 @@ export function registerBoardPunktKommentarRoutes(
         ...(hat('bilder') ? ['bild'] : []),
         ...(hat('konzept') && levelNr ? ['konzept'] : []),
         ...(bloecke.length || gemeinsam ? ['merkmal'] : []),
+        // G2c: a comment on the cross-section drawing, only on a page that has one
+        ...(hat('zeichnung') ? ['querschnitt'] : []),
       ] as AnkerTeil[],
       bildMitStelle: hat('karte'),
       merkmale,

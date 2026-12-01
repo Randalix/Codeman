@@ -1,0 +1,1185 @@
+{
+  "v": 1,
+  "roads_md5": "70e80f0eebeb1f10182ea3eabb5c888a",
+  "erzeugt": "2026-12-01T10:41:58Z",
+  "profile": {
+    "autobahn": {
+      "gebaut": true,
+      "typ": "st-autobahn",
+      "karten_profil": "highway",
+      "breite": 18.0,
+      "gesamtbreite": 18.0,
+      "spuren": [
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 2.0,
+      "gehweg": 0.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": {
+        "art": "ab_abfall",
+        "meter": 2.0,
+        "anstieg_meter": 1.0
+      },
+      "laterne_abstand": 32.0,
+      "deck": true,
+      "deck_anteil": 0.913,
+      "tunnel": false,
+      "hang": false
+    },
+    "autobahn_ast": {
+      "gebaut": true,
+      "typ": "st-autobahn-ast",
+      "karten_profil": "highway1",
+      "breite": 8.0,
+      "gesamtbreite": 8.0,
+      "spuren": [
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 0.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": {
+        "art": "ab_abfall",
+        "meter": 2.0,
+        "anstieg_meter": 1.0
+      },
+      "laterne_abstand": 32.0,
+      "deck": true,
+      "deck_anteil": 1.0,
+      "tunnel": false,
+      "hang": false
+    },
+    "autobahn_zusatz": {
+      "gebaut": true,
+      "typ": "st-autobahn-zusatz",
+      "karten_profil": "highway+f1b1",
+      "breite": 26.0,
+      "gesamtbreite": 26.0,
+      "spuren": [
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 2.0,
+      "gehweg": 0.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": {
+        "art": "ab_abfall",
+        "meter": 2.0,
+        "anstieg_meter": 1.0
+      },
+      "laterne_abstand": null,
+      "deck": true,
+      "deck_anteil": 1.0,
+      "tunnel": false,
+      "hang": false,
+      "varianten": [
+        {
+          "karten_profil": "highway+f1",
+          "spuren": [
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            }
+          ]
+        },
+        {
+          "karten_profil": "highway+b1",
+          "spuren": [
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            }
+          ]
+        },
+        {
+          "karten_profil": "highway+f1b1",
+          "spuren": [
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "vor"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            },
+            {
+              "breite": 4.0,
+              "richtung": "gegen"
+            }
+          ]
+        }
+      ],
+      "anmerkung": "Laternenregel nimmt das Profil des ersten Kettenstuecks (street_lamp_builder.gd), Wert nicht belegt"
+    },
+    "autobahn_tunnel": {
+      "gebaut": true,
+      "typ": "st-autobahn-tunnel",
+      "karten_profil": "highway_tunnel",
+      "breite": 18.0,
+      "gesamtbreite": 19.0,
+      "spuren": [
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 2.0,
+      "gehweg": 0.5,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": null,
+      "laterne_abstand": null,
+      "deck": false,
+      "deck_anteil": 0.0,
+      "tunnel": true,
+      "hang": false
+    },
+    "avenue": {
+      "gebaut": true,
+      "typ": "st-avenue",
+      "karten_profil": "avenue",
+      "breite": 18.0,
+      "gesamtbreite": 22.0,
+      "spuren": [
+        {
+          "breite": 4.5,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.5,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.5,
+          "richtung": "gegen"
+        },
+        {
+          "breite": 4.5,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 2.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": {
+        "art": "ab_abfall",
+        "meter": 2.0,
+        "anstieg_meter": 1.0
+      },
+      "laterne_abstand": 40.0,
+      "deck": false,
+      "deck_anteil": 0.332,
+      "tunnel": false,
+      "hang": false
+    },
+    "avenue_tunnel": {
+      "gebaut": true,
+      "typ": "st-avenue-tunnel",
+      "karten_profil": "avenue_tunnel",
+      "breite": 18.0,
+      "gesamtbreite": 19.0,
+      "spuren": [
+        {
+          "breite": 4.5,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.5,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.5,
+          "richtung": "gegen"
+        },
+        {
+          "breite": 4.5,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 0.5,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": null,
+      "laterne_abstand": null,
+      "deck": false,
+      "deck_anteil": 0.0,
+      "tunnel": true,
+      "hang": false
+    },
+    "hauptlauf": {
+      "gebaut": true,
+      "typ": "st-hauptlauf",
+      "karten_profil": "activity_avenue",
+      "breite": 14.0,
+      "gesamtbreite": 18.0,
+      "spuren": [
+        {
+          "breite": 3.5,
+          "richtung": "vor"
+        },
+        {
+          "breite": 3.5,
+          "richtung": "vor"
+        },
+        {
+          "breite": 3.5,
+          "richtung": "gegen"
+        },
+        {
+          "breite": 3.5,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 2.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": {
+        "art": "ab_abfall",
+        "meter": 2.0,
+        "anstieg_meter": 1.0
+      },
+      "laterne_abstand": 40.0,
+      "deck": false,
+      "deck_anteil": 0.0,
+      "tunnel": false,
+      "hang": false
+    },
+    "auffahrt_abfahrt": {
+      "gebaut": true,
+      "typ": "st-auffahrt-abfahrt",
+      "karten_profil": "ramp",
+      "breite": 7.0,
+      "gesamtbreite": 11.5,
+      "spuren": [
+        {
+          "breite": 3.5,
+          "richtung": "vor"
+        },
+        {
+          "breite": 3.5,
+          "richtung": "vor"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 0.0,
+      "standstreifen": 4.5,
+      "standstreifen_seite": "rechts",
+      "planke": {
+        "art": "immer"
+      },
+      "laterne_abstand": null,
+      "deck": false,
+      "deck_anteil": 0.193,
+      "tunnel": false,
+      "hang": false
+    },
+    "rampe_gegenverkehr": {
+      "gebaut": false,
+      "typ": "st-rampe-gegen",
+      "karten_profil": "ramp2",
+      "breite": 8.0,
+      "gesamtbreite": 10.0,
+      "spuren": [
+        {
+          "breite": 4.0,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.0,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 1.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": null,
+      "laterne_abstand": null,
+      "deck": false,
+      "deck_anteil": 0.0,
+      "tunnel": false,
+      "hang": false,
+      "anmerkung": "Profil vorhanden, aber auf keiner Strasse benutzt"
+    },
+    "seitenstrasse": {
+      "gebaut": true,
+      "typ": "st-seitenstrasse",
+      "karten_profil": "street",
+      "breite": 9.6,
+      "gesamtbreite": 13.6,
+      "spuren": [
+        {
+          "breite": 4.8,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.8,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 2.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": {
+        "art": "ab_abfall",
+        "meter": 2.0,
+        "anstieg_meter": 1.0
+      },
+      "laterne_abstand": 24.0,
+      "deck": false,
+      "deck_anteil": 0.0,
+      "tunnel": false,
+      "hang": false
+    },
+    "hangstrasse": {
+      "gebaut": true,
+      "typ": "st-hangstrasse",
+      "karten_profil": "street",
+      "breite": 9.6,
+      "gesamtbreite": 13.6,
+      "spuren": [
+        {
+          "breite": 4.8,
+          "richtung": "vor"
+        },
+        {
+          "breite": 4.8,
+          "richtung": "gegen"
+        }
+      ],
+      "mittelstreifen": 0.0,
+      "gehweg": 2.0,
+      "standstreifen": 0.0,
+      "standstreifen_seite": "keine",
+      "planke": {
+        "art": "ab_abfall",
+        "meter": 4.0,
+        "anstieg_meter": 1.0
+      },
+      "laterne_abstand": 24.0,
+      "deck": false,
+      "deck_anteil": 0.0,
+      "tunnel": false,
+      "hang": true
+    }
+  },
+  "typ_zu_profil": {
+    "st-autobahn": "autobahn",
+    "st-autobahn-ast": "autobahn_ast",
+    "st-autobahn-zusatz": "autobahn_zusatz",
+    "st-autobahn-tunnel": "autobahn_tunnel",
+    "st-avenue": "avenue",
+    "st-avenue-tunnel": "avenue_tunnel",
+    "st-hauptlauf": "hauptlauf",
+    "st-auffahrt-abfahrt": "auffahrt_abfahrt",
+    "st-rampe-gegen": "rampe_gegenverkehr",
+    "st-seitenstrasse": "seitenstrasse",
+    "st-hangstrasse": "hangstrasse",
+    "st-gasse-und-weg": null
+  },
+  "quelle": {
+    "roads_json": "maps/nk_konzept.roads.json",
+    "roads_json_md5": "70e80f0eebeb1f10182ea3eabb5c888a",
+    "masseinheit": "m",
+    "erzeugt_von": "tools/strassenprofile_export.py"
+  },
+  "wo_im_spiel": {
+    "st-autobahn": [
+      {
+        "level": "lv-01",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-01",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-01",
+        "meter": 10.2
+      },
+      {
+        "level": "lv-01",
+        "meter": 15.3
+      },
+      {
+        "level": "lv-01",
+        "meter": 1619.7
+      },
+      {
+        "level": "lv-01",
+        "meter": 1624.8
+      },
+      {
+        "level": "lv-01",
+        "meter": 1627.9
+      },
+      {
+        "level": "lv-08",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-08",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-08",
+        "meter": 10.2
+      },
+      {
+        "level": "lv-08",
+        "meter": 15.3
+      },
+      {
+        "level": "lv-08",
+        "meter": 342.1
+      },
+      {
+        "level": "lv-08",
+        "meter": 347.1
+      },
+      {
+        "level": "lv-08",
+        "meter": 352.1
+      },
+      {
+        "level": "lv-09",
+        "meter": 1301.4
+      },
+      {
+        "level": "lv-09",
+        "meter": 1306.5
+      },
+      {
+        "level": "lv-09",
+        "meter": 1311.6
+      },
+      {
+        "level": "lv-09",
+        "meter": 1316.7
+      },
+      {
+        "level": "lv-09",
+        "meter": 1654.8
+      },
+      {
+        "level": "lv-09",
+        "meter": 1659.9
+      },
+      {
+        "level": "lv-09",
+        "meter": 1664.9
+      }
+    ],
+    "st-autobahn-ast": [],
+    "st-autobahn-zusatz": [
+      {
+        "level": "lv-01",
+        "meter": 569.7
+      },
+      {
+        "level": "lv-01",
+        "meter": 574.8
+      },
+      {
+        "level": "lv-01",
+        "meter": 580.0
+      },
+      {
+        "level": "lv-01",
+        "meter": 585.1
+      },
+      {
+        "level": "lv-01",
+        "meter": 1548.7
+      },
+      {
+        "level": "lv-01",
+        "meter": 1553.7
+      },
+      {
+        "level": "lv-01",
+        "meter": 1558.8
+      },
+      {
+        "level": "lv-09",
+        "meter": 1670.0
+      },
+      {
+        "level": "lv-09",
+        "meter": 1675.0
+      },
+      {
+        "level": "lv-09",
+        "meter": 1680.1
+      },
+      {
+        "level": "lv-09",
+        "meter": 1685.2
+      },
+      {
+        "level": "lv-09",
+        "meter": 1700.4
+      },
+      {
+        "level": "lv-09",
+        "meter": 1705.5
+      },
+      {
+        "level": "lv-09",
+        "meter": 1710.6
+      }
+    ],
+    "st-autobahn-tunnel": [
+      {
+        "level": "lv-01",
+        "meter": 148.0
+      },
+      {
+        "level": "lv-01",
+        "meter": 153.1
+      },
+      {
+        "level": "lv-01",
+        "meter": 158.2
+      },
+      {
+        "level": "lv-01",
+        "meter": 163.4
+      },
+      {
+        "level": "lv-01",
+        "meter": 346.2
+      },
+      {
+        "level": "lv-01",
+        "meter": 351.3
+      },
+      {
+        "level": "lv-01",
+        "meter": 356.4
+      }
+    ],
+    "st-avenue": [
+      {
+        "level": "lv-02",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-02",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-02",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-02",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-02",
+        "meter": 1372.7
+      },
+      {
+        "level": "lv-02",
+        "meter": 1377.7
+      },
+      {
+        "level": "lv-02",
+        "meter": 1378.1
+      },
+      {
+        "level": "lv-03",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-03",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-03",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-03",
+        "meter": 15.1
+      },
+      {
+        "level": "lv-03",
+        "meter": 1821.9
+      },
+      {
+        "level": "lv-03",
+        "meter": 1827.0
+      },
+      {
+        "level": "lv-03",
+        "meter": 1830.3
+      },
+      {
+        "level": "lv-04",
+        "meter": 167.7
+      },
+      {
+        "level": "lv-04",
+        "meter": 172.9
+      },
+      {
+        "level": "lv-04",
+        "meter": 178.0
+      },
+      {
+        "level": "lv-04",
+        "meter": 183.0
+      },
+      {
+        "level": "lv-04",
+        "meter": 2431.4
+      },
+      {
+        "level": "lv-04",
+        "meter": 2436.5
+      },
+      {
+        "level": "lv-04",
+        "meter": 2439.4
+      },
+      {
+        "level": "lv-05",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-05",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-05",
+        "meter": 10.0
+      },
+      {
+        "level": "lv-05",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-05",
+        "meter": 2386.1
+      },
+      {
+        "level": "lv-05",
+        "meter": 2391.1
+      },
+      {
+        "level": "lv-05",
+        "meter": 2396.0
+      },
+      {
+        "level": "lv-06",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-06",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-06",
+        "meter": 10.0
+      },
+      {
+        "level": "lv-06",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-06",
+        "meter": 2319.4
+      },
+      {
+        "level": "lv-06",
+        "meter": 2324.5
+      },
+      {
+        "level": "lv-06",
+        "meter": 2329.4
+      },
+      {
+        "level": "lv-07",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-07",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-07",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-07",
+        "meter": 15.1
+      },
+      {
+        "level": "lv-07",
+        "meter": 1458.4
+      },
+      {
+        "level": "lv-07",
+        "meter": 1463.4
+      },
+      {
+        "level": "lv-07",
+        "meter": 1468.5
+      },
+      {
+        "level": "lv-08",
+        "meter": 610.4
+      },
+      {
+        "level": "lv-08",
+        "meter": 615.5
+      },
+      {
+        "level": "lv-08",
+        "meter": 620.6
+      },
+      {
+        "level": "lv-08",
+        "meter": 625.7
+      },
+      {
+        "level": "lv-08",
+        "meter": 2311.9
+      },
+      {
+        "level": "lv-08",
+        "meter": 2317.0
+      },
+      {
+        "level": "lv-08",
+        "meter": 2320.9
+      },
+      {
+        "level": "lv-09",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-09",
+        "meter": 5.1
+      },
+      {
+        "level": "lv-09",
+        "meter": 10.2
+      },
+      {
+        "level": "lv-09",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-09",
+        "meter": 2262.1
+      },
+      {
+        "level": "lv-09",
+        "meter": 2267.2
+      },
+      {
+        "level": "lv-09",
+        "meter": 2269.0
+      },
+      {
+        "level": "lv-10",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-10",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-10",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-10",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-10",
+        "meter": 2203.4
+      },
+      {
+        "level": "lv-10",
+        "meter": 2208.4
+      },
+      {
+        "level": "lv-10",
+        "meter": 2213.6
+      },
+      {
+        "level": "lv-12",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-12",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-12",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-12",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-12",
+        "meter": 1372.7
+      },
+      {
+        "level": "lv-12",
+        "meter": 1377.7
+      },
+      {
+        "level": "lv-12",
+        "meter": 1378.1
+      },
+      {
+        "level": "lv-13",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-13",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-13",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-13",
+        "meter": 15.1
+      },
+      {
+        "level": "lv-13",
+        "meter": 1821.9
+      },
+      {
+        "level": "lv-13",
+        "meter": 1827.0
+      },
+      {
+        "level": "lv-13",
+        "meter": 1830.3
+      },
+      {
+        "level": "lv-14",
+        "meter": 172.5
+      },
+      {
+        "level": "lv-14",
+        "meter": 177.6
+      },
+      {
+        "level": "lv-14",
+        "meter": 182.8
+      },
+      {
+        "level": "lv-14",
+        "meter": 187.8
+      },
+      {
+        "level": "lv-14",
+        "meter": 2440.9
+      },
+      {
+        "level": "lv-14",
+        "meter": 2446.0
+      },
+      {
+        "level": "lv-14",
+        "meter": 2447.4
+      }
+    ],
+    "st-avenue-tunnel": [],
+    "st-hauptlauf": [
+      {
+        "level": "lv-07",
+        "meter": 1473.5
+      },
+      {
+        "level": "lv-07",
+        "meter": 1478.6
+      },
+      {
+        "level": "lv-07",
+        "meter": 1483.6
+      },
+      {
+        "level": "lv-07",
+        "meter": 1488.7
+      },
+      {
+        "level": "lv-07",
+        "meter": 2315.0
+      },
+      {
+        "level": "lv-07",
+        "meter": 2320.1
+      },
+      {
+        "level": "lv-07",
+        "meter": 2324.8
+      },
+      {
+        "level": "lv-10",
+        "meter": 2218.6
+      },
+      {
+        "level": "lv-10",
+        "meter": 2223.7
+      },
+      {
+        "level": "lv-10",
+        "meter": 2228.8
+      },
+      {
+        "level": "lv-10",
+        "meter": 2233.8
+      },
+      {
+        "level": "lv-10",
+        "meter": 2676.1
+      },
+      {
+        "level": "lv-10",
+        "meter": 2681.1
+      },
+      {
+        "level": "lv-10",
+        "meter": 2683.4
+      }
+    ],
+    "st-auffahrt-abfahrt": [
+      {
+        "level": "lv-04",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-04",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-04",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-04",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-04",
+        "meter": 152.4
+      },
+      {
+        "level": "lv-04",
+        "meter": 157.5
+      },
+      {
+        "level": "lv-04",
+        "meter": 162.7
+      },
+      {
+        "level": "lv-08",
+        "meter": 357.2
+      },
+      {
+        "level": "lv-08",
+        "meter": 362.3
+      },
+      {
+        "level": "lv-08",
+        "meter": 367.3
+      },
+      {
+        "level": "lv-08",
+        "meter": 372.5
+      },
+      {
+        "level": "lv-08",
+        "meter": 595.2
+      },
+      {
+        "level": "lv-08",
+        "meter": 600.2
+      },
+      {
+        "level": "lv-08",
+        "meter": 605.3
+      },
+      {
+        "level": "lv-09",
+        "meter": 1098.3
+      },
+      {
+        "level": "lv-09",
+        "meter": 1103.4
+      },
+      {
+        "level": "lv-09",
+        "meter": 1108.5
+      },
+      {
+        "level": "lv-09",
+        "meter": 1113.6
+      },
+      {
+        "level": "lv-09",
+        "meter": 2084.7
+      },
+      {
+        "level": "lv-09",
+        "meter": 2089.8
+      },
+      {
+        "level": "lv-09",
+        "meter": 2094.9
+      },
+      {
+        "level": "lv-14",
+        "meter": 0.0
+      },
+      {
+        "level": "lv-14",
+        "meter": 5.0
+      },
+      {
+        "level": "lv-14",
+        "meter": 10.1
+      },
+      {
+        "level": "lv-14",
+        "meter": 15.2
+      },
+      {
+        "level": "lv-14",
+        "meter": 157.3
+      },
+      {
+        "level": "lv-14",
+        "meter": 162.3
+      },
+      {
+        "level": "lv-14",
+        "meter": 167.4
+      }
+    ],
+    "st-rampe-gegen": [],
+    "st-seitenstrasse": [],
+    "st-hangstrasse": [],
+    "st-gasse-und-weg": []
+  }
+}

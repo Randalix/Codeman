@@ -24,7 +24,7 @@ import { HID_RE, type KonzeptGueltig } from './board-ms-konzept.js';
 export const KOMMENTAR_TYPEN = ['kommentar', 'aenderung', 'hinweis'] as const;
 export type KommentarTyp = (typeof KOMMENTAR_TYPEN)[number];
 /** The kinds of anchor, in ONE place (L2-5); each kind has its own check function (`ANKER_PRUEFER`). */
-export const ANKER_TEILE = ['karte', 'bild', 'konzept', 'merkmal'] as const;
+export const ANKER_TEILE = ['karte', 'bild', 'konzept', 'merkmal', 'querschnitt'] as const;
 export type AnkerTeil = (typeof ANKER_TEILE)[number];
 /** The kinds a point may carry: a level page keeps its three (until G1), a page built from blocks the two its blocks bear. */
 export type KommentarPunktArt = 'level' | 'baukasten';
@@ -53,6 +53,8 @@ export interface KommentarAnker {
   xz?: [number, number];
   /** The copy id of the picture (`bild`). */
   bild?: string;
+  /** `querschnitt`: where across the road, 0 (left edge) to 1 (right edge); absent = the drawing as a whole. */
+  x?: number;
   /**
    * `konzept`: the part of the level concept: `spieltyp`, `kapitel` or `interessant-<hid>` (the hid, never the letter).
    * `merkmal`: the field key of the area's profile (checked against the area's fields).
@@ -231,6 +233,10 @@ function ankerOf(raw: unknown): KommentarAnker | null {
   if (raw.bild !== undefined) {
     if (typeof raw.bild !== 'string' || !UUID_RE.test(raw.bild)) return null;
     a.bild = raw.bild;
+  }
+  if (raw.x !== undefined) {
+    if (!fin(raw.x) || raw.x < 0 || raw.x > 1) return null;
+    a.x = raw.x;
   }
   if (raw.ref !== undefined) {
     if (typeof raw.ref !== 'string' || !(raw.teil === 'merkmal' ? MS_FELD_KEY_RE : KONZEPT_REF_RE).test(raw.ref))
@@ -474,12 +480,29 @@ function pruefeAnkerMerkmal(raw: Record<string, unknown>, ctx: AnkerKontext): An
   return { anker: { teil: 'merkmal', ref: f.key, refText: kuerzen(f.label) } };
 }
 
+/**
+ * `querschnitt` (G2c): a comment on the cross-section drawing of a road type; the page must have a `zeichnung` block (the
+ * route asks `seiteDes` before this). Nothing but an optional `x` (0 = left edge … 1 = right edge, rounded to 3 decimals)
+ * belongs to it: no `ref`, no `m`, no `xz`, no picture.
+ */
+function pruefeAnkerQuerschnitt(raw: Record<string, unknown>): AnkerErgebnis {
+  if ([raw.ref, raw.m, raw.m_bis, raw.xz, raw.bild].some((v) => v !== undefined && v !== null))
+    return { fehler: 'anker: ein Querschnitt hat nur x (0 bis 1)', status: 400 };
+  const a: KommentarAnker = { teil: 'querschnitt' };
+  if (raw.x !== undefined && raw.x !== null) {
+    if (!fin(raw.x) || raw.x < 0 || raw.x > 1) return { fehler: 'anker.x: eine Zahl von 0 bis 1', status: 400 };
+    a.x = Math.round(raw.x * 1000) / 1000;
+  }
+  return { anker: a };
+}
+
 /** One check function per kind of anchor; the list of kinds is `ANKER_TEILE` (a new kind: one line there, one here). */
 const ANKER_PRUEFER: Record<AnkerTeil, (raw: Record<string, unknown>, ctx: AnkerKontext) => AnkerErgebnis> = {
   karte: pruefeAnkerKarte,
   bild: pruefeAnkerBild,
   konzept: (raw, ctx) => pruefeKonzeptAnker(raw, ctx.konzept ?? null),
   merkmal: pruefeAnkerMerkmal,
+  querschnitt: pruefeAnkerQuerschnitt,
 };
 
 /**
@@ -739,6 +762,8 @@ export function bildNummer(entries: readonly MsInfoEntry[], bild: string): numbe
 export function ankerText(a: KommentarAnker, nr: number | null, konzept?: KonzeptGueltig | null): string {
   if (a.teil === 'karte') return a.m !== undefined ? `Karte m ${a.m}` : 'Karte neben der Strecke';
   if (a.teil === 'merkmal') return `Merkmal „${a.refText ?? a.ref ?? ''}“`;
+  if (a.teil === 'querschnitt')
+    return a.x !== undefined ? `Querschnitt (${Math.round(a.x * 100)} % von links)` : 'Querschnitt';
   if (a.teil === 'konzept') {
     if (a.ref === 'spieltyp') return 'Konzept, Spieltyp';
     if (a.ref === 'kapitel') return 'Konzept, Kapitel';

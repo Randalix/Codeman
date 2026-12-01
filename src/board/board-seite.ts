@@ -40,6 +40,9 @@ export const SEITE_BAUSTEINE = [
   'eckdaten',
   // G2b: the family of a type (its parent type's common rules and its siblings as tiles).
   'familie',
+  // Road type page (G2c): the cross-section drawn from the profile, and where the type is in the game.
+  'zeichnung',
+  'imspiel',
 ] as const;
 export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
 
@@ -78,6 +81,9 @@ const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
   'eckdaten',
   // G2b: one family section per page.
   'familie',
+  // G2c: once per page (a drawing and a list of places)
+  'zeichnung',
+  'imspiel',
 ]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
@@ -104,6 +110,8 @@ export interface SeitenAbschnitt {
   leiste?: false;
   /** `kopf`: `look` = the point carries a look stage (G2a): a pill, the approval button, marks at the pictures. */
   stand?: 'look';
+  /** `zeichnung`: which drawing; only `querschnitt` (the road's cross-section) is known (absent = `querschnitt`). */
+  art?: 'querschnitt';
 }
 
 export interface SeiteErgebnis {
@@ -171,6 +179,11 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
       continue;
     }
     const baustein = e.baustein as SeiteBaustein;
+    // G2c: a drawing of a kind the code does not know falls away with a warning (nothing is guessed).
+    if (baustein === 'zeichnung' && e.art !== undefined && e.art !== 'querschnitt') {
+      warn(`seite[${i}]: zeichnung art ${zeig(e.art)} unbekannt (nur querschnitt), Abschnitt fällt weg`);
+      continue;
+    }
     if (SEITE_EINMAL.has(baustein) && gesehen.has(baustein)) {
       warn(`seite[${i}]: ${baustein} steht nur einmal, der zweite fällt weg`);
       continue;
@@ -206,6 +219,7 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
       if (e.stand === 'look') a.stand = 'look';
       else warn(`seite[${i}]: stand ${zeig(e.stand)} unbekannt, ohne Stand`);
     }
+    if (baustein === 'zeichnung') a.art = 'querschnitt';
     roh.push({ a, ...(baustein === 'mehr' ? { inhaltRoh: e.inhalt } : {}) });
   }
   if (!roh.length) {
@@ -303,6 +317,11 @@ export function seiteFuer(key: string, seite: readonly SeitenAbschnitt[] | null)
 /** Whether a page has the block `familie` (G2b). */
 export function seiteHatFamilie(seite: readonly SeitenAbschnitt[]): boolean {
   return seite.some((a) => a.baustein === 'familie');
+}
+
+/** Whether a page has a block of this kind (the server asks it for what a point's answer carries, G2c). */
+export function seiteHat(seite: readonly SeitenAbschnitt[], baustein: SeiteBaustein): boolean {
+  return seite.some((a) => a.baustein === baustein);
 }
 
 /** Whether a page carries the look stage (G2a): a `kopf` block with `stand: "look"`. */

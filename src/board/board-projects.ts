@@ -19,6 +19,7 @@
  * assignment, copy and annotation fallback use its own project's coordinator, or nobody.
  */
 
+import { isAbsolute } from 'node:path';
 import type { BoardConfig } from './tw-source.js';
 import { UUID_RE } from './board-store.js';
 import { PUNKT_KEY_RE } from './board-punkte.js';
@@ -50,6 +51,11 @@ export interface BoardProject {
   bereiche: BoardBereich[];
   meilensteine: BoardMeilenstein[];
   releasePfad: string[];
+  /**
+   * `strassenprofile`: the absolute path of the world team's export FILE (road profiles for the cross-section and "Wo im
+   * Spiel", G2c); relative, empty or absent switches it off (null). Read by board-strassenprofile.ts, never written.
+   */
+  strassenprofile: string | null;
   /** Kinds of relations (`bezugsarten`): the 7 standard ones, plus those board.json adds. */
   bezugsarten: Bezugsart[];
 }
@@ -412,6 +418,13 @@ export const NEON_DEFAULTS = {
   abteilungen: ['welt', 'fahrzeuge', 'gameplay', 'ui', 'qa', 'plattform'],
 };
 
+/** An absolute file path from board.json, or null (relative, empty, not a string, a control character: the way is off). */
+function dateiPfadOf(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t && isAbsolute(t) && ![...t].some((c) => c.charCodeAt(0) < 32) ? t : null;
+}
+
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 /** `koordinator`: a string or a list of strings (empty and duplicate entries dropped, at most 8). */
 export function koordinatorFeld(v: unknown): { koordinator: string | null; koordinatoren: string[] } {
@@ -456,6 +469,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
           abteilungen.length ? abteilungen : neon ? NEON_DEFAULTS.abteilungen : []
         ),
         ...loadProjectMap(p),
+        strassenprofile: dateiPfadOf(p.strassenprofile),
       });
     }
   }
@@ -476,6 +490,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
       meilensteine: [],
       releasePfad: [],
       bezugsarten: loadBezugsarten(null),
+      strassenprofile: null,
     });
   }
   const want = str(cfg?.standard);

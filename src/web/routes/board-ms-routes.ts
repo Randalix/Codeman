@@ -46,6 +46,7 @@ import {
 import type { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import type { LookDienst } from './board-look-routes.js';
 import type { FamilieDienst } from './board-familie-routes.js';
+import type { StrasseDienst } from './board-strasse-dienst.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { jargonIn } from '../../board/joe-text.js';
 import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
@@ -69,6 +70,8 @@ export function registerBoardMsRoutes(
     look?: LookDienst;
     /** Families (G2b): a page with the block `familie` gets the field `familie` in the profile answer. */
     familie?: FamilieDienst;
+    /** The road profile of a type (G2c): `strasse` joins the profile answer of a point whose page draws it. */
+    strasse?: StrasseDienst;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -115,6 +118,13 @@ export function registerBoardMsRoutes(
     // Only a point whose page has a look stage carries the field (no second request per page).
     const look = await deps.look?.fuer(projekt, key);
     const familie = await deps.familie?.fuer(projekt, key);
+    // The cross-section and "Wo im Spiel" (G2c): only a point whose page has the block; never a reason to fail the answer.
+    let strasse: Awaited<ReturnType<StrasseDienst['fuer']>> = null;
+    try {
+      strasse = (await deps.strasse?.fuer(projekt, key, s.bereich)) ?? null;
+    } catch {
+      strasse = null;
+    }
     return {
       success: true,
       data: {
@@ -124,6 +134,7 @@ export function registerBoardMsRoutes(
         ...(kommentare ? { kommentare } : {}),
         ...(look ? { look } : {}),
         ...(familie ? { familie } : {}),
+        ...(strasse ? { strasse } : {}),
       },
     };
   });
