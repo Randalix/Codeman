@@ -261,6 +261,10 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
     preserveAspectRatio: 'none',
   });
   stage.style.aspectRatio = `${k.bild.breite_px} / ${k.bild.hoehe_px}`;
+  // Fit: the stage is at most as tall as the visible area, and its width follows from that (stylesheet, `.pb-lk-stage`),
+  // so the whole level is in view at zoom 1. Only this number comes from here; no pixel size is written (a turned phone
+  // fits again by itself).
+  stage.style.setProperty('--pb-lk-ratio', String(Math.round((k.bild.breite_px / k.bild.hoehe_px) * 10000) / 10000));
   const h = boardLkHelfer(k);
   const gruppen = new Map();
   for (const e of alle) {
@@ -300,12 +304,16 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
   zk.append(
     knopf('+', 'Hineinzoomen', () => zoom.zoomTo(zoom.scale() * 1.5, 0, 0)),
     knopf('−', 'Herauszoomen', () => zoom.zoomTo(zoom.scale() / 1.5, 0, 0)),
+    // Zoom 1 is the fit (the stage is already the whole level), also after zooming and panning.
     knopf('◻', 'Ganze Strecke', () => zoom.zoomTo(1, 0, 0))
   );
   leiste.append(zk);
   img.onerror = () => {
     stage.replaceChildren(boardEl('p', 'pb-note pb-lk-fehlt', `Karte fehlt (${k.lv ?? '?'})`));
     stage.style.aspectRatio = '';
+    // No picture: no fit either; the message keeps the full width and its own height.
+    stage.style.removeProperty('--pb-lk-ratio');
+    stage.classList.add('fehlt');
   };
   img.src = bildUrl;
   zoomEl.append(img, svg);

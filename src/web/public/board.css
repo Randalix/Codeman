@@ -3825,9 +3825,16 @@ button.pb-bild-tile:focus-visible {
   min-height: 36px;
 }
 .pb-lk-stage {
+  /* Fit (levelkarte-fit): the page scrolls inside `.pb-ps-main` (the viewport minus the page head), and the map's section
+     adds its own heading and bar, so the stage is at most the viewport minus about 320px (a phone: its head and the
+     two-row bar take more, 450px), and not below 220px. The width follows from the picture's ratio (--pb-lk-ratio, set
+     by the script), so nothing distorts. dvh with vh as the fallback; no pixel size comes from the script. */
+  --pb-lk-hoehe: max(220px, calc(100vh - 320px));
+  --pb-lk-hoehe: max(220px, calc(100dvh - 320px));
   position: relative;
   overflow: hidden;
-  width: 100%;
+  width: min(100%, calc(var(--pb-lk-hoehe) * var(--pb-lk-ratio, 1)));
+  margin-inline: auto;
   border: 1px solid var(--pb-rule);
   border-radius: 8px;
   background: var(--pb-paper);
@@ -3836,6 +3843,16 @@ button.pb-bild-tile:focus-visible {
 }
 .pb-lk-stage.zoom {
   touch-action: none;
+}
+/* No picture: the message, not a fitted box. */
+.pb-lk-stage.fehlt {
+  width: 100%;
+}
+@media (max-width: 699px) {
+  .pb-lk-stage {
+    --pb-lk-hoehe: max(220px, calc(100vh - 450px));
+    --pb-lk-hoehe: max(220px, calc(100dvh - 450px));
+  }
 }
 .pb-lk-zoom {
   position: relative;

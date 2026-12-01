@@ -209,6 +209,17 @@ async function seite(
   const doc = win.document as Document;
   // The new switch is the only allowed difference.
   for (const e of [...doc.querySelectorAll('.pb-thema-schalter')]) e.remove();
+  // levelkarte-fit: Variable für die Fit-Breite. The only new thing on the map stage; it must be there and equal B/H of aspect-ratio.
+  if (opt.zusatz) {
+    for (const st of [...doc.querySelectorAll('.pb-lk-stage')] as HTMLElement[]) {
+      if (st.classList.contains('fehlt')) continue;
+      const r = Number(st.style.getPropertyValue('--pb-lk-ratio'));
+      const m = /(\d+)\s*\/\s*(\d+)/.exec(st.style.aspectRatio);
+      if (!m || !(Math.abs(r - Number(m[1]) / Number(m[2])) <= 0.001))
+        throw new Error('--pb-lk-ratio fehlt oder passt nicht zum aspect-ratio');
+      st.style.removeProperty('--pb-lk-ratio');
+    }
+  }
   const root = doc.querySelector('.pb-ps');
   if (!root) return '(keine Seite)';
   const zeilen: string[] = [];
