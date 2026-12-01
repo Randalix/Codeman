@@ -274,6 +274,40 @@ export class BoardService {
     return !!b?.leitung && matchRolle(b.leitung, this.sessions())?.id === sessionId;
   }
 
+  /**
+   * The live session of a department's lead (`abteilungs_leitung` of board.json), or null (none entered, none running,
+   * or the name is ambiguous): the SAME matchRolle rule as an area's lead.
+   */
+  abteilungsLeitungOf(projekt: string, abt: string | null): BoardSessionView | null {
+    if (!abt) return null;
+    const l = this.projects().list.find((x) => x.key === projekt)?.abteilungsLeitung;
+    return l && Object.hasOwn(l, abt) ? matchRolle(l[abt], this.sessions()) : null;
+  }
+
+  /** Whether board.json names a lead for this department (running or not). */
+  abteilungsLeitungEingetragen(projekt: string, abt: string | null): boolean {
+    const l = abt ? this.projects().list.find((x) => x.key === projekt)?.abteilungsLeitung : null;
+    return !!l && !!abt && Object.hasOwn(l, abt);
+  }
+
+  istAbteilungsLeitung(projekt: string, abt: string | null, sessionId: string): boolean {
+    const s = this.abteilungsLeitungOf(projekt, abt);
+    return !!s && s.id === sessionId;
+  }
+
+  /**
+   * THE rule "leads the department of a card": the lead (`leitung`) of an area that is or holds the department, or the
+   * department's own lead (`abteilungs_leitung`). Moving, deleting and the milestone of a card ask only this.
+   */
+  istLeitungDerAbteilung(projekt: string, abt: string | null, sessionId: string): boolean {
+    if (!abt) return false;
+    const p = this.projects().list.find((x) => x.key === projekt);
+    const ueberBereich = (p?.bereiche ?? []).some(
+      (b) => (b.key === abt || b.abteilungen.includes(abt)) && this.istLeitung(projekt, b.key, sessionId)
+    );
+    return ueberBereich || this.istAbteilungsLeitung(projekt, abt, sessionId);
+  }
+
   /** The live session a role name or id prefix means (matchRolle), or null. */
   sessionDerRolle(wer: string): BoardSessionView | null {
     return matchRolle(wer, this.sessions());

@@ -40,6 +40,12 @@ export interface BoardProject {
   abteilungen: string[];
   /** Session → department (`abteilungen_sessions`): name prefixes and exceptions by session id. */
   abteilungenSessions: AbteilungenSessions;
+  /**
+   * The lead of a department (`abteilungs_leitung`: department → session name or id prefix), for RIGHTS only: it says who
+   * may move, delete and set the milestone of a card of that department. It never places a card in the tree or on the
+   * map (that stays with `abteilungen` of an area).
+   */
+  abteilungsLeitung: Record<string, string>;
   /** The project map (Zielkarte): areas, their milestones, the release path. Empty when board.json names none. */
   bereiche: BoardBereich[];
   meilensteine: BoardMeilenstein[];
@@ -323,6 +329,49 @@ function loadAbteilungenSessions(raw: unknown, abteilungen: string[], neon: bool
   return { praefixe, ausnahmen: o ? pairs(o.ausnahmen, AUSNAHME_RE) : [] };
 }
 
+/** A department's name that must never become a key of a plain object. */
+const UNSICHERE_SCHLUESSEL = new Set(['__proto__', 'constructor', 'prototype']);
+/** Each warning once per process (the config is read again and again), into the server log, without values. */
+const abtLeitungGeloggt = new Set<string>();
+function warnAbtLeitung(projekt: string, w: string): void {
+  const k = `${projekt}|${w}`;
+  if (abtLeitungGeloggt.has(k)) return;
+  if (abtLeitungGeloggt.size > 200) abtLeitungGeloggt.clear();
+  abtLeitungGeloggt.add(k);
+  console.warn(`[board] projekt ${projekt}: abteilungs_leitung: ${w}`);
+}
+
+/**
+ * `abteilungs_leitung` of a project: only departments the project has, a value of one line of at most 64 characters
+ * (like an area's `leitung`). Anything else is left out with one warning in the log (never a value), never a crash.
+ * Missing = `{}`. Own keys only: `__proto__` and `constructor` are never taken.
+ */
+function loadAbteilungsLeitung(projekt: string, raw: unknown, abteilungen: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (raw === undefined) return out;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    warnAbtLeitung(projekt, 'ist kein Objekt {abteilung: leitung}, ignoriert');
+    return out;
+  }
+  for (const k of Object.keys(raw)) {
+    if (UNSICHERE_SCHLUESSEL.has(k) || !abteilungen.includes(k)) {
+      warnAbtLeitung(
+        projekt,
+        `unbekannte Abteilung ${UNSICHERE_SCHLUESSEL.has(k) ? '(gesperrter Name)' : `"${k.slice(0, 40)}"`}, ignoriert`
+      );
+      continue;
+    }
+    if (!Object.hasOwn(raw, k)) continue;
+    const wert = oneLine((raw as Record<string, unknown>)[k], 64);
+    if (!wert) {
+      warnAbtLeitung(projekt, `Abteilung "${k}": kein Text in einer Zeile, ignoriert`);
+      continue;
+    }
+    out[k] = wert;
+  }
+  return out;
+}
+
 /** The department of a session in a project, or null (none recognized). */
 export function abteilungOf(
   p: Pick<BoardProject, 'abteilungenSessions'>,
@@ -385,6 +434,11 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
           abteilungen.length ? abteilungen : neon ? NEON_DEFAULTS.abteilungen : [],
           neon
         ),
+        abteilungsLeitung: loadAbteilungsLeitung(
+          key,
+          p.abteilungs_leitung,
+          abteilungen.length ? abteilungen : neon ? NEON_DEFAULTS.abteilungen : []
+        ),
         ...loadProjectMap(p),
       });
     }
@@ -401,6 +455,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
       ordner: NEON_DEFAULTS.ordner,
       abteilungen: NEON_DEFAULTS.abteilungen,
       abteilungenSessions: { praefixe: NEON_SESSION_PRAEFIXE, ausnahmen: [] },
+      abteilungsLeitung: {},
       bereiche: [],
       meilensteine: [],
       releasePfad: [],
