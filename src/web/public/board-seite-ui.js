@@ -53,6 +53,11 @@ const BOARD_SEITE_LEVEL = [
 ];
 const BOARD_SEITE_LEVEL_RE = /^lv-\d{2}$/;
 
+/** Whether a page carries the look stage (G2a): a `kopf` with `stand: "look"`. The twin of `seiteHatLook` in board-seite.ts. */
+function boardSeiteHatLook(seite) {
+  return Array.isArray(seite) && seite.some((a) => a?.baustein === 'kopf' && a.stand === 'look');
+}
+
 /** The level number of a point (`L07` for `lv-07`) when it is a level milestone, else null (no level files needed). */
 function boardSeiteLevelNr(n) {
   if (!n || n.art !== 'meilenstein' || n.haupt === false || !n.id?.startsWith('punkt:')) return null;
@@ -260,6 +265,9 @@ const BOARD_BAUSTEINE = {
         kopf.append(boardEl('b', null, x.name));
         if (x.bildart)
           kopf.append(boardEl('span', `pb-pill pb-lv-art ${x.bildart}`, x.bildart === 'spiel' ? 'Spiel' : 'Schema'));
+        // The look stage (G2a): the candidate's and the approved picture carry a mark (board-look-ui.js).
+        const marke = ctx.app._boardLookBildMarke?.(x.id, ctx.seite);
+        if (marke) kopf.append(marke);
         cap.append(kopf);
         if (x.text) cap.append(boardEl('p', 'pb-seite-satz', x.text));
         // Comment and change request (G0b): the level page's dialog and drawing view, the picture's name as its place.

@@ -4819,3 +4819,97 @@ span.pb-kz-mchip {
     display: none;
   }
 }
+
+/* ── Look stage of a point (G2a, board-look-ui.js): the pill in the head, the approval field, the marks at pictures ── */
+.pb-look {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.pb-look-punkt {
+  color: var(--pb-ink-2);
+}
+.pb-look-pille.offen {
+  background: var(--pb-grid);
+  color: var(--pb-ink-2);
+}
+.pb-look-pille.kandidat {
+  background: var(--pb-warn-soft);
+  color: var(--pb-warn);
+}
+.pb-look-pille.abgenommen {
+  background: var(--pb-ok-soft);
+  color: var(--pb-ok);
+}
+.pb-look-pille.alt {
+  border: 1px dashed var(--pb-ok);
+}
+.pb-look > .pb-look-pop {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 6px;
+  width: min(420px, 100%);
+}
+.pb-look-wahlliste {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 40vh;
+  overflow: auto;
+}
+.pb-look-wahl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.pb-look-wahl:has(input:checked) {
+  background: var(--pb-accent-soft);
+}
+.pb-look-vorschau {
+  width: 56px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--pb-grid);
+}
+.pb-look-satz {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+}
+.pb-look-marken {
+  display: inline-flex;
+  gap: 4px;
+}
+.pb-look-marke.abgenommen {
+  background: var(--pb-ok-soft);
+  color: var(--pb-ok);
+}
+.pb-look-marke.kandidat {
+  background: var(--pb-warn-soft);
+  color: var(--pb-warn);
+}
+@media (max-width: 699px) {
+  .pb-look > .pb-look-pop {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    margin: 0;
+    width: auto;
+    max-height: 85vh;
+    border-radius: 12px 12px 0 0;
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+  .pb-look-satz {
+    font-size: 16px;
+  }
+}

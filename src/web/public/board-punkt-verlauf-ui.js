@@ -114,6 +114,9 @@ Object.assign(CodemanApp.prototype, {
         pills.append(boardEl('span', `pb-pill stand-${n.textStand}`, BAUM_STAND[n.textStand] ?? n.textStand));
     }
     kopf.append(pills);
+    // The look stage (G2a, board-look-ui.js): only a page whose `kopf` says `stand: "look"` shows it.
+    const lookZeile = this._boardLookKopfEl?.(n, hit);
+    if (lookZeile) kopf.append(lookZeile);
     const wartetZeile = this._boardWartetZeileEl?.(n);
     if (wartetZeile) kopf.append(wartetZeile);
     const auch = [];
