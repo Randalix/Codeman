@@ -1025,10 +1025,18 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           .projects()
           .list.find((x) => x.key === card.projekt)
           ?.bereiche.find((b) => card.abt && (b.key === card.abt || b.abteilungen.includes(card.abt)));
-        const leitung = bereich ? deps.service.leitungOf(card.projekt, bereich.key) : null;
+        // A card with an area: that area's lead, as always. Only a card WITHOUT an area falls back to its department's own
+        // lead (`abteilungs_leitung`); an area whose lead is missing or ambiguous does not (the reason says so).
+        const leitung = bereich
+          ? deps.service.leitungOf(card.projekt, bereich.key)
+          : deps.service.abteilungsLeitungOf(card.projekt, card.abt ?? null);
+        const leitungFehlt =
+          bereich || deps.service.abteilungsLeitungEingetragen(card.projekt, card.abt ?? null)
+            ? 'Leitung nicht eindeutig oder läuft nicht'
+            : 'Karte hat keinen Bereich und keine Abteilungs-Leitung';
         const gf = deps.service.gfOf(card.projekt);
         for (const [rolle, s, fehlt] of [
-          ['leitung', leitung, bereich ? 'Leitung nicht eindeutig oder läuft nicht' : 'Karte hat keinen Bereich'],
+          ['leitung', leitung, leitungFehlt],
           ['gf', gf, 'GF nicht eingestellt, nicht eindeutig oder läuft nicht'],
         ] as const) {
           if (!s) cc.push({ rolle, an: null, grund: fehlt });
@@ -1074,13 +1082,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
     if (owner === from) return true;
     if (deps.service.istKoordinator(card.projekt, from)) return true;
-    if (!card.abt) return false;
-    const p = deps.service.projects().list.find((x) => x.key === card.projekt);
-    return (p?.bereiche ?? []).some(
-      (b) =>
-        (b.key === card.abt || b.abteilungen.includes(card.abt as string)) &&
-        deps.service.istLeitung(card.projekt, b.key, from)
-    );
+    // The same rule as moving and deleting a card: an area's lead, or the department's own lead.
+    return deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from);
   };
   app.post('/api/board/:task/meilenstein', async (req, reply) => {
     const { task: typed } = req.params as { task: string };

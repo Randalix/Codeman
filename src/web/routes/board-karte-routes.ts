@@ -96,14 +96,9 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     return p ? abteilungOf(p, { id: from, name: ctx.sessions.get(from)?.name ?? '' }) : null;
   };
   const isKoord = (projekt: string, from: string) => deps.service.istKoordinator(projekt, from);
-  /** Whether a session leads a department: the lead (service.istLeitung, matchRolle) of an area that is or holds it. */
-  const istLeitungVon = (projekt: string, abt: string | null, from: string): boolean => {
-    if (!abt) return false;
-    const p = deps.service.projects().list.find((x) => x.key === projekt);
-    return (p?.bereiche ?? []).some(
-      (b) => (b.key === abt || b.abteilungen.includes(abt)) && deps.service.istLeitung(projekt, b.key, from)
-    );
-  };
+  /** Whether a session leads a department: one rule in the service (an area's lead, or the department's own lead). */
+  const istLeitungVon = (projekt: string, abt: string | null, from: string): boolean =>
+    deps.service.istLeitungDerAbteilung(projekt, abt, from);
   /** Moving a card (department, owner): the coordinator, or the lead of the card's current department (it gives the card away; BK 3899090e). */
   const mayMove = (projekt: string, from: string, abt: string | null): boolean =>
     isKoord(projekt, from) || istLeitungVon(projekt, abt, from);
