@@ -28,9 +28,8 @@ import { klickWeg } from '../../board/board-leitplanke.js';
 import { geltendesKonzept } from '../../board/board-ms-konzept.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { KEY_RE } from '../../board/board-projects.js';
-import { PUNKT_KEY_RE, startPunkte } from '../../board/board-punkte.js';
+import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
 import { MAX_MS_BYTES, MS_FELDER_LEVEL, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
-import { OHNE } from '../../board/board-paths.js';
 import { LEVEL_PUNKT_RE, seiteFuer } from '../../board/board-seite.js';
 import {
   KOMMENTAR_TYPEN,
@@ -45,13 +44,17 @@ import {
   type AnkerTeil,
   type KommentarAnker,
   type KommentarAnsicht,
-  type KommentarPunktArt,
   type KommentarTyp,
   type Zeichnung,
   type MsKommentar,
   type MsKommentarStore,
 } from '../../board/board-ms-kommentar.js';
-import { PUNKT_TICK_MS, PunktKommentarMailer, type PunktEmpfaenger } from '../../board/board-punkt-kommentar-mailer.js';
+import {
+  PUNKT_TICK_MS,
+  PunktKommentarMailer,
+  type PunktEmpfaenger,
+  type PunktMailerDeps,
+} from '../../board/board-punkt-kommentar-mailer.js';
 import {
   LEVEL_KEY_RE,
   MAX_JSON_BYTES,
@@ -61,6 +64,9 @@ import {
   pruefeLevelkarte,
 } from '../../board/board-levelkarte.js';
 import { agentInbox } from '../agent-inbox.js';
+import { kommentarPunktVon, type KommentarPunkt } from './board-kommentar-punkt.js';
+import { registerBoardLookRoutes, type LookDienst } from './board-look-routes.js';
+import type { MsLookStore } from '../../board/board-ms-look.js';
 import { sessionWaits } from '../session-wait-registry.js';
 import {
   BOARD_UPDATED_EVENT,
@@ -83,6 +89,9 @@ export interface PunktKommentarDeps extends BoardRouteDeps {
   caller: (req: FastifyRequest) => string | undefined;
   /** Tests: the bundle's wait and the clock. */
   punktMailer?: { debounceMs?: number; now?: () => number };
+  /** The look stage (G2a): its store and its one check; the look routes exist only when both are given. */
+  looks?: MsLookStore;
+  lookDienst?: LookDienst;
 }
 
 export function registerBoardPunktKommentarRoutes(
@@ -94,36 +103,41 @@ export function registerBoardPunktKommentarRoutes(
   const kk = deps.kommentare;
   const base = '/api/board/projekt/:projekt/meilenstein/:key';
 
+  /** Who is told: the lead of the area, else the GF with the reason, else nobody (also asked by the look stage). */
+  const empfaengerVon = (projekt: string, bereich: string | null): PunktEmpfaenger | { keiner: string } => {
+    const lead = bereich ? deps.service.leitungOf(projekt, bereich) : null;
+    if (lead)
+      return {
+        id: lead.id,
+        name: lead.name,
+        nudge: lead.status !== 'sleep' && lead.status !== 'gone' && !lead.suspended,
+      };
+    const gf = deps.gf?.(projekt) ?? deps.service.gfOf(projekt);
+    const grund = bereich ? `Bereich ${bereich} hat keine laufende Leitung` : 'der Punkt hat keinen Bereich';
+    if (gf)
+      return {
+        id: gf.id,
+        name: gf.name,
+        nudge: gf.status !== 'sleep' && gf.status !== 'gone' && !gf.suspended,
+        grund,
+      };
+    return { keiner: `${grund}, und keine GF oder Koordination läuft` };
+  };
+  /** One line into a session's mailbox; the message id, or null when the mailbox refused it. */
+  const sendeAn: PunktMailerDeps['send'] = (session, text, { nudge }) => {
+    const res = agentInbox.post(session, null, text);
+    if (!res.ok) return null;
+    sessionWaits.notifyInbox(session);
+    if (nudge) deps.nudger?.schedule(session, 'user', { messageId: res.message.id });
+    return res.message.id;
+  };
+
   const mailer = new PunktKommentarMailer({
     kommentare: kk,
     eintraege: (p, k) => ms.read(p, k),
     konzept: (p, k) => geltendesKonzept(ms.readKonzept(p, k)),
-    empfaenger: (projekt, bereich): PunktEmpfaenger | { keiner: string } => {
-      const lead = bereich ? deps.service.leitungOf(projekt, bereich) : null;
-      if (lead)
-        return {
-          id: lead.id,
-          name: lead.name,
-          nudge: lead.status !== 'sleep' && lead.status !== 'gone' && !lead.suspended,
-        };
-      const gf = deps.gf?.(projekt) ?? deps.service.gfOf(projekt);
-      const grund = bereich ? `Bereich ${bereich} hat keine laufende Leitung` : 'der Punkt hat keinen Bereich';
-      if (gf)
-        return {
-          id: gf.id,
-          name: gf.name,
-          nudge: gf.status !== 'sleep' && gf.status !== 'gone' && !gf.suspended,
-          grund,
-        };
-      return { keiner: `${grund}, und keine GF oder Koordination läuft` };
-    },
-    send: (session, text, { nudge }) => {
-      const res = agentInbox.post(session, null, text);
-      if (!res.ok) return null;
-      sessionWaits.notifyInbox(session);
-      if (nudge) deps.nudger?.schedule(session, 'user', { messageId: res.message.id });
-      return res.message.id;
-    },
+    empfaenger: empfaengerVon,
+    send: sendeAn,
     projekte: () => deps.service.projects().list.map((x) => x.key),
     // Every milestone file: the catch-up only acts on a file with open comments, which only a comment point can have.
     punkte: (projekt) => ms.keys(projekt),
@@ -160,43 +174,8 @@ export function registerBoardPunktKommentarRoutes(
     return createErrorResponse(errorCode, text);
   };
 
-  /** A milestone that may carry comments: its project, key, area and kind (the page type until G1). */
-  interface KommentarPunkt {
-    projekt: string;
-    key: string;
-    bereich: string;
-    art: KommentarPunktArt;
-  }
-
-  /**
-   * THE check of which points carry comments (G0b, B1, W1): a level milestone (`lv-NN` with an area) is `level`, every
-   * other milestone with an area is `baukasten`; anything else is refused (400), an unknown point 404. Route, status,
-   * the CLI's id search and the catch-up at start all go through it; no other place asks `LEVEL_KEY_RE`.
-   */
-  const kommentarPunkt = async (
-    projekt: string,
-    key: string
-  ): Promise<{ punkt: KommentarPunkt } | { code: 400 | 404; text: string }> => {
-    if (!KEY_RE.test(projekt) || !PUNKT_KEY_RE.test(key))
-      return { code: 400, text: 'projekt and milestone must be keys' };
-    const found = await deps.service.meilensteinOf(projekt, key);
-    if (!found) return { code: 404, text: `no milestone ${key} in project ${projekt}` };
-    const bereich = found.ms.bereich;
-    const level = LEVEL_KEY_RE.test(key);
-    // A block page needs a real area (a milestone without one sits under `_ohne`); a level point keeps today's rule.
-    if (!bereich || (!level && bereich === OHNE))
-      return { code: 400, text: 'comments exist for milestones with an area only' };
-    // Not a sub point or a topic under one: `meilensteinOf` also answers for those (they carry a profile).
-    if (!level) {
-      const proj = deps.service.projects().list.find((x) => x.key === projekt);
-      const meilenstein =
-        !!proj &&
-        (proj.meilensteine.some((m) => m.key === key) ||
-          !!deps.punkte?.punkte(projekt, startPunkte(proj)).some((x) => x.key === key && x.art === 'meilenstein'));
-      if (!meilenstein) return { code: 400, text: 'comments exist for milestones with an area only' };
-    }
-    return { punkt: { projekt, key, bereich, art: level ? 'level' : 'baukasten' } };
-  };
+  /** THE check of which points carry comments (board-kommentar-punkt.ts; also asked by the look stage). */
+  const kommentarPunkt = kommentarPunktVon(deps);
 
   /** The milestone of the request (a milestone with an area), or the error to send. */
   const punkt = async (req: FastifyRequest, reply: FastifyReply): Promise<KommentarPunkt | { fehler: unknown }> => {
@@ -712,6 +691,15 @@ export function registerBoardPunktKommentarRoutes(
     }));
     return { success: true, data: { projekt, key, kommentare: mitOrt } };
   });
+
+  // The look stage of a point (G2a): its own routes, the same recipients and mailbox as the comments.
+  if (deps.looks && deps.lookDienst)
+    registerBoardLookRoutes(
+      app,
+      ctx,
+      { ...deps, looks: deps.looks },
+      { dienst: deps.lookDienst, empfaenger: empfaengerVon, send: sendeAn }
+    );
 
   // Catch-up after a start (A2): only now, with the routes and the mailer registered, and without holding the start up.
   setImmediate(() => {

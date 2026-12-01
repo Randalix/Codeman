@@ -98,6 +98,8 @@ export interface SeitenAbschnitt {
   sortiert?: 'm';
   /** `kopf`: `false` = no jump bar, one column (the level page's layout); absent = jump bar and chips. */
   leiste?: false;
+  /** `kopf`: `look` = the point carries a look stage (G2a): a pill, the approval button, marks at the pictures. */
+  stand?: 'look';
 }
 
 export interface SeiteErgebnis {
@@ -195,6 +197,11 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
     // G1: `sortiert` only at `bilder` and only 'm'; `leiste` only at `kopf` and only `false`. Anything else is dropped.
     if (baustein === 'bilder' && e.sortiert === 'm') a.sortiert = 'm';
     if (baustein === 'kopf' && e.leiste === false) a.leiste = false;
+    // G2a: `stand` only at `kopf` and only 'look'; another value is a warning and the option falls away.
+    if (baustein === 'kopf' && e.stand !== undefined) {
+      if (e.stand === 'look') a.stand = 'look';
+      else warn(`seite[${i}]: stand ${zeig(e.stand)} unbekannt, ohne Stand`);
+    }
     roh.push({ a, ...(baustein === 'mehr' ? { inhaltRoh: e.inhalt } : {}) });
   }
   if (!roh.length) {
@@ -287,6 +294,11 @@ export function seiteFuer(key: string, seite: readonly SeitenAbschnitt[] | null)
   if (seite && seite.length) return seite;
   if (LEVEL_PUNKT_RE.test(key)) return VORLAGE_LEVEL; // TRANSITION (G1): remove only after talking to the owner
   return VORLAGE_STANDARD;
+}
+
+/** Whether a page carries the look stage (G2a): a `kopf` block with `stand: "look"`. */
+export function seiteHatLook(seite: readonly SeitenAbschnitt[]): boolean {
+  return seite.some((a) => a.baustein === 'kopf' && a.stand === 'look');
 }
 
 /**

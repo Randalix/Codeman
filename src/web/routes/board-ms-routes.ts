@@ -44,6 +44,7 @@ import {
   type MsInfoStore,
 } from '../../board/board-ms-info.js';
 import type { MsKommentarStore } from '../../board/board-ms-kommentar.js';
+import type { LookDienst } from './board-look-routes.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { jargonIn } from '../../board/joe-text.js';
 import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
@@ -63,6 +64,8 @@ export function registerBoardMsRoutes(
     msInfo: MsInfoStore;
     kommentare?: MsKommentarStore;
     pending?: MsPending;
+    /** The look stage (G2a): the stage joins the profile answer of a point that has one. */
+    look?: LookDienst;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -106,6 +109,8 @@ export function registerBoardMsRoutes(
     // Section "Entscheidungen": everything the index files under the milestone except bare relations.
     const entscheide = deps.index?.zu(projekt, `punkt:${key}`).filter((e) => e.art !== 'beziehung');
     const kommentare = deps.kommentare?.fuerSeite(projekt, key);
+    // Only a point whose page has a look stage carries the field (no second request per page).
+    const look = await deps.look?.fuer(projekt, key);
     return {
       success: true,
       data: {
@@ -113,6 +118,7 @@ export function registerBoardMsRoutes(
         ...(entscheide ? { entscheide } : {}),
         ...konzeptDaten(ms, projekt, key),
         ...(kommentare ? { kommentare } : {}),
+        ...(look ? { look } : {}),
       },
     };
   });
