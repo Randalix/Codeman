@@ -23,7 +23,7 @@
  * 5 rate limit.
  */
 
-import { UUID_RE } from './board/board-store.js';
+import { MAX_STAND_PER_CARD, UUID_RE } from './board/board-store.js';
 import { ankerText, type KommentarAnker } from './board/board-ms-kommentar.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -87,10 +87,17 @@ interface CardRow {
   ampel?: { wert: string; text: string };
   /** The card's newest `meilenstein` entry (the map's assignment may name another). */
   meilensteinEintrag?: { key: string } | null;
+  /** S1: who wrote the newest entry (no Joe, no server) and when. */
+  letzterEintragVon?: { session: string; ts: string } | null;
+  /** S1: the names that may help write the card's progress line, and the running sessions they mean. */
+  helfer?: string[];
+  helferSessions?: string[];
 }
 
 /** What the server's `standAnzeige` gives (board-stand.ts); the list carries `zeile` only. */
 interface StandAnzeigeRow {
+  /** S1: how many progress lines the card has. */
+  anzahl?: number;
   stand: Partial<Record<'fertig' | 'laeuft' | 'naechstes' | 'wartet', string>> | null;
   notiz: string | null;
   quelle: 'stand' | 'notiz' | null;
@@ -350,6 +357,15 @@ export async function agentBoardLs(
       `${c.task.slice(0, 8)}  ${stationMarks(c.dots)}  ${zustandWort(c).padEnd(14)} ${ageOf(c.lastActivity, now).padStart(4)}  ${(c.owner?.name ?? '-').padEnd(14)} ${c.titelJoe?.text ?? c.title}`
     );
   }
+  // S1: cards whose progress lines are used up (the board takes no more): BK and the guard see them here.
+  const voll = cards.filter((c) => (c.standAnzeige?.anzahl ?? 0) >= MAX_STAND_PER_CARD);
+  if (voll.length)
+    out(
+      deps,
+      palette.warn(
+        `Stand voll: ${voll.length} Karte(n) mit ${MAX_STAND_PER_CARD} Zeilen: ${voll.map((c) => c.task.slice(0, 8)).join(', ')}`
+      )
+    );
   return BOARD_EXIT.ok;
 }
 
@@ -416,6 +432,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   const lose = await ohnePunktZeile(deps, c);
   if (lose) out(deps, lose);
   if (c.entscheidungenOffen) out(deps, `  ${c.entscheidungenOffen} Entscheidung(en) warten auf Joe`);
+  if (c.helfer?.length) out(deps, `  helfer: ${c.helfer.join(', ')}`);
   for (const l of standLines(c, jetzt(deps))) out(deps, l);
   if (options.kurz) {
     // Two lines plus the open annotations: what an agent needs after a [Board] post.
@@ -2656,6 +2673,177 @@ export async function agentBoardMeilenstein(
  * of --fertig, --laeuft, --naechstes, --wartet it writes a new line. Who may: the card's owner, the lead of its department,
  * the coordinator (403 → refused). A technical word is a hint in the answer, never a refusal.
  */
+/** `stand <x>`: a card id is hex and dashes, at least 8 characters (K1); anything else is the sentence of the short form. */
+export const istKartenId = (x: string): boolean => /^[0-9a-f-]{8,}$/i.test(x.trim());
+
+export interface BoardStandKurzOptions {
+  satz: string;
+  karte?: string;
+  bild?: string;
+  fertig?: string;
+  naechstes?: string;
+  wartet?: string;
+  /** Injectable for tests. */
+  host?: string;
+  cwd?: string;
+  fileExists?: (p: string) => boolean;
+  fileSize?: (p: string) => number;
+  readFile?: (p: string) => Buffer;
+}
+
+/**
+ * `board stand "<ein Satz>" [--bild <pfad>] [--karte <id>]` (S1a/S1b/S1c): the sentence becomes `laeuft`; the other fields are taken
+ * over from the newest line ON THE SERVER; the card is found from the session's own running cards (owner or named helper, light
+ * "in Arbeit" or "hängt"): exactly one, or several where the session's newest entry lies on exactly one of them (the others are
+ * printed), else an error with the list and `--karte <id>`. `--bild`: upload the copy first, then the line (rights and pot are
+ * checked there), only then a `beleg` with the copy ("Stand: <Satz>"); a failed beleg says the line is saved and the picture not.
+ */
+export async function agentBoardStandKurz(deps: AgentDeps, o: BoardStandKurzOptions): Promise<number> {
+  const satz = o.satz.trim();
+  if (!satz) return failWith(deps, 'stand: der Satz ist leer', BOARD_EXIT.refused);
+  const felder: Record<string, string> = { laeuft: satz };
+  for (const k of ['fertig', 'naechstes', 'wartet'] as const) if (o[k] !== undefined) felder[k] = o[k]!;
+  // The picture is checked here first: nothing is written for a picture that cannot be sent.
+  let abs: string | null = null;
+  const host = o.host ?? hostname().split('.')[0];
+  if (o.bild !== undefined) {
+    abs = resolvePath(o.cwd ?? process.cwd(), o.bild);
+    if (!(o.fileExists ?? existsSync)(abs))
+      return failWith(deps, `--bild not found here (${host}): ${abs}`, BOARD_EXIT.refused);
+    if (!KOPIE_TYPES[(abs.split('.').pop() ?? '').toLowerCase()])
+      return failWith(deps, `--bild ${abs}: nur Bild oder Video (png, jpg, webp, gif, mp4, webm)`, BOARD_EXIT.refused);
+  }
+  let task = o.karte?.trim() ?? '';
+  let titel: string | null = null;
+  const andere: CardRow[] = [];
+  if (!task) {
+    const res = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
+    if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+    const cards = (res.json.data as { cards: CardRow[] }).cards;
+    const ich = deps.ctx.selfId;
+    const kand = cards.filter(
+      (c) =>
+        (c.owner?.session?.id === ich || (c.helferSessions ?? []).includes(ich)) &&
+        (c.ampel ? laeuftGerade(c.ampel, c.category) : c.category === 'run' || c.category === 'stuck')
+    );
+    const zeile = (c: CardRow) =>
+      `  ${c.task.slice(0, 8)}  ${zustandWort(c).padEnd(10)} ${c.titelJoe?.text ?? c.title}`;
+    if (!kand.length)
+      return failWith(
+        deps,
+        'keine laufende Karte von dir gefunden: lege eine an (codeman agent board neu …) oder nenne sie mit --karte <id>',
+        BOARD_EXIT.refused
+      );
+    let gewaehlt = kand.length === 1 ? kand[0] : null;
+    if (!gewaehlt) {
+      const meine = kand.filter((c) => c.letzterEintragVon?.session === ich);
+      if (meine.length === 1) gewaehlt = meine[0];
+    }
+    if (!gewaehlt)
+      return failWith(
+        deps,
+        `mehrere laufende Karten von dir, keine eindeutig deine zuletzt bearbeitete: nenne sie mit --karte <id>\n${kand.map(zeile).join('\n')}`,
+        BOARD_EXIT.refused
+      );
+    task = gewaehlt.task;
+    titel = gewaehlt.titelJoe?.text ?? gewaehlt.title;
+    andere.push(...kand.filter((c) => c !== gewaehlt));
+    if (andere.length && !deps.json) {
+      deps.io.err(`Hinweis: ${andere.length} weitere laufende Karte(n) von dir, nicht gemeldet:`);
+      for (const c of andere) deps.io.err(zeile(c));
+    }
+  }
+  const enc = encodeURIComponent(task);
+  // 1. the copy (only the file; no entry yet)
+  let kopie: Record<string, unknown> | null = null;
+  if (abs) {
+    const c = await copyToBoard(deps, task, abs, o);
+    if (!c || !('kopie' in c)) {
+      if (c) {
+        const refused = copyRefusal(deps, task, [c]);
+        if (refused !== null) return refused;
+      }
+      return failWith(
+        deps,
+        `Das Bild ließ sich nicht im Board speichern${c && 'note' in c ? ` (${c.note})` : ''}: kein Stand geschrieben. Bild verkleinern (unter 10 MB) oder ohne --bild melden.`,
+        BOARD_EXIT.refused
+      );
+    }
+    kopie = c.kopie;
+  }
+  // 2. the progress line (rights and pot are checked there)
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${enc}/stand`,
+    body: { ...felder, uebernehmen: true },
+  });
+  if (!res.json?.success) {
+    if (kopie)
+      await deps
+        .request(deps.ctx, {
+          method: 'DELETE',
+          path: `/api/board/${enc}/kopie/${encodeURIComponent((kopie as { id: string }).id)}`,
+        })
+        .catch(() => null);
+    return failWith(deps, describeFailure(res), codeFor(res.status));
+  }
+  const d = res.json.data as { task: string; stand: Record<string, string>; unveraendert?: boolean; hinweis?: string };
+  // 3. only then the beleg with the copy
+  let belegFehler: string | null = null;
+  if (kopie && abs) {
+    const b = await deps.request(deps.ctx, {
+      method: 'POST',
+      path: `/api/board/${enc}/eintrag`,
+      body: { station: 'beleg', text: `Stand: ${satz}`, refs: [{ art: 'datei', host, pfad: abs, kopie }] },
+    });
+    if (!b.json?.success) belegFehler = describeFailure(b);
+  }
+  if (deps.json) {
+    deps.io.out(
+      JSON.stringify({
+        ...d,
+        ...(titel ? { titel } : {}),
+        ...(belegFehler ? { belegFehler, bildAngehaengt: false } : {}),
+      })
+    );
+    return belegFehler ? BOARD_EXIT.error : BOARD_EXIT.ok;
+  }
+  out(deps, `→ Karte ${d.task.slice(0, 8)}${titel ? ` ${titel}` : ''}`);
+  const zeile = (['fertig', 'laeuft', 'naechstes', 'wartet'] as const)
+    .filter((k) => d.stand[k])
+    .map((k) => `${STAND_ETIKETT[k]}: ${d.stand[k]}`)
+    .join(' · ');
+  out(deps, d.unveraendert ? `ok Stand unverändert, nichts geschrieben: ${zeile}` : `ok Stand gespeichert: ${zeile}`);
+  if (d.hinweis) deps.io.err(`Hinweis: ${d.hinweis}`);
+  if (belegFehler) return failWith(deps, `Stand gespeichert, Bild NICHT angehängt (${belegFehler})`, BOARD_EXIT.error);
+  return BOARD_EXIT.ok;
+}
+
+/** `board helfer <karte> <session-id|name> [--weg]` (S1, helpers). */
+export async function agentBoardHelfer(
+  deps: AgentDeps,
+  o: { task: string; wer: string; weg?: boolean }
+): Promise<number> {
+  const wer = o.wer.trim();
+  if (!wer) return failWith(deps, 'helfer: wer? (Session-Id oder Name)', BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(o.task.trim())}/helfer`,
+    body: { ...(istKartenId(wer) ? { session: wer } : { name: wer }), ...(o.weg ? { weg: true } : {}) },
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { task: string; helfer: string[]; unveraendert?: boolean };
+  if (deps.json) {
+    deps.io.out(JSON.stringify(d));
+    return BOARD_EXIT.ok;
+  }
+  out(
+    deps,
+    `ok Helfer der Karte ${d.task.slice(0, 8)}: ${d.helfer.length ? d.helfer.join(', ') : '(keine)'}${d.unveraendert ? ' (unverändert)' : ''}`
+  );
+  return BOARD_EXIT.ok;
+}
+
 export async function agentBoardStand(
   deps: AgentDeps,
   o: { task: string; fertig?: string; laeuft?: string; naechstes?: string; wartet?: string }
@@ -3516,16 +3704,72 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('stand <task>')
     .description(
-      'Der Stand einer Karte in einer Zeile je Punkt: was fertig ist, was gerade läuft, was als Nächstes kommt, worauf gewartet wird. Joe liest ihn direkt, also Alltagssprache (ein Fachwort gibt nur einen Hinweis). Ohne Option zeigt der Befehl den aktuellen Stand; mit Option schreibt er einen neuen. Schreiben dürfen nur die Besitzerin der Karte, die Leitung der Abteilung und die Koordination'
+      'Der Stand einer Karte. KURZ: `board stand "<ein Satz>" [--bild <pfad>] [--karte <id>]` meldet den Satz als "Läuft gerade" auf deiner laufenden Karte (der Server übernimmt die anderen Felder vom letzten Stand; `-` leert ein Feld; derselbe Stand wird nicht noch einmal geschrieben); --bild hängt zusätzlich einen Beleg mit der Datei an. LANG: `board stand <karte-id> --fertig … --laeuft … --naechstes … --wartet …` schreibt eine ganze neue Zeile je Punkt; ohne Option zeigt `stand <karte-id>` den aktuellen Stand. Joe liest ihn direkt, also Alltagssprache (ein Fachwort gibt nur einen Hinweis). Schreiben dürfen die Besitzerin der Karte, ein von der Leitung benannter Helfer (`board helfer`), die Leitung der Abteilung und die Koordination. Das erste Argument ist eine Karten-Id nur, wenn es aus Hex-Zeichen und Strichen besteht und mindestens 8 Zeichen hat; sonst ist es der Satz (ein Hex-Wort als Satz braucht --karte)'
     )
-    .option('--fertig <text>', 'Was fertig ist (eine Zeile, höchstens 120 Zeichen)')
+    .option('--fertig <text>', 'Was fertig ist (eine Zeile, höchstens 120 Zeichen; "-" leert das Feld)')
     .option('--laeuft <text>', 'Was gerade läuft (eine Zeile, höchstens 120 Zeichen)')
-    .option('--naechstes <text>', 'Was als Nächstes kommt (eine Zeile, höchstens 120 Zeichen)')
-    .option('--wartet <text>', 'Worauf gewartet wird (eine Zeile, höchstens 120 Zeichen)')
+    .option('--naechstes <text>', 'Was als Nächstes kommt (eine Zeile, höchstens 120 Zeichen; "-" leert das Feld)')
+    .option('--wartet <text>', 'Worauf gewartet wird (eine Zeile, höchstens 120 Zeichen; "-" leert das Feld)')
+    .option('--karte <id>', 'Kurzform: diese Karte statt der automatisch gefundenen (Rechte wie immer)')
+    .option(
+      '--bild <pfad>',
+      'Kurzform: Bild oder Video (png, jpg, webp, gif, mp4, webm; bis 10 MB) als Beleg mit anhängen'
+    )
     .option('--json', 'Maschinenlesbare Ausgabe')
     .action(
-      (task: string, opts: { fertig?: string; laeuft?: string; naechstes?: string; wartet?: string; json?: boolean }) =>
-        run(Boolean(opts.json), (deps) => agentBoardStand(deps, { task, ...opts }))
+      (
+        task: string,
+        opts: {
+          fertig?: string;
+          laeuft?: string;
+          naechstes?: string;
+          wartet?: string;
+          karte?: string;
+          bild?: string;
+          json?: boolean;
+        }
+      ) => {
+        const kurz = opts.karte !== undefined || !istKartenId(task);
+        if (!kurz && opts.bild !== undefined) {
+          console.error(
+            palette.err(`${GLYPH.fail} --bild gibt es nur in der Kurzform: board stand "<Satz>" --bild <pfad>`)
+          );
+          process.exitCode = BOARD_EXIT.refused;
+          return;
+        }
+        if (kurz && opts.laeuft !== undefined) {
+          console.error(
+            palette.err(
+              `${GLYPH.fail} in der Kurzform ist der Satz das "Läuft gerade": --laeuft gibt es nur in der langen Form`
+            )
+          );
+          process.exitCode = BOARD_EXIT.refused;
+          return;
+        }
+        return run(Boolean(opts.json), (deps) =>
+          kurz
+            ? agentBoardStandKurz(deps, {
+                satz: task,
+                karte: opts.karte,
+                bild: opts.bild,
+                fertig: opts.fertig,
+                naechstes: opts.naechstes,
+                wartet: opts.wartet,
+              })
+            : agentBoardStand(deps, { task, ...opts })
+        );
+      }
+    );
+
+  board
+    .command('helfer <karte> <wer>')
+    .description(
+      'Ein Helfer darf zusätzlich den Stand dieser Karte schreiben (nur den Stand, nichts sonst; kein Owner-Wechsel). Setzen dürfen die Besitzerin der Karte, die Leitung der Abteilung und die Koordination; höchstens 5 Helfer je Karte. <wer> ist eine Session-Id oder ein Name; gespeichert wird der NAME (ein neuer Worker hat eine neue Id). Ein mehrdeutiger Name wird abgelehnt'
+    )
+    .option('--weg', 'Den Helfer wieder entfernen')
+    .option('--json', 'Maschinenlesbare Ausgabe')
+    .action((karte: string, wer: string, opts: { weg?: boolean; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardHelfer(deps, { task: karte, wer, weg: opts.weg }))
     );
 
   board

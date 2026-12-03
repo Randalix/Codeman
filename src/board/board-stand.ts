@@ -17,7 +17,7 @@
  * one source (an open request or decision, the category `wait`). Nothing here changes a category, a queue or a notice.
  */
 
-import { STAND_ETIKETT, STAND_FELDER, type BoardEntry, type StandFelder } from './board-store.js';
+import { STAND_ETIKETT, STAND_FELDER, type BoardEntry, type StandFeld, type StandFelder } from './board-store.js';
 import type { StatusWert } from './board-karte.js';
 
 /** From this age the chip turns orange, and red (constants in code, no board.json key). */
@@ -41,6 +41,10 @@ export interface StandAnzeige {
   alterStufe: StandStufe | null;
   /** A neutral note instead of a chip: Joe stopped the card, or it waits (for whom is in the line `wartet`). */
   hinweis: 'angehalten' | 'wartet' | null;
+  /** S1 (K1): when each field of the shown line last CHANGED (derived from the chain of lines; a carried-over field keeps its time). */
+  feldTs: Partial<Record<'fertig' | 'laeuft' | 'naechstes' | 'wartet', string>> | null;
+  /** S1: how many progress lines the card has (the cap is MAX_STAND_PER_CARD). */
+  anzahl: number;
   /** The one line of the list: "Läuft: …", else "Als Nächstes: …", else "Fertig: …", else the note; at most ~80 characters. */
   zeile: string | null;
 }
@@ -67,6 +71,50 @@ export function neuesterStand(
     return { felder: e.stand, ts: e.ts, von: e.autor?.name ?? null };
   }
   return null;
+}
+
+/**
+ * S1 (K1): when each field of the newest progress line last changed, from the chain of lines (no new stored field): walking the
+ * lines oldest first, a field gets the time of the line in which its value became what it is now (set, changed or cleared and set
+ * again); a value that is carried over unchanged keeps its earlier time. Pure.
+ */
+export function standFeldTs(entries: readonly BoardEntry[]): Partial<Record<StandFeld, string>> {
+  const ts: Partial<Record<StandFeld, string>> = {};
+  const wert: Partial<Record<StandFeld, string>> = {};
+  for (const e of entries) {
+    if (e.station !== 'stand' || !e.stand || !STAND_FELDER.some((k) => e.stand?.[k])) continue;
+    for (const k of STAND_FELDER) {
+      const v = e.stand[k];
+      if (v === undefined) {
+        delete wert[k];
+        delete ts[k];
+      } else if (wert[k] !== v) {
+        wert[k] = v;
+        ts[k] = e.ts;
+      }
+    }
+  }
+  return ts;
+}
+
+/**
+ * S1 (b): the fields of a new line when the caller names only some (`uebernehmen`): a field the caller gives replaces the old
+ * one, a field given as `-` is cleared, a field not given is taken from the newest line. `geaendert` is false when the result
+ * equals the newest line (nothing to write). `leer`: nothing is left. Pure.
+ */
+export function standMischen(
+  alt: StandFelder | null,
+  eingabe: Readonly<Record<string, string | undefined>>
+): { felder: StandFelder; geaendert: boolean; leer: boolean } {
+  const felder: StandFelder = {};
+  for (const k of STAND_FELDER) {
+    const v = eingabe[k];
+    if (v === undefined) {
+      if (alt?.[k]) felder[k] = alt[k];
+    } else if (v.trim() !== '-' && v.trim() !== '') felder[k] = v.trim();
+  }
+  const gleich = STAND_FELDER.every((k) => (felder[k] ?? '') === (alt?.[k] ?? ''));
+  return { felder, geaendert: !gleich, leer: !STAND_FELDER.some((k) => felder[k]) };
 }
 
 const STAND_NOTIZ_RE = /^\s*stand\s*:/i;
@@ -116,6 +164,8 @@ export function standAnzeige(inp: StandEingabe): StandAnzeige {
     von: zeile?.von ?? notiz?.von ?? null,
     alterStufe,
     hinweis,
+    feldTs: zeile ? standFeldTs(inp.entries) : null,
+    anzahl: inp.entries.filter((e) => e.station === 'stand').length,
     zeile: zeile ? standZeile(zeile.felder) : notiz ? kuerze(notiz.text, STAND_ZEILE_MAX) : null,
   };
 }

@@ -55,6 +55,13 @@ import {
   normalizePruefpunkte,
   normalizeCommit,
   normalizeStand,
+  helferNameOk,
+  helferVon,
+  HELFER_STATION,
+  MAX_HELFER_JE_KARTE,
+  STAND_FELDER,
+  type StandFeld,
+  type StandFelder,
   standSatz,
   normalizeUrteil,
   normalizeTeile,
@@ -77,6 +84,7 @@ import type {
   BoardSessionView,
   ResolveResult,
 } from '../../board/board-service.js';
+import { neuesterStand, standMischen } from '../../board/board-stand.js';
 import { deriveFlow, pruefStand, type FlowPruefpunkt } from '../../board/board-flow.js';
 import { cardProjekt } from '../../board/board-projects.js';
 import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
@@ -1315,20 +1323,48 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
   // session writes it (the browser has no way; Joe writes comments), and only who may also set the card's milestone: its owner,
   // the lead of its department, the project's coordinator (`darfAufKarte`). Technical words are a hint in the answer, never a
   // refusal: the lead reads it again. A finished imported card (read only) and a deleted one take none.
-  app.post('/api/board/:task/stand', async (req, reply) => {
+  // S1 (helpers): the lead (owner, lead, coordinator: `darfAufKarte`) names a session that may ALSO write the card's progress line.
+  // The NAME is stored (a new worker has a new id); an id is turned into its current name, refused when that name is ambiguous.
+  app.post('/api/board/:task/helfer', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
     const from = caller(req);
     if (!from) {
       reply.code(403);
       return createErrorResponse(
         ApiErrorCode.FORBIDDEN,
-        'a progress line comes from a Codeman session (codeman agent board stand)'
+        'helpers are named from a Codeman session (codeman agent board helfer)'
       );
     }
-    const felder = normalizeStand(req.body);
-    if ('error' in felder) {
+    const body = (req.body ?? {}) as { name?: unknown; session?: unknown; weg?: unknown };
+    let name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name && typeof body.session === 'string' && body.session.trim()) {
+      const key = body.session.trim().toLowerCase();
+      const hits = [...ctx.sessions.values()].filter((x) => String(x.id).toLowerCase().startsWith(key));
+      if (hits.length !== 1) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          hits.length
+            ? 'session id prefix is not unique: use the full id or the name'
+            : 'no running session with this id'
+        );
+      }
+      name = String(hits[0].name ?? '').trim();
+    }
+    if (!helferNameOk(name)) {
       reply.code(400);
-      return createErrorResponse(ApiErrorCode.INVALID_INPUT, felder.error);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        'helfer: a session id or name (one line, at most 64 characters)'
+      );
+    }
+    const weg = body.weg === true;
+    if (!weg && deps.service.rolleAmbig(name)) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `the name "${name}" belongs to more than one running session: a helper by this name would never take effect (rename one of them)`
+      );
     }
     const r = await deps.service.resolveForWrite(typed);
     const det = 'task' in r ? await deps.service.detail(r.task) : r;
@@ -1342,7 +1378,122 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       reply.code(403);
       return createErrorResponse(
         ApiErrorCode.FORBIDDEN,
-        `the progress of this card: its owner (${card.owner?.name ?? 'none'}), the lead of ${card.abt ?? 'its department'} or the coordinator of ${card.projekt} (${deps.service.koordinatorOf(card.projekt)?.name ?? 'none in board.json'})`
+        `helpers of this card: its owner (${card.owner?.name ?? 'none'}), the lead of ${card.abt ?? 'its department'} or the coordinator of ${card.projekt}`
+      );
+    }
+    const aktuell = helferVon(deps.store.read(card.task));
+    const hat = aktuell.some((x) => x.toLowerCase() === name.toLowerCase());
+    if (weg ? !hat : hat) return { success: true, data: { task: card.task, helfer: aktuell, unveraendert: true } };
+    if (!weg && aktuell.length >= MAX_HELFER_JE_KARTE) {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        `a card has at most ${MAX_HELFER_JE_KARTE} helpers: remove one first (board helfer … --weg)`
+      );
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    try {
+      deps.store.append({
+        task: card.task,
+        station: HELFER_STATION,
+        text: `${weg ? 'Helfer weg' : 'Helfer'}: ${name}`,
+        helfer: { art: weg ? 'weg' : 'add', name },
+        autor: {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+      return { success: true, data: { task: card.task, helfer: helferVon(deps.store.read(card.task)) } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  app.post('/api/board/:task/stand', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'a progress line comes from a Codeman session (codeman agent board stand)'
+      );
+    }
+    // S1 (b): `uebernehmen: true` = the fields not named are taken from the newest line, on the server, at writing time; `-` clears
+    // a field. Without it the line is a whole new one as before (a `-` there is an empty field).
+    const rohKoerper =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? { ...(req.body as Record<string, unknown>) }
+        : req.body;
+    let uebernehmen = false;
+    if (rohKoerper && typeof rohKoerper === 'object' && !Array.isArray(rohKoerper) && 'uebernehmen' in rohKoerper) {
+      uebernehmen = (rohKoerper as Record<string, unknown>).uebernehmen === true;
+      delete (rohKoerper as Record<string, unknown>).uebernehmen;
+    }
+    let eingabe: Record<string, string | undefined> | null = null;
+    let felder: StandFelder | { error: string };
+    if (uebernehmen) {
+      // Each given field alone through the usual check ('-' is the clearing mark and passes as a value of its own).
+      eingabe = {};
+      felder = {};
+      const r0 = (rohKoerper ?? {}) as Record<string, unknown>;
+      let fehler: string | null = null;
+      for (const k of Object.keys(r0)) {
+        if (!(STAND_FELDER as readonly string[]).includes(k)) {
+          fehler = `stand: unknown field "${k.slice(0, 40)}" (${STAND_FELDER.join(', ')})`;
+          break;
+        }
+        const v = r0[k];
+        if (typeof v !== 'string') {
+          fehler = `stand.${k} must be a string`;
+          break;
+        }
+        if (v.trim() === '-') eingabe[k] = '-';
+        else if (v.trim()) {
+          const n = normalizeStand({ [k]: v });
+          if ('error' in n) {
+            fehler = n.error;
+            break;
+          }
+          eingabe[k] = n[k as StandFeld];
+        }
+      }
+      if (!fehler && !Object.keys(eingabe).length) fehler = 'stand: give at least one field';
+      if (fehler) felder = { error: fehler };
+    } else {
+      const roh =
+        rohKoerper && typeof rohKoerper === 'object' && !Array.isArray(rohKoerper)
+          ? { ...(rohKoerper as Record<string, unknown>) }
+          : rohKoerper;
+      if (roh && typeof roh === 'object' && !Array.isArray(roh))
+        for (const [k, v] of Object.entries(roh as Record<string, unknown>))
+          if (typeof v === 'string' && v.trim() === '-') (roh as Record<string, unknown>)[k] = '';
+      felder = normalizeStand(roh);
+    }
+    if ('error' in felder) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, felder.error);
+    }
+    const r = await deps.service.resolveForWrite(typed);
+    const det = 'task' in r ? await deps.service.detail(r.task) : r;
+    if (!('card' in det)) {
+      const e = resolveError(det as Exclude<ResolveResult, { task: string }>);
+      reply.code(e.code);
+      return e.body;
+    }
+    const card = det.card;
+    // S1 (helpers): also a named helper (by name, a running unambiguous session). `darfAufKarte` itself stays as it was.
+    if (!darfAufKarte(deps, card, from) && !card.helferSessions.includes(from)) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        `the progress of this card: its owner (${card.owner?.name ?? 'none'}), the lead of ${card.abt ?? 'its department'} or the coordinator of ${card.projekt} (${deps.service.koordinatorOf(card.projekt)?.name ?? 'none in board.json'}); the lead can name you as a helper (board helfer ${card.task.slice(0, 8)} <you>) or as owner`
       );
     }
     if (card.karte?.geloescht) {
@@ -1355,6 +1506,17 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         ApiErrorCode.CONFLICT,
         'this card is finished and read only: it takes no progress line'
       );
+    }
+    // Reading, merging, comparing and writing without an await in between (S1 K2): two reports in a row cannot lose a field.
+    if (uebernehmen && eingabe) {
+      const alt = neuesterStand(deps.store.read(card.task))?.felder ?? null;
+      const m = standMischen(alt, eingabe);
+      if (m.leer) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'stand: nothing would be left after clearing');
+      }
+      if (!m.geaendert) return { success: true, data: { task: card.task, unveraendert: true, stand: m.felder } };
+      felder = m.felder;
     }
     if (!limiter.take(from)) {
       reply.code(429);

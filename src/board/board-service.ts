@@ -15,7 +15,7 @@
 import type { BoardEntry, BoardStore } from './board-store.js';
 import { deriveDecisions, gehandeltNach, openDecisions, type BoardEntscheidung } from './board-decisions.js';
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
-import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
+import { NO_FLOW_STATION_SET, UUID_RE, helferVon } from './board-store.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
 import { arbeitsAmpel, neuesterStand, standAnzeige, type Ampel, type StandAnzeige } from './board-stand.js';
 import { deriveFlow, pruefStand, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
@@ -102,6 +102,11 @@ export interface BoardCard {
   standAnzeige: StandAnzeige;
   /** F2: the working light, one value per card (board-stand.ts `arbeitsAmpel`). */
   ampel: Ampel;
+  /** S1 (K5): the session that wrote the newest entry of the card and when (no Joe, no server, no quiet line, no import); null without one. */
+  letzterEintragVon: { session: string; ts: string } | null;
+  /** S1: the names that may help write the card's progress line (board helfer), and the running sessions they mean (unambiguous ones only). */
+  helfer: string[];
+  helferSessions: string[];
   /** What waits for Joe: the open approval request or the oldest open decision (its question). */
   wartet: {
     art: 'abnahme' | 'entscheidung';
@@ -317,6 +322,11 @@ export class BoardService {
     return ueberBereich || this.istAbteilungsLeitung(projekt, abt, sessionId);
   }
 
+  /** Whether more than one session carries this role name now (a stored helper name that could never take effect). */
+  rolleAmbig(wer: string): boolean {
+    return rolleMehrdeutig(wer, this.sessions());
+  }
+
   /** The live session a role name or id prefix means (matchRolle), or null. */
   sessionDerRolle(wer: string): BoardSessionView | null {
     return matchRolle(wer, this.sessions());
@@ -522,6 +532,7 @@ export class BoardService {
       maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null),
       neuesterStand(all)?.ts ?? null
     );
+    const helferNamen = helferVon(all);
     const openList = openDecisions(deriveDecisions(all));
     const openDecided = openList.length;
     const waitNode = flow.waitNodeId ? flow.nodes.find((n) => n.id === flow.waitNodeId) : undefined;
@@ -637,6 +648,9 @@ export class BoardService {
       vorschau,
       bildNeu,
       wartet,
+      letzterEintragVon: letzterEintragVon(all),
+      helfer: helferNamen,
+      helferSessions: helferNamen.flatMap((n) => matchRolle(n, this.sessions())?.id ?? []),
       ampel: arbeitsAmpel({
         status: karte?.status ?? null,
         tags: [...(karte?.tags ?? []), ...(tw?.tags ?? [])],
@@ -935,6 +949,16 @@ export function twSummary(snap: TwSnapshot): BoardList['tw'] {
   const out: BoardList['tw'] = { state: snap.state, fetchedAt: snap.fetchedAt };
   if (snap.error) out.error = snap.error;
   return out;
+}
+
+/** S1 (K5): who wrote the newest entry of a card. A click, a server line, a quiet note and the import's lines do not count. */
+export function letzterEintragVon(entries: readonly BoardEntry[]): { session: string; ts: string } | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e.autor || e.autor.session === IMPORT_SESSION || e.leise || e.klick) continue;
+    return { session: e.autor.session, ts: e.ts };
+  }
+  return null;
 }
 
 function lastAgent(entries: readonly BoardEntry[]): { name: string; session: string } | undefined {

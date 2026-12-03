@@ -5532,3 +5532,9 @@ span.pb-kz-mchip {
   background: var(--pb-grid);
   border: 1px solid var(--pb-edge);
 }
+
+/* ── S1: Alter je Feld im Stand-Kasten ── */
+.pb-stand-alter {
+  color: var(--pb-ink-2);
+  font-size: 11px;
+}

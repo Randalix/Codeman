@@ -78,6 +78,8 @@ Object.assign(CodemanApp.prototype, {
         const dt = boardEl('dt', null, label);
         const dd = boardEl('dd', null, a.stand[k]);
         dd.dataset.feld = k;
+        // S1 (K1): every field says when it last changed (a field carried over from an older line keeps its older time).
+        if (a.feldTs?.[k]) dd.append(' ', boardEl('small', 'pb-stand-alter', boardStandAlter(a.feldTs[k])));
         dl.append(dt, dd);
       }
       box.append(dl);

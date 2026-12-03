@@ -179,7 +179,7 @@ describe('POST /api/board/:task/stand', () => {
     it('the rule is a single function both routes call, with no third copy', () => {
       const src = readFileSync(new URL('../../src/web/routes/board-routes.ts', import.meta.url), 'utf8');
       expect(src.match(/export function darfAufKarte\(/g)).toHaveLength(1);
-      expect(src.match(/darfAufKarte\(deps, card, from\)/g)?.length).toBe(2);
+      expect(src.match(/darfAufKarte\(deps, card, from\)/g)?.length).toBe(3); // S1: the helper route (board helfer) asks the same rule
       expect(src).not.toContain('darfMeilenstein');
     });
   });

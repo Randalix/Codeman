@@ -93,12 +93,23 @@ export type CommentStation = (typeof COMMENT_STATIONS)[number];
  * but it counts as activity (board-service.ts `card()`).
  */
 export const STAND_STATION = 'stand';
+/**
+ * S1 (helpers): one more session may write the progress line of a card (the owner's lead names it, `board helfer <card> <name>`). A
+ * station of its own, `{ art: 'add' | 'weg', name }`, with a small pot; never a flow node, never an owner, no activity, no notice.
+ * The NAME is stored, not the session id (a new worker has a new id).
+ */
+export const HELFER_STATION = 'helfer';
+export const MAX_HELFER_ZEILEN = 60;
+export const MAX_HELFER_JE_KARTE = 5;
+export type HelferEintrag = { art: 'add' | 'weg'; name: string };
+
 export type BoardStation =
   | AgentStation
   | ClickStation
   | SystemStation
   | CommentStation
   | KarteStation
+  | typeof HELFER_STATION
   | typeof STAND_STATION;
 export const MAX_KIDS = 50;
 /** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
@@ -108,7 +119,7 @@ export { MAX_JOE_SATZ_CHARS };
 /** Agent decisions and Joe titles per card, a pot of their own (Joe's comments keep theirs). */
 export const MAX_ASKS_PER_CARD = 200;
 /** Progress lines per card: a pot of their own, so a busy card never blocks its flow (`beleg`, `fix`) or its comments. */
-export const MAX_STAND_PER_CARD = 200;
+export const MAX_STAND_PER_CARD = 1000;
 /**
  * Where the reason of Joe's rework (`nachbessern`) comes from: his own words (`joe`), or only from the verdicts on the check
  * points (`pruefpunkte`, he wrote nothing). A line without it counts as `joe` (older lines). An older reader drops the field.
@@ -264,6 +275,8 @@ export interface BoardEntry {
   wechsel?: { von: string; nach: string };
   /** stand: the progress line's fields (F1); `text` carries them as one line. */
   stand?: StandFelder;
+  /** helfer: a session (by name) that may write this card's progress line, or the end of it (S1). */
+  helfer?: HelferEintrag;
   /** nachbessern: whose words the reason is (Kleinpaket A); absent = `joe`. */
   grundQuelle?: GrundQuelle;
   /** karte: the head of a card the board owns (board-karte.ts). */
@@ -634,6 +647,7 @@ const STATIONS = new Set<string>([
   ...COMMENT_STATIONS,
   ...KARTE_STATIONS,
   STAND_STATION,
+  HELFER_STATION,
 ]);
 /**
  * Lines that never make a flow node: annotations, a card's own state (board-karte.ts) and the progress line. A progress
@@ -643,6 +657,7 @@ export const NO_FLOW_STATION_SET: ReadonlySet<string> = new Set([
   ...COMMENT_STATIONS,
   ...KARTE_STATIONS,
   STAND_STATION,
+  HELFER_STATION,
 ]);
 const uuidList = (v: unknown): v is string[] =>
   Array.isArray(v) && v.length > 0 && v.length <= MAX_KIDS && v.every((x) => typeof x === 'string' && UUID_RE.test(x));
@@ -700,6 +715,26 @@ export function standSatz(f: StandFelder): string {
   return STAND_FELDER.filter((k) => f[k])
     .map((k) => `${STAND_ETIKETT[k]}: ${f[k]}`)
     .join(' · ');
+}
+
+/** A helper's name: one line, 1 to 64 characters, no control characters. */
+export const helferNameOk = (v: string): boolean => {
+  const t = v.trim();
+  return t.length >= 1 && t.length <= 64 && !CONTROL_RE.test(t) && !/[\n\r\t]/.test(t);
+};
+
+/** The names that may help on a card: the `add` lines minus the `weg` lines (case-insensitive), oldest first. Pure. */
+export function helferVon(entries: readonly BoardEntry[]): string[] {
+  const out: string[] = [];
+  for (const e of entries) {
+    if (e.station !== HELFER_STATION || !e.helfer) continue;
+    const k = e.helfer.name.toLowerCase();
+    const i = out.findIndex((x) => x.toLowerCase() === k);
+    if (e.helfer.art === 'add') {
+      if (i < 0) out.push(e.helfer.name);
+    } else if (i >= 0) out.splice(i, 1);
+  }
+  return out;
 }
 
 /** Validate one ref; returns the normalized ref or an error. */
@@ -886,6 +921,12 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     if ('error' in n) return null;
     entry.stand = n;
   }
+  if (entry.station === HELFER_STATION) {
+    const h = (e as Record<string, unknown>).helfer as Record<string, unknown> | undefined;
+    const ok = !!h && (h.art === 'add' || h.art === 'weg') && typeof h.name === 'string' && helferNameOk(h.name);
+    if (!ok) return null;
+    entry.helfer = { art: h.art as 'add' | 'weg', name: (h.name as string).trim() };
+  }
   if (KARTE_STATION_SET.has(entry.station)) {
     const f = entry.station as KarteStation;
     const raw = (e as Record<string, unknown>)[f];
@@ -941,6 +982,8 @@ export interface AppendInput {
   projekt?: string;
   /** stand only: the progress line's fields (F1). */
   stand?: unknown;
+  /** helfer only: `{ art: 'add' | 'weg', name }` (S1). */
+  helfer?: unknown;
   /** nachbessern only: whose words the reason is. */
   grundQuelle?: GrundQuelle;
   /** The card's own state (board-karte.ts); each only with its station. */
@@ -1382,15 +1425,17 @@ export class BoardStore {
         ? 'system'
         : st === STAND_STATION
           ? 'stand'
-          : st === 'urteil'
-            ? 'urteil'
-            : KARTE_STATION_SET.has(st)
-              ? 'karte'
-              : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
-                ? 'ask'
-                : COMMENT_STATION_SET.has(st)
-                  ? 'comment'
-                  : 'flow';
+          : st === HELFER_STATION
+            ? 'helfer'
+            : st === 'urteil'
+              ? 'urteil'
+              : KARTE_STATION_SET.has(st)
+                ? 'karte'
+                : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
+                  ? 'ask'
+                  : COMMENT_STATION_SET.has(st)
+                    ? 'comment'
+                    : 'flow';
     const mine = pot(input.station);
     if (mine === 'ask' && existing.filter((e) => pot(e.station) === 'ask').length >= MAX_ASKS_PER_CARD) {
       throw new BoardInputError(`card has ${MAX_ASKS_PER_CARD} decisions and titles already`, 'full');
@@ -1409,7 +1454,13 @@ export class BoardStore {
       throw new BoardInputError(`request has ${MAX_URTEILE_PER_ANFRAGE} verdicts already`, 'full');
     }
     if (mine === 'stand' && existing.filter((e) => pot(e.station) === 'stand').length >= MAX_STAND_PER_CARD) {
-      throw new BoardInputError(`card has ${MAX_STAND_PER_CARD} progress lines already`, 'full');
+      throw new BoardInputError(
+        `card has ${MAX_STAND_PER_CARD} progress lines already: continue on a new card (board neu) or ask the coordination`,
+        'full'
+      );
+    }
+    if (mine === 'helfer' && existing.filter((e) => pot(e.station) === 'helfer').length >= MAX_HELFER_ZEILEN) {
+      throw new BoardInputError(`card has ${MAX_HELFER_ZEILEN} helper lines already`, 'full');
     }
     if (mine === 'karte' && existing.filter((e) => pot(e.station) === 'karte').length >= MAX_KARTE_LINES) {
       throw new BoardInputError(`card has ${MAX_KARTE_LINES} state lines already`, 'full');
@@ -1426,6 +1477,12 @@ export class BoardStore {
       autor: input.autor,
     };
     if (stand) entry.stand = stand;
+    if (input.station === HELFER_STATION) {
+      const h = input.helfer as Record<string, unknown> | undefined;
+      if (!h || (h.art !== 'add' && h.art !== 'weg') || typeof h.name !== 'string' || !helferNameOk(h.name))
+        throw new BoardInputError('helfer: { art: add|weg, name } (a session name, one line, at most 64 characters)');
+      entry.helfer = { art: h.art, name: h.name.trim() };
+    } else if (input.helfer !== undefined) throw new BoardInputError('helfer only with the station helfer');
     if (input.grundQuelle !== undefined) {
       if (input.station !== 'nachbessern') throw new BoardInputError('grundQuelle only with nachbessern');
       if (!(GRUND_QUELLEN as readonly unknown[]).includes(input.grundQuelle))
