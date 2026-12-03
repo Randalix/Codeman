@@ -287,6 +287,8 @@ Object.assign(CodemanApp.prototype, {
    * level page) and the usual "Mehr". Returns the element, or null when the point has no level children (page as before).
    */
   _boardLevelSammelBau(n, hit, offen) {
+    // C-2 (C3a): a chapter `kap-N` has its own page (block `kinder` lists its levels): never this plain overview.
+    if (/^punkt:kap-\d{1,2}$/.test(n.id)) return null;
     const kinder = this._boardLevelSammelKinder(n);
     if (!kinder.length) return null;
     const main = boardEl('div', 'pb-ps-main pb-lv pb-lv-sammel');

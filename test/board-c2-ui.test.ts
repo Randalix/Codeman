@@ -25,6 +25,7 @@ function boot(url = 'http://localhost/') {
       'board-levelkommentar-ui.js',
       'board-levelkarte-ui.js',
       'board-seite-ui.js',
+      'board-levelkonzept-ui.js',
       'board-punkt-verlauf-ui.js',
       'board-fuerdich-ui.js',
     ]
@@ -65,6 +66,14 @@ function ctxFor(app: any, d: Record<string, unknown> | null, extra: Record<strin
   };
 }
 const daten = (kommentare: unknown[] = []) => ({ projekt: 'neon', key: 'kap-2', kommentare, felder: [] });
+
+describe('a chapter with levels under it gets its own page, not the plain collection overview', () => {
+  it('`_boardLevelSammelBau` stands aside for `kap-N`', () => {
+    const { app } = boot();
+    app._boardLevelSammelKinder = () => [{ id: 'punkt:lv-07', name: 'Level 7' }];
+    expect(app._boardLevelSammelBau({ id: 'punkt:kap-2' }, {}, new Set())).toBeNull();
+  });
+});
 
 describe('the chapter page twin', () => {
   it("BOARD_SEITE_KAPITEL is the server's template `kapitel`, resolved (ids and options)", () => {
