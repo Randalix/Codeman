@@ -1890,6 +1890,35 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
     });
     expect(stand.statusCode).toBe(403);
   });
+  it('W1: a card with no owner at all: the first writer is no foreigner and becomes the owner, a second writer is foreign', async () => {
+    const T3 = '9a9a9a9a-3333-4333-8333-000000000003';
+    h.twTasks.push({ uuid: T3, description: 'Ohne Owner', project: 'neon.welt', tags: ['problem'] });
+    const eintrag = (who: string, station = 'befund') =>
+      h.app.inject({
+        method: 'POST',
+        url: `/api/board/${T3}/eintrag`,
+        headers: as(who),
+        payload: { station, text: `von ${who.slice(0, 4)}` },
+      });
+    const lesen = () => h.store.read(T3);
+    expect((await eintrag(QA)).statusCode).toBe(200);
+    expect(lesen().at(-1)).not.toHaveProperty('fremd');
+    expect(mails(QA)).toEqual([]);
+    const d = (await h.app.inject({ method: 'GET', url: `/api/board/${T3}` })).json().data;
+    expect(d.card.owner).toMatchObject({ name: 'qa-w1' });
+    expect((await eintrag(FREMD)).statusCode).toBe(200);
+    expect(lesen().at(-1)).toMatchObject({ fremd: 'andere Sitzung' });
+    expect(mails(QA)).toHaveLength(1);
+    // the first writer stays the owner after the second one wrote
+    const d2 = (await h.app.inject({ method: 'GET', url: `/api/board/${T3}` })).json().data;
+    expect(d2.card.owner.name).toBe('qa-w1');
+  });
+  it('K1: the mailbox line says that more entries may follow without a new line', async () => {
+    await post(QA, 'befund');
+    expect(mails(AGENT)[0]).toMatch(
+      /Weitere Einträge dieser Sitzung in den nächsten 2 Minuten können folgen, ohne neue Zeile/
+    );
+  });
   it('the entry shows on the flow node and in the card detail', async () => {
     await post(QA, 'befund');
     const d = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;

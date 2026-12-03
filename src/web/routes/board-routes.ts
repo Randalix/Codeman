@@ -121,14 +121,21 @@ const AGENT_STATION_SET = new Set<string>(AGENT_STATIONS);
  * while it has none), the lead of its department, or a coordinator of its project. ONE rule for both routes: only the rule is
  * shared, each route answers in its own way (the milestone route with 409 and a log line, the progress route with 403).
  */
-export function istOwnerDerKarte(deps: Pick<BoardRouteDeps, 'store'>, card: BoardCard, from: string): boolean {
-  if (card.owner?.session?.id === from) return true;
+/** The id of the card's owner by the rule of `darfAufKarte`: its `zustaendig` session, else the author of its head line; null = nobody. */
+function ownerIdDerKarte(deps: Pick<BoardRouteDeps, 'store'>, card: BoardCard): string | null {
   const entries = deps.store.read(card.task);
   const z = deriveKarte(entries);
-  const owner = z?.zustaendig
-    ? z.zustaendig.session
-    : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
-  return owner === from;
+  return z?.zustaendig ? z.zustaendig.session : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
+}
+
+export function istOwnerDerKarte(deps: Pick<BoardRouteDeps, 'store'>, card: BoardCard, from: string): boolean {
+  if (card.owner?.session?.id === from) return true;
+  return ownerIdDerKarte(deps, card) === from;
+}
+
+/** Whether the card has an owner at all (a card of Taskwarrior without owner, without `zustaendig` and without a head has none). */
+export function hatOwner(deps: Pick<BoardRouteDeps, 'store'>, card: BoardCard): boolean {
+  return !!card.owner || ownerIdDerKarte(deps, card) !== null;
 }
 
 export function darfAufKarte(deps: Pick<BoardRouteDeps, 'store' | 'service'>, card: BoardCard, from: string): boolean {
@@ -349,7 +356,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     const lead =
       (bereich ? deps.service.leitungOf(card.projekt, bereich.key) : null) ??
       deps.service.abteilungsLeitungOf(card.projekt, card.abt ?? null);
-    const text = `[Board] ${label}: ${name} hat auf deiner Karte „${(card.titelJoe?.text ?? card.title).slice(0, 80)}“ (${card.task.slice(0, 8)}) einen Eintrag ${entry.station} gemacht. Ansehen: codeman agent board show ${card.task.slice(0, 8)}`;
+    const text = `[Board] ${label}: ${name} hat auf deiner Karte „${(card.titelJoe?.text ?? card.title).slice(0, 80)}“ (${card.task.slice(0, 8)}) einen Eintrag ${entry.station} gemacht. Ansehen: codeman agent board show ${card.task.slice(0, 8)}. Weitere Einträge dieser Sitzung in den nächsten 2 Minuten können folgen, ohne neue Zeile.`;
     for (const to of [owner, lead?.id ?? null]) {
       if (to && postTo(to, text, deps).ok) return;
     }
@@ -435,7 +442,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       const det = await deps.service.detail(r.task);
       if ('card' in det) {
         const card = det.card;
+        // W1 (Code-Review D): a card with no owner at all has nobody the writer could be foreign to: the first writer is no foreigner
+        // (and becomes the owner of the display, as before D); only on a card WITH an owner is another session foreign.
         if (
+          hatOwner(deps, card) &&
           !istOwnerDerKarte(deps, card, from) &&
           !deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from)
         ) {
