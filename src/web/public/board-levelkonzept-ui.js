@@ -17,8 +17,6 @@
 
 const BOARD_KZ_BUCHSTABEN = 'ABCDEF';
 const BOARD_KZ_UNBEARBEITET = /^lv-(1[1-4])$/;
-/** Details longer than this start folded ("mehr"): about three lines. */
-const BOARD_KZ_DETAILS_KURZ = 180;
 
 Object.assign(CodemanApp.prototype, {
   /** The concept in force of a profile `d`, or null. */
@@ -163,22 +161,13 @@ Object.assign(CodemanApp.prototype, {
       const kap = boardEl('div', 'pb-kz-kapitel');
       kap.append(boardEl('small', 'pb-kz-lab', 'Kapitel'));
       kap.append(boardEl('div', 'pb-kz-wert pb-kz-kname', this._boardLevelKonzeptKapitel(d)));
-      const det = k.kapitel.details || '';
-      if (det) {
-        const p = boardEl('p', 'pb-kz-details', det);
-        kap.append(p);
-        if (det.length > BOARD_KZ_DETAILS_KURZ) {
-          p.classList.add('zu');
-          const mehr = boardEl('button', 'pb-link pb-kz-mehr', 'mehr');
-          mehr.type = 'button';
-          mehr.setAttribute('aria-expanded', 'false');
-          mehr.onclick = () => {
-            const zu = p.classList.toggle('zu');
-            mehr.textContent = zu ? 'mehr' : 'weniger';
-            mehr.setAttribute('aria-expanded', String(!zu));
-          };
-          kap.append(mehr);
-        }
+      // C-2: the chapter carries its number, its name and the link to its page; the `details` text stays stored but is no longer shown.
+      const nr = Number.isFinite(k.kapitel.nr) ? k.kapitel.nr : null;
+      if (nr !== null && this._boardPunktZeile?.(`kap-${nr}`)) {
+        const gehe = boardEl('button', 'pb-link pb-kz-kapitelseite', `Kapitelseite ${nr}`);
+        gehe.type = 'button';
+        gehe.onclick = () => this._boardPunktOeffnen?.(`kap-${nr}`);
+        kap.append(gehe);
       }
       const kakt = boardEl('span', 'pb-kz-akt');
       this._boardKmKonzeptKnoepfe?.(kakt, kap, 'kapitel', 'Kapitel');

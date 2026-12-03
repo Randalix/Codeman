@@ -99,7 +99,9 @@ Object.assign(CodemanApp.prototype, {
       verlauf: gleich ? s.seite.verlauf : undefined,
     };
     this._boardBaumSelected(false);
-    this._boardPunktAdresse(key, opt.weg ?? 'push', opt.abschnitt);
+    // `?m=` (B9) written for THIS page opening only; the first map of this level uses it (board-levelkarte-ui.js).
+    if (Number.isFinite(opt.m) && typeof boardLkAdresseFrei === 'function') boardLkAdresseFrei();
+    this._boardPunktAdresse(key, opt.weg ?? 'push', opt.abschnitt, opt.m);
     this._boardPunktLaden();
     this._renderBoard();
     if (!gleich) document.querySelector('.pb-ps-main')?.scrollTo?.(0, 0);
@@ -121,7 +123,7 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** The address while the page is open; null clears `#/p/…` (the rest of the address stays). */
-  _boardPunktAdresse(key, weg, abschnitt) {
+  _boardPunktAdresse(key, weg, abschnitt, m) {
     if (weg === 'none' || typeof history === 'undefined') return;
     // `?m=<metres>` (B9) belongs to the level page it was written for: another page never carries it along.
     let such = location.search;
@@ -133,6 +135,16 @@ Object.assign(CodemanApp.prototype, {
       }
     } catch {
       /* keep the query as it is */
+    }
+    // The metre of a jump into a level page (C3f): `?m=` goes along with this opening, never with another page.
+    if (key && Number.isFinite(m)) {
+      try {
+        const q = new URLSearchParams(such);
+        q.set('m', String(Math.round(m)));
+        such = `?${q.toString()}`;
+      } catch {
+        /* keep the query as it is */
+      }
     }
     const ohne = `${location.pathname}${such}`;
     const url = key ? `${ohne}#/p/${encodeURIComponent(key)}${abschnitt ? `/${abschnitt}` : ''}` : ohne;

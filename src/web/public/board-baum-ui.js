@@ -314,6 +314,8 @@ Object.assign(CodemanApp.prototype, {
       const n = r.node;
       row.classList.add(`art-${n.art}`);
       if (n.art === 'karte' && !n.haupt) row.classList.add('bezug');
+      // C-2 (C3e): a point whose state begins with "abgelöst" stands dimmed with the state as text; it stays clickable.
+      if (n.abgeloest) row.classList.add('abgeloest');
       if (r.hat) row.setAttribute('aria-expanded', String(r.offen));
       row.append(toggle(r.hat, r.offen, () => this._boardBaumToggle(r.key)));
       const kopf = boardEl('span', 'pb-baum-name');
@@ -343,6 +345,7 @@ Object.assign(CodemanApp.prototype, {
       else if (n.art === 'karte' && n.status)
         meta.append(boardEl('span', `pb-pill ${n.status === 'fertig' ? 'ok' : ''}`, n.status));
       else if (n.status && n.art !== 'gruppe') meta.append(boardEl('span', 'pb-pill', n.status));
+      if (n.abgeloest) meta.append(boardEl('span', 'pb-pill pb-baum-abgeloest', n.abgeloest));
       if (n.art !== 'karte' && n.art !== 'gruppe' && (n.zaehler.offen || n.zaehler.erledigt))
         meta.append(boardEl('span', 'pb-mono', `${n.zaehler.offen} offen · ${n.zaehler.erledigt} erledigt`));
       if (n.bezuege.length && !r.offen) meta.append(boardEl('span', 'pb-mono', `↗ ${n.bezuege.length}`));

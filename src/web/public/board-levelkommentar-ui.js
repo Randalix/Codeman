@@ -36,6 +36,8 @@ function boardKmOrt(anker, nr, konzept) {
     if (i >= 0) return `Konzept, Höhepunkt ${'ABCDEF'[i] ?? i + 1}${text}`;
     return `Konzept, Höhepunkt${text}${liste ? ' (ältere Fassung)' : ''}`;
   }
+  // C-2 (W4): a comment on the whole point (an instruction to a chapter, a hint without a place).
+  if (anker.teil === 'punkt') return 'Ganzer Punkt';
   if (anker.teil === 'karte') return anker.m != null ? `an der Strecke bei m ${anker.m}` : 'neben der Strecke';
   // The cross-section of a road type (G2c): `x` is the place across the road, 0 = left edge, 1 = right edge.
   if (anker.teil === 'querschnitt')

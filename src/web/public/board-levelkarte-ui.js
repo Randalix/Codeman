@@ -260,8 +260,27 @@ function boardLkMSchreiben(m) {
   }
 }
 
-/** The address's `m` is used once per page load, by the first level map built (never by a later page: it is no state). */
+/** The address's `m` is used once per page opening, by the map of the page's own level (never by a later page: it is no state). */
 let boardLkAdresseVerbraucht = false;
+
+/** A jump into a level page writes a new `?m=`: the next map of that level may use it (C-2, C3f). */
+function boardLkAdresseFrei() {
+  boardLkAdresseVerbraucht = false;
+}
+
+/**
+ * The map the address's `m` belongs to: the level of the page (`#/p/lv-07` → `L07`). A page with several level maps (a chapter, a
+ * collection) must give `m` to the map of ITS level, not to the first one built; null = the page is no level (old behaviour).
+ */
+function boardLkSeitenLevel() {
+  try {
+    const z = typeof boardPunktAusHash === 'function' ? boardPunktAusHash(location.hash) : null;
+    const m = /^lv-(\d{2})$/.exec(z?.key ?? '');
+    return m ? `L${m[1]}` : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The map. `ebenen` are extra layers after the standard ones. `onKlick({ x, z, m })` fires for a click on the
@@ -394,7 +413,8 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
   };
   void onHover;
   // B9: `?m=` in the address jumps there once the picture is in (the first map of this page load only).
-  if (!boardLkAdresseVerbraucht) {
+  const seitenLv = boardLkSeitenLevel();
+  if (!boardLkAdresseVerbraucht && (seitenLv === null || seitenLv === (k.lv ?? null))) {
     boardLkAdresseVerbraucht = true;
     const m0 = boardLkMLesen(typeof location !== 'undefined' ? location.search : '');
     if (m0 !== null) {

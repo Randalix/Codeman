@@ -198,22 +198,17 @@ describe('Part 3 with a concept', () => {
     expect(t.querySelector('.pb-kz-typ b')!.textContent).toBe('Flucht');
     expect(t.querySelector('.pb-kz-hinweis')!.textContent).toContain('Abschütteln');
     expect(t.querySelector('.pb-kz-kname')!.textContent).toBe('Kapitel 2 · Stadtrand');
-    expect(t.querySelector('.pb-kz-details')!.textContent).toBe(LANG.trim());
+    // C-2: the chapter's `details` text is no longer shown (it stays stored).
+    expect(t.querySelector('.pb-kz-details')).toBeNull();
     expect(t.querySelector('.pb-kz-frage')!.textContent).toBe('Was macht das Level interessant?');
   });
 
-  it('long details start folded and "mehr" unfolds them; short details have no button', async () => {
+  // C-2: `details` of the chapter is not shown any more; the old folding button and its style are gone.
+  it('the chapter shows no details text and no "mehr" button', async () => {
     const { app, doc } = await boot();
     await oeffne(app, 'lv-07');
-    const p = teil3(doc).querySelector('.pb-kz-details')!;
-    const mehr = teil3(doc).querySelector('.pb-kz-mehr') as HTMLButtonElement;
-    expect(p.classList.contains('zu')).toBe(true);
-    mehr.click();
-    expect(p.classList.contains('zu')).toBe(false);
-    expect(mehr.textContent).toBe('weniger');
-    mehr.click();
-    expect(p.classList.contains('zu')).toBe(true);
-    expect(read('board.css')).toMatch(/\.pb-kz-details\.zu \{[^}]*-webkit-line-clamp: 3/);
+    expect(teil3(doc).querySelector('.pb-kz-details')).toBeNull();
+    expect(teil3(doc).querySelector('.pb-kz-mehr')).toBeNull();
   });
 
   it('lists A to D with sentence, metre chip, small picture; hostile text stays text', async () => {

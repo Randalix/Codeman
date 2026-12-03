@@ -47,6 +47,27 @@ const PUNKT_VERLAUF_SEITE = 100;
 
 Object.assign(CodemanApp.prototype, {
   /** Head: back, crumbs, ‹ n/m ›, name and pills, who is in charge, the four numbers, "Verwalten". */
+  /**
+   * "Kapitel N – <Name>" as a link to the chapter page, for a point whose tree parent is a chapter `kap-N` (the tree already applied
+   * the rule of `eltern`). When the level's concept names another chapter number, a small note says "laut Konzept Kapitel X" (a display
+   * only; nothing moves). Null for any other point.
+   */
+  _boardKapitelZeileEl(n, hit) {
+    const eltern = hit?.parent;
+    const m = /^punkt:kap-(\d{1,2})$/.exec(eltern?.id ?? '');
+    if (!m || n.id === eltern.id) return null;
+    const nr = Number(m[1]);
+    const z = boardEl('p', 'pb-ps-kapitel');
+    const a = boardEl('button', 'pb-link pb-ps-kapitel-link', `Kapitel ${nr} – ${eltern.name}`);
+    a.type = 'button';
+    a.onclick = () => this._boardPunktOeffnen(eltern.id.slice(6), { weg: 'push' });
+    z.append(a);
+    const konzept = this._boardLevelKonzept?.(this._board?.steckbrief?.data)?.kapitel;
+    if (konzept && Number.isFinite(konzept.nr) && konzept.nr !== nr)
+      z.append(boardEl('small', 'pb-note pb-ps-kapitel-konzept', ` laut Konzept Kapitel ${konzept.nr}`));
+    return z;
+  },
+
   _boardPunktKopf(n, hit) {
     const b = this._board;
     const s = b.baum;
@@ -93,6 +114,9 @@ Object.assign(CodemanApp.prototype, {
 
     const h1 = boardEl('h1', 'pb-ps-titel', n.name);
     kopf.append(h1);
+    // C-2 (C3d): a point under a chapter (`eltern` kap-N, as the tree shows it) says so, with the link to the chapter's page.
+    const kapZeile = this._boardKapitelZeileEl?.(n, hit);
+    if (kapZeile) kopf.append(kapZeile);
     const bereich = vorfahren.find((p) => p.art === 'bereich');
     // A level: pills for state, length, play type, lead and cards instead of numbers and the button row.
     if (this._boardLevelLv?.(n)) {

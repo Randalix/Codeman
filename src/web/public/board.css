@@ -4053,20 +4053,6 @@ button.pb-bild-tile:focus-visible {
   color: var(--pb-ink-2);
   font-size: 0.85rem;
 }
-.pb-kz-details {
-  margin: 6px 0 0;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
-.pb-kz-details.zu {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.pb-kz-mehr {
-  min-height: 44px;
-}
 .pb-kz-frage {
   margin: 10px 0 6px;
   font-size: 0.95rem;
@@ -5622,4 +5608,45 @@ button.pb-agent-knopf {
 .pb-heute-art.geraet,
 .pb-heute-art.joe {
   border: 1px solid var(--pb-edge);
+}
+
+/* ── C-2: Kapitel, Anweisung, abgelöst ── */
+.pb-mehrzeilig .pb-sb-wert {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pb-sb-quelle {
+  display: block;
+  color: var(--pb-ink-2);
+  font-size: 0.8rem;
+}
+.pb-anw-form {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.pb-anw-text {
+  width: 100%;
+  min-height: 88px;
+  font: inherit;
+  color: var(--pb-ink);
+  background: var(--pb-sheet);
+  border: 1px solid var(--pb-edge);
+  border-radius: 6px;
+  padding: 8px;
+  resize: vertical;
+}
+.pb-anw-liste {
+  display: grid;
+  gap: 8px;
+}
+.pb-ps-kapitel {
+  margin: 2px 0 6px;
+}
+.pb-baum-row.abgeloest .pb-baum-t,
+.pb-baum-row.abgeloest .pb-baum-art {
+  opacity: 0.55;
+}
+.pb-baum-abgeloest {
+  opacity: 0.85;
 }

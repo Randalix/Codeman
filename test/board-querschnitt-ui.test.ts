@@ -522,7 +522,8 @@ describe('the block `imspiel`', () => {
     const auf = vi.fn();
     app._boardPunktOeffnen = auf;
     knopf(doc.querySelector('#pbPs-imspiel'), 'Level 3')!.click();
-    expect(auf).toHaveBeenCalledWith('lv-03');
+    // C-2 (C3f): the page opens at the metre of the first stretch (`?m=`), so the jump works from here too.
+    expect(auf).toHaveBeenCalledWith('lv-03', { m: expect.any(Number) });
   });
   it('without sections: only the sentence; without both: no section; levels without a milestone are counted in a note', async () => {
     const nur = await boot({ extra: { strasse: STRASSE('autobahn', { imSpiel: [] }), felder: [WO] } });

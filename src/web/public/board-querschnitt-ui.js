@@ -446,7 +446,9 @@ Object.assign(CodemanApp.prototype, {
         const b = boardEl('button', 'pb-link pb-is-level', boardImSpielLevelName(level));
         b.type = 'button';
         // The level page opens; the jump to the metre is made by the map of that page, not by an address.
-        b.onclick = () => this._boardPunktOeffnen?.(level);
+        // C-2 (C3f): the level page opens at the first stretch's metre (`?m=`, B9), so the jump works from here too.
+        const m0 = Math.round(abschnitte[0]?.von);
+        b.onclick = () => this._boardPunktOeffnen?.(level, Number.isFinite(m0) ? { m: m0 } : {});
         li.append(b, boardEl('span', 'pb-is-meter', ` · ${boardImSpielMeter(abschnitte)}`));
         ul.append(li);
       }

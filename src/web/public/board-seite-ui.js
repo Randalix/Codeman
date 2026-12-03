@@ -53,6 +53,20 @@ const BOARD_SEITE_LEVEL = [
   { id: 'eckdaten', baustein: 'eckdaten' },
   { id: 'mehr', baustein: 'mehr', inhalt: ['karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'] },
 ];
+/**
+ * The chapter page (template `kapitel` of src/board/board-seite.ts `SEITE_VORLAGEN`, resolved, C-2): the notes (concept, story), the
+ * instruction field, the work, the levels below, the pictures. A test holds it to the server's.
+ */
+const BOARD_SEITE_KAPITEL = [
+  { id: 'kopf', baustein: 'kopf' },
+  { id: 'merkmale', baustein: 'merkmale' },
+  { id: 'anweisung', baustein: 'anweisung' },
+  { id: 'arbeit', baustein: 'arbeit' },
+  { id: 'kinder', baustein: 'kinder' },
+  { id: 'bilder', baustein: 'bilder' },
+  { id: 'mehr', baustein: 'mehr', inhalt: ['karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'] },
+];
+const BOARD_SEITE_KAPITEL_RE = /^kap-\d{1,2}$/;
 const BOARD_SEITE_LEVEL_RE = /^lv-\d{2}$/;
 
 /** Whether a page carries the look stage (G2a): a `kopf` with `stand: "look"`. The twin of `seiteHatLook` in board-seite.ts. */
@@ -75,6 +89,8 @@ const BOARD_SEITE_SAMMEL_RE = /^lv-\d{1,2}-\d{1,2}$/;
  */
 function boardSeiteFuer(key, seite) {
   if (BOARD_SEITE_SAMMEL_RE.test(key)) return boardMitArbeit(BOARD_SEITE_STANDARD);
+  // C-2 (C3a): a chapter `kap-N` always has the chapter page (like a collection point: before the area's own page).
+  if (BOARD_SEITE_KAPITEL_RE.test(key)) return boardMitArbeit(BOARD_SEITE_KAPITEL);
   if (Array.isArray(seite) && seite.length) return boardMitArbeit(seite);
   if (BOARD_SEITE_LEVEL_RE.test(key)) return boardMitArbeit(BOARD_SEITE_LEVEL); // TRANSITION (G1)
   return boardMitArbeit(BOARD_SEITE_STANDARD);
@@ -321,6 +337,80 @@ const BOARD_BAUSTEINE = {
       return ctx.app._boardArbeitBau?.(ctx, cfg) ?? null;
     },
   },
+  // C-2 (C3c): the chapter's instruction field and the instructions so far (comments with the anchor `punkt`).
+  anweisung: {
+    titel: 'Anweisung an das Kapitel',
+    bau(ctx, cfg) {
+      const sec = ctx.sec(cfg, this.titel);
+      ctx.gezeigt.punkt = true;
+      if (!ctx.d) {
+        sec.append(boardEl('p', 'pb-note', ctx.fehler ? 'Die Anweisungen konnten nicht geladen werden.' : 'Lädt …'));
+        return sec;
+      }
+      const app = ctx.app;
+      const task = `punkt-${ctx.d.key}`;
+      const form = boardEl('div', 'pb-anw-form');
+      const ta = boardEl('textarea', 'pb-anw-text');
+      ta.rows = 4;
+      ta.placeholder = 'Was soll dieses Kapitel tun oder anders machen? Die Leitung bekommt es.';
+      ta.setAttribute('aria-label', 'Anweisung an das Kapitel');
+      // The draft: kept in the memory and in `localStorage` (the helpers of Kleinpaket A); no silent `maxLength`, a counter with the server's limit.
+      ta.value = app._boardEntwurfText?.(task, 'anweisung') ?? '';
+      const senden = boardEl('button', 'pb-btn primary pb-anw-senden', 'Anweisung abschicken');
+      senden.type = 'button';
+      const fehler = boardEl('p', 'pb-note pb-anw-fehler');
+      fehler.hidden = true;
+      let zuLang = false;
+      const pruefe = () => {
+        senden.disabled = zuLang || !ta.value.trim();
+      };
+      const zaehler =
+        typeof boardZaehlerEl === 'function' ? boardZaehlerEl(ta, 500, (zu) => ((zuLang = zu), pruefe())) : null;
+      ta.addEventListener('input', () => {
+        app._boardEntwurfSetzen?.(task, 'anweisung', ta.value);
+        pruefe();
+      });
+      pruefe();
+      senden.onclick = async () => {
+        const basis = app._boardKmBasis?.();
+        if (!basis || !ta.value.trim() || zuLang) return;
+        senden.disabled = true;
+        const r = await boardPost(boardUrl(`${basis}/kommentar`), {
+          text: ta.value.trim(),
+          typ: 'kommentar',
+          anker: { teil: 'punkt' },
+        });
+        if (!r.ok) {
+          fehler.textContent = `Nicht gespeichert: ${r.error}`;
+          fehler.hidden = false;
+          pruefe();
+          return;
+        }
+        fehler.hidden = true;
+        app._boardEntwurfWeg?.(task, 'anweisung');
+        ta.value = '';
+        zaehler?.aktualisiere?.();
+        pruefe();
+        app._boardKmUndoToast?.(r.data.id);
+        app._boardSteckbriefLoad?.();
+      };
+      form.append(ta);
+      if (zaehler) form.append(zaehler);
+      form.append(senden, fehler);
+      sec.append(form);
+      // The instructions so far (with the answers), newest last; the taken-back ones are gone.
+      const bisher = (app._boardKmListe?.() || []).filter(
+        (k) => k.status !== 'zurueckgezogen' && k.anker?.teil === 'punkt'
+      );
+      const liste = boardEl('div', 'pb-anw-liste');
+      for (const k of bisher) liste.append(app._boardKmEintrag(k, null));
+      if (!bisher.length) liste.append(boardEl('p', 'pb-note pb-anw-leer', 'Noch keine Anweisung.'));
+      else sec.dataset.zahl = String(bisher.length);
+      sec.append(liste);
+      return sec;
+    },
+  },
+
   imspiel: {
     titel: 'Wo im Spiel',
     bau(ctx, cfg) {
@@ -392,10 +482,14 @@ const BOARD_BAUSTEINE = {
           const dt = boardEl('dt', null, f.label);
           const dd = boardEl('dd');
           dd.dataset.feld = f.key;
+          // Running text (a chapter's concept and story): the line breaks stay (`pre-wrap`, text nodes only).
+          if (f.mehrzeilig) dd.classList.add('pb-mehrzeilig');
           dd.append(
             ctx.app._boardFeldWert ? ctx.app._boardFeldWert(f, d) : boardEl('span', 'pb-sb-wert', f.aktuell.wert)
           );
           dd.append(boardEl('small', 'pb-sb-her', `${f.aktuell.autor}, vor ${boardAge(f.aktuell.ts)}`));
+          // Taken from a wiki extract: the source stands small under the field ("aus Wiki <seite>#<abschnitt>").
+          if (f.aktuell.quelle) dd.append(boardEl('small', 'pb-sb-quelle', f.aktuell.quelle));
           const aelter = f.verlauf.slice(1);
           if (aelter.length && ctx.app._boardSteckbriefVerlauf)
             dd.append(ctx.app._boardSteckbriefVerlauf(aelter, f.key));
@@ -520,6 +614,8 @@ Object.assign(CodemanApp.prototype, {
       if (a.teil === 'bild') return !ctx.gezeigt.bilder.has(a.bild);
       if (a.teil === 'merkmal') return !ctx.gezeigt.felder.has(a.ref);
       if (a.teil === 'querschnitt') return !ctx.gezeigt.querschnitt;
+      // A comment on the whole point stands in the block `anweisung`; a page without one shows it under "Weitere Kommentare".
+      if (a.teil === 'punkt') return !ctx.gezeigt.punkt;
       return true;
     });
   },
@@ -563,7 +659,7 @@ Object.assign(CodemanApp.prototype, {
       main: null,
       level: null,
       // What the blocks showed (pictures, fields), and the comments none of them shows.
-      gezeigt: { bilder: new Set(), felder: new Set(), querschnitt: false },
+      gezeigt: { bilder: new Set(), felder: new Set(), querschnitt: false, punkt: false },
       weitere: [],
       sec: (cfg, titel) => {
         const sec = boardEl('section', 'pb-ps-sec');
