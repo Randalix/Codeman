@@ -232,6 +232,38 @@ function boardLkMarkenEbene(marken, o = {}) {
 }
 
 /**
+ * B9: the `m` of the address, `?m=<metres>`: only a plain number of up to 7 digits (and up to 3 decimals) counts, anything else
+ * (empty, negative, text, exponent, a list) is ignored without a word; a value beyond the route lands on its end (`zoomZuM`
+ * clamps). Returns the metres or null.
+ */
+function boardLkMLesen(search) {
+  let wert = null;
+  try {
+    wert = new URLSearchParams(search || '').get('m');
+  } catch {
+    return null;
+  }
+  if (wert === null || !/^\d{1,7}(\.\d{1,3})?$/.test(wert)) return null;
+  const m = Number(wert);
+  return Number.isFinite(m) ? m : null;
+}
+
+/** B9: a jump on the page writes `m` back with `replaceState`; path, the other parameters and the hash stay. */
+function boardLkMSchreiben(m) {
+  try {
+    if (typeof history === 'undefined' || !Number.isFinite(m)) return;
+    const q = new URLSearchParams(location.search);
+    q.set('m', String(Math.round(m)));
+    history.replaceState(history.state, '', `${location.pathname}?${q.toString()}${location.hash}`);
+  } catch {
+    /* an address that cannot be written is no error */
+  }
+}
+
+/** The address's `m` is used once per page load, by the first level map built (never by a later page: it is no state). */
+let boardLkAdresseVerbraucht = false;
+
+/**
  * The map. `ebenen` are extra layers after the standard ones. `onKlick({ x, z, m })` fires for a click on the
  * map itself (not after a drag, not on a mark); `m` is null when no route point is within 40 m. The returned
  * element carries `boardLk = { hervor(nr, an) }`.
@@ -339,6 +371,9 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
     zoomZuM(m) {
       const xz = boardLkMZuXz(k, m);
       if (!xz) return;
+      // The address follows the jump (B9), inside the route: a value beyond it is written as its end.
+      const route = k.route;
+      boardLkMSchreiben(Math.min(Math.max(m, route[0][0]), route[route.length - 1][0]));
       const [px, py] = boardLkWeltZuPx(k, xz[0], xz[1]);
       const s = 3;
       zoom.zoomTo(1, 0, 0);
@@ -358,6 +393,16 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
     },
   };
   void onHover;
+  // B9: `?m=` in the address jumps there once the picture is in (the first map of this page load only).
+  if (!boardLkAdresseVerbraucht) {
+    boardLkAdresseVerbraucht = true;
+    const m0 = boardLkMLesen(typeof location !== 'undefined' ? location.search : '');
+    if (m0 !== null) {
+      const los = () => wrap.boardLk.zoomZuM(m0);
+      if (img.complete && img.naturalWidth > 0) los();
+      else img.addEventListener('load', los, { once: true });
+    }
+  }
   return wrap;
 }
 

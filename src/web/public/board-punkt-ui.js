@@ -123,7 +123,18 @@ Object.assign(CodemanApp.prototype, {
   /** The address while the page is open; null clears `#/p/…` (the rest of the address stays). */
   _boardPunktAdresse(key, weg, abschnitt) {
     if (weg === 'none' || typeof history === 'undefined') return;
-    const ohne = `${location.pathname}${location.search}`;
+    // `?m=<metres>` (B9) belongs to the level page it was written for: another page never carries it along.
+    let such = location.search;
+    try {
+      const q = new URLSearchParams(such);
+      if (q.has('m')) {
+        q.delete('m');
+        such = q.toString() ? `?${q.toString()}` : '';
+      }
+    } catch {
+      /* keep the query as it is */
+    }
+    const ohne = `${location.pathname}${such}`;
     const url = key ? `${ohne}#/p/${encodeURIComponent(key)}${abschnitt ? `/${abschnitt}` : ''}` : ohne;
     if (!key && !location.hash.startsWith('#/p/')) return;
     if (weg === 'push') history.pushState(null, '', url);

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pruefeLevelkarte } from '../src/board/board-levelkarte.js';
 
 const pub = (f: string) => readFileSync(join(__dirname, '..', 'src', 'web', 'public', f), 'utf8');
 
@@ -146,5 +147,150 @@ describe('B8: the picture board reloads on a board:updated that concerns the pro
     app._boardTafelNeu({ projekt: 'neon' });
     expect(app._board.tafel.geladenAm).toBe(0);
     expect(app._renderBoard).not.toHaveBeenCalled();
+  });
+});
+
+describe('B9: `?m=<metres>` in the address of a level page', () => {
+  const fx = (f: string) => JSON.parse(readFileSync(join(__dirname, 'fixtures', 'levelkarten', 'L07', f), 'utf8'));
+  const karte: any = { lv: 'L07', ...(pruefeLevelkarte(fx('L07.json'), fx('transform.json')) as any) };
+  const ende = karte.route[karte.route.length - 1][0] as number;
+  const anfang = karte.route[0][0] as number;
+
+  const boot = (adresse: string) => {
+    const dom = new JSDOM('<!doctype html><body></body>', {
+      url: `http://localhost${adresse}`,
+      runScripts: 'outside-only',
+    });
+    const win = dom.window as any;
+    win.matchMedia = () => ({ matches: false });
+    win.eval(
+      `class CodemanApp {}\n${['board-ui.js', 'board-media-ui.js', 'board-levelkarte-ui.js'].map(pub).join('\n')}\nwindow.__karte = boardLevelkarteEl; window.__mini = boardLevelMiniEl;`
+    );
+    const bau = () => {
+      const wrap: HTMLElement = win.__karte({ karte, bildUrl: '/x/bild.png' });
+      win.document.body.append(wrap);
+      const zoomEl = wrap.querySelector('.pb-lk-zoom') as HTMLElement;
+      const img = wrap.querySelector('img.pb-lk-bild') as HTMLImageElement;
+      return { wrap, zoomEl, img };
+    };
+    return { win, bau, url: () => win.location.pathname + win.location.search + win.location.hash };
+  };
+  const geladen = (win: any, img: HTMLImageElement) => img.dispatchEvent(new win.Event('load'));
+
+  it('the jump happens when the picture is in: 3x, and the address keeps path, other parameters and hash', () => {
+    const { win, bau, url } = boot('/app/?x=1&m=600#/p/lv-07');
+    const { zoomEl, img } = bau();
+    expect(zoomEl.style.transform).toBe('');
+    geladen(win, img);
+    expect(zoomEl.style.transform).toContain('scale(3)');
+    expect(url()).toBe('/app/?x=1&m=600#/p/lv-07');
+  });
+  it('the replace keeps the history as it is (no new entry)', () => {
+    const { win, bau } = boot('/?m=600#/p/lv-07');
+    const n = win.history.length;
+    geladen(win, bau().img);
+    expect(win.history.length).toBe(n);
+  });
+  it.each([
+    ['empty', ''],
+    ['text', 'abc'],
+    ['negative', '-5'],
+    ['an exponent', '1e3'],
+    ['a decimal comma', '12,5'],
+    ['a list', '1;2'],
+    ['more than 7 digits', '12345678'],
+    ['NaN', 'NaN'],
+    ['Infinity', 'Infinity'],
+    ['four decimals', '1.2345'],
+    ['a sign', '+5'],
+    ['spaces', ' 5'],
+  ])('an invalid value (%s) is ignored without a word: no jump, the address stays', (_n, wert) => {
+    const adr = `/?m=${encodeURIComponent(wert)}#/p/lv-07`;
+    const { win, bau, url } = boot(adr);
+    const { zoomEl, img } = bau();
+    geladen(win, img);
+    expect(zoomEl.style.transform).toBe('');
+    expect(url()).toBe(adr);
+  });
+  it('without `m` nothing happens', () => {
+    const { win, bau, url } = boot('/?x=1#/p/lv-07');
+    const { zoomEl, img } = bau();
+    geladen(win, img);
+    expect(zoomEl.style.transform).toBe('');
+    expect(url()).toBe('/?x=1#/p/lv-07');
+  });
+  it('a value beyond the route lands on its end, and the address says so', () => {
+    const { win, bau, url } = boot('/?m=9999999#/p/lv-07');
+    const { zoomEl, img } = bau();
+    geladen(win, img);
+    expect(zoomEl.style.transform).toContain('scale(3)');
+    expect(url()).toBe(`/?m=${Math.round(ende)}#/p/lv-07`);
+  });
+  it('a value before the route lands on its start', () => {
+    const { win, bau, url } = boot('/?m=0#/p/lv-07');
+    const { img } = bau();
+    geladen(win, img);
+    expect(url()).toBe(`/?m=${Math.round(anfang)}#/p/lv-07`);
+  });
+  it('a jump on the page writes `m` back with replaceState (path, other parameters and hash stay)', () => {
+    const { win, bau, url } = boot('/app/?x=1#/p/lv-07');
+    const { wrap } = bau();
+    const n = win.history.length;
+    (wrap as any).boardLk.zoomZuM(600);
+    expect(url()).toBe('/app/?x=1&m=600#/p/lv-07');
+    (wrap as any).boardLk.zoomZuM(700.4);
+    expect(url()).toBe('/app/?x=1&m=700#/p/lv-07');
+    expect(win.history.length).toBe(n);
+  });
+  it('the address is used once per page load: a second map built later does not jump again', () => {
+    const { win, bau } = boot('/?m=600#/p/lv-07');
+    geladen(win, bau().img);
+    const zweite = bau();
+    geladen(win, zweite.img);
+    expect(zweite.zoomEl.style.transform).toBe('');
+  });
+  it('the small map of the tree (no zoom) does not read the address at all', () => {
+    const { win } = boot('/?m=600#/p/lv-07');
+    const mini: HTMLElement = win.__mini({ karte, bildUrl: '/x/bild.png' });
+    expect(mini.boardLk).toBeUndefined();
+    expect(win.location.search).toBe('?m=600');
+  });
+  it('a page without a level map never reads it: the code lives only in the map builder', () => {
+    const punkt = pub('board-punkt-ui.js') + pub('board-seite-ui.js') + pub('board-familie-ui.js');
+    expect(punkt).not.toContain('boardLkMLesen');
+    expect(punkt).not.toContain("get('m')");
+  });
+});
+
+describe('B9: another page does not carry the `m` along', () => {
+  const boot = (adresse: string) => {
+    const dom = new JSDOM('<!doctype html><body></body>', {
+      url: `http://localhost${adresse}`,
+      runScripts: 'outside-only',
+    });
+    const win = dom.window as any;
+    win.matchMedia = () => ({ matches: false });
+    win.eval(
+      `class CodemanApp {}\n${['board-ui.js', 'board-punkt-ui.js'].map(pub).join('\n')}\nwindow.__App = CodemanApp;`
+    );
+    return { win, app: Object.create(win.__App.prototype) };
+  };
+  it('opening another point drops `m` and keeps the other parameters', () => {
+    const { win, app } = boot('/app/?x=1&m=600#/p/lv-07');
+    app._boardPunktAdresse('st-1', 'replace');
+    expect(win.location.pathname + win.location.search + win.location.hash).toBe('/app/?x=1#/p/st-1');
+  });
+  it('`m` alone leaves no "?" behind; a query without `m` is left exactly as it was', () => {
+    const a = boot('/?m=600#/p/lv-07');
+    a.app._boardPunktAdresse('st-1', 'replace');
+    expect(a.win.location.pathname + a.win.location.search + a.win.location.hash).toBe('/#/p/st-1');
+    const b = boot('/?a=b%20c&x=1#/p/lv-07');
+    b.app._boardPunktAdresse('st-1', 'replace');
+    expect(b.win.location.search).toBe('?a=b%20c&x=1');
+  });
+  it('closing the page clears the address as before', () => {
+    const { win, app } = boot('/?m=600#/p/lv-07');
+    app._boardPunktAdresse(null, 'replace');
+    expect(win.location.pathname + win.location.search + win.location.hash).toBe('/');
   });
 });
