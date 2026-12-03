@@ -568,3 +568,37 @@ describe('standAnzeige', () => {
     expect(an({ entries: [stand(1)] }).von).toBe('welt-w2');
   });
 });
+
+describe('the card in ntask shape (zeige) carries the line', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'board-stand-ntask-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const karte = (store: BoardStore) =>
+    store.append({
+      task: T,
+      station: 'karte',
+      text: 'Kegel',
+      autor: A,
+      projekt: 'neon',
+      karte: { titel: 'Kegel', abt: 'welt', art: 'task' },
+    });
+  it('board_stand is the newest line as one sentence; the old note only when there is no line; nothing otherwise', async () => {
+    const { toNtask } = await import('../src/board/board-ntask.js');
+    const store = new BoardStore(dir);
+    karte(store);
+    expect(toNtask(T, 'neon', store.read(T))?.board_stand).toBeUndefined();
+    store.append({ task: T, station: 'notiz', text: 'Stand: Level 1 läuft', autor: A });
+    expect(toNtask(T, 'neon', store.read(T))?.board_stand).toMatchObject({
+      quelle: 'notiz',
+      text: 'Stand: Level 1 läuft',
+      von: 'welt-w2',
+    });
+    store.append({ task: T, station: 'stand', text: 'x', stand: { laeuft: 'Route A', naechstes: 'Test' }, autor: A });
+    const v = toNtask(T, 'neon', store.read(T))!;
+    expect(v.board_stand).toMatchObject({ quelle: 'stand', text: 'Läuft: Route A · Als Nächstes: Test' });
+    // a progress line is no annotation of the card
+    expect(v.annotations.some((a) => a.description.includes('Route A'))).toBe(false);
+  });
+});

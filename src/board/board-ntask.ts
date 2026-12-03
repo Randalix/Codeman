@@ -6,7 +6,7 @@
  *   when none), annotations [{entry, description}] (the 20 oldest; prefixes ns:/owner:/plan:/
  *   next:/serie:/zug:), depends, entry/modified/start/end as Taskwarrior dates.
  *
- * Extra keys the wrapper never sent (board_status, board_grund, zustaendig) are additions only;
+ * Extra keys the wrapper never sent (board_status, board_grund, board_stand, zustaendig) are additions only;
  * ntask's readers ignore unknown keys. The ntask shim (Plattform) maps exit codes and the error
  * envelope; this module only shapes data.
  */
@@ -14,6 +14,8 @@
 import { createHash } from 'node:crypto';
 import type { BoardEntry } from './board-store.js';
 import { deriveKarte, type KarteZustand, type StatusWert } from './board-karte.js';
+import { neuesteStandNotiz, neuesterStand } from './board-stand.js';
+import { standSatz } from './board-store.js';
 
 export const NTASK_MAX_ANNOTATIONS = 20;
 export const NTASK_MAX_LIMIT = 200;
@@ -37,6 +39,8 @@ export interface NtaskTask {
   board_status: StatusWert;
   board_grund?: string;
   zustaendig?: string;
+  /** F1: the card's current progress line as one sentence (or the old "Stand:" note, marked), only when there is one. */
+  board_stand?: { text: string; ts: string; von: string | null; quelle: 'stand' | 'notiz' };
 }
 
 /** Taskwarrior's date form: 20261130T090000Z. */
@@ -107,5 +111,9 @@ export function toNtask(task: string, projekt: string, entries: readonly BoardEn
   if (z.fertigTs) t.end = twDate(z.fertigTs);
   if (z.statusGrund) t.board_grund = z.statusGrund;
   if (z.zustaendig) t.zustaendig = z.zustaendig.name;
+  const st = neuesterStand(entries);
+  const nz = st ? null : neuesteStandNotiz(entries);
+  if (st) t.board_stand = { text: standSatz(st.felder), ts: st.ts, von: st.von, quelle: 'stand' };
+  else if (nz) t.board_stand = { text: nz.text, ts: nz.ts, von: nz.von, quelle: 'notiz' };
   return t;
 }

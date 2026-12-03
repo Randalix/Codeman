@@ -653,6 +653,7 @@ describe('agent board commands', () => {
       'meilenstein-info',
       'entscheidung',
       'meilenstein',
+      'stand',
       'titel',
       'neu',
       'bearbeiten',
