@@ -5538,3 +5538,25 @@ span.pb-kz-mchip {
   color: var(--pb-ink-2);
   font-size: 11px;
 }
+
+/* ── S1 L4/L5: Zähler und Agent als Knopf ── */
+button.pb-fuer-zn {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+button.pb-fuer-zn:hover,
+button.pb-agent-knopf:hover {
+  border-color: var(--pb-accent);
+}
+button.pb-agent-knopf {
+  font: inherit;
+  color: var(--pb-ink);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 2px 6px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

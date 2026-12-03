@@ -268,16 +268,40 @@ Object.assign(CodemanApp.prototype, {
     const cards = this._boardFuerCards();
     const q = this._boardFuerQueue();
     const z = boardEl('div', 'pb-fuer-z');
-    const count = (n, t, cls = '') => {
-      const s = boardEl('span', `pb-fuer-zn ${cls}`);
+    // L4: every counter is a button with its OWN selection function (the same one that counts it opens the list): the queue, the
+    // running cards, the stuck ones, the plans nobody has. A counter at 0 or without its view stays plain.
+    const count = (n, t, cls = '', auf = null) => {
+      const s = boardEl(auf && n > 0 ? 'button' : 'span', `pb-fuer-zn ${cls}`);
+      if (auf && n > 0) {
+        s.type = 'button';
+        s.onclick = auf;
+      }
       s.append(boardEl('b', null, String(n)), document.createTextNode(t));
       return s;
     };
+    const plaene = this._boardFuerPlaeneOhneZustaendige
+      ? this._boardFuerPlaeneOhneZustaendige(cards)
+      : cards.filter((c) => c.category === 'plan' && !c.plan?.an);
     z.append(
-      count(q.length, 'warten auf dich', 'joe'),
-      count(this._boardFuerLaeuft(cards).length, 'laufen'),
-      count(cards.filter((c) => c.category === 'plan' && !c.plan?.an).length, 'Plan ohne Zuständigen'),
-      count(this._boardFuerHaengt(cards).length, 'hängt')
+      count(q.length, 'warten auf dich', 'joe', () => this._boardFuerWeiter()),
+      count(
+        this._boardFuerLaeuft(cards).length,
+        'laufen',
+        '',
+        this._boardLaeuftUebersicht ? () => this._boardLaeuftUebersicht('agent', null) : null
+      ),
+      count(
+        plaene.length,
+        'Plan ohne Zuständigen',
+        '',
+        this._boardLaeuftUebersicht ? () => this._boardLaeuftPlaene() : null
+      ),
+      count(
+        this._boardFuerHaengt(cards).length,
+        'hängt',
+        '',
+        this._boardLaeuftUebersicht ? () => this._boardLaeuftUebersicht('agent', 'haengt') : null
+      )
     );
     main.append(z);
     const filter = b.fuerFilter && this._boardFuerFilterMenge() ? b.fuerFilter : null;
@@ -580,7 +604,7 @@ Object.assign(CodemanApp.prototype, {
       weiter.onclick = () => this._boardFuerWeiter();
       head.append(weiter);
     }
-    head.append(this._boardAgentEl(c.owner));
+    head.append(this._boardAgentEl(c.owner, { knopf: true }));
     if (c.abt) head.append(boardEl('span', 'pb-pill', c.abt));
     if (c.offeneAnmerkungen)
       head.append(

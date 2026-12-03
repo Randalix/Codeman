@@ -89,6 +89,8 @@ interface CardRow {
   meilensteinEintrag?: { key: string } | null;
   /** S1: who wrote the newest entry (no Joe, no server) and when. */
   letzterEintragVon?: { session: string; ts: string } | null;
+  /** A draft of a plan (no Taskwarrior head either, but not an old card). */
+  plan?: unknown;
   /** S1: the names that may help write the card's progress line, and the running sessions they mean. */
   helfer?: string[];
   helferSessions?: string[];
@@ -433,6 +435,9 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   if (lose) out(deps, lose);
   if (c.entscheidungenOffen) out(deps, `  ${c.entscheidungenOffen} Entscheidung(en) warten auf Joe`);
   if (c.helfer?.length) out(deps, `  helfer: ${c.helfer.join(', ')}`);
+  // S1: an old Taskwarrior card has no board head: it can be neither edited nor parked until someone adopts it.
+  if (c.karte === null && !c.plan)
+    out(deps, `  ohne Board-Kopf – codeman agent board uebernehmen ${c.task.slice(0, 8)} --abt <abteilung>`);
   for (const l of standLines(c, jetzt(deps))) out(deps, l);
   if (options.kurz) {
     // Two lines plus the open annotations: what an agent needs after a [Board] post.
@@ -2819,6 +2824,33 @@ export async function agentBoardStandKurz(deps: AgentDeps, o: BoardStandKurzOpti
   return BOARD_EXIT.ok;
 }
 
+/** `board uebernehmen <task> --abt <abteilung> [--titel …] [--parken "<Grund>"]` (S1): gives an old Taskwarrior card its board head. */
+export async function agentBoardUebernehmen(
+  deps: AgentDeps,
+  o: { task: string; abt: string; titel?: string; parken?: string }
+): Promise<number> {
+  const abt = o.abt.trim();
+  if (!abt) return failWith(deps, 'uebernehmen braucht --abt <abteilung>', BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: `/api/board/${encodeURIComponent(o.task.trim())}/uebernehmen`,
+    body: {
+      abt,
+      ...(o.titel !== undefined ? { titel: o.titel } : {}),
+      ...(o.parken !== undefined ? { parken: o.parken } : {}),
+    },
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { task: string; abt: string; titel: string; geparkt: boolean; hinweis?: string };
+  if (deps.json) {
+    deps.io.out(JSON.stringify(d));
+    return BOARD_EXIT.ok;
+  }
+  out(deps, `ok übernommen ${d.task.slice(0, 8)} (${d.abt}): ${d.titel}${d.geparkt ? ' – geparkt' : ''}`);
+  if (d.hinweis) deps.io.err(`Hinweis: ${d.hinweis}`);
+  return BOARD_EXIT.ok;
+}
+
 /** `board helfer <karte> <session-id|name> [--weg]` (S1, helpers). */
 export async function agentBoardHelfer(
   deps: AgentDeps,
@@ -3759,6 +3791,21 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             : agentBoardStand(deps, { task, ...opts })
         );
       }
+    );
+
+  board
+    .command('uebernehmen <task>')
+    .description(
+      'Gives an old Taskwarrior card without a board head (it can be neither edited nor parked: "card is still a Taskwarrior card") its board head: --abt <abteilung> is required and checked against the project; the title comes from --titel, else from Taskwarrior. The head has the import\'s form and author (so you do not become the owner); a note says who adopted it. Only the project\'s coordination or the lead of the target department. Taskwarrior is not touched. --parken "<Grund>" adopts and parks in one call'
+    )
+    .requiredOption('--abt <abteilung>', "The department of the card (of the card's project)")
+    .option('--titel <titel>', 'Title of the card (one line); default: the Taskwarrior description')
+    .option('--parken <grund>', 'Park the card at once, with this reason')
+    .option('--json', 'Machine-readable output')
+    .action((task: string, opts: { abt: string; titel?: string; parken?: string; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) =>
+        agentBoardUebernehmen(deps, { task, abt: opts.abt, titel: opts.titel, parken: opts.parken })
+      )
     );
 
   board

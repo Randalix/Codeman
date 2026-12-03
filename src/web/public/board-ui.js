@@ -996,9 +996,19 @@ Object.assign(CodemanApp.prototype, {
     }
     return wrap;
   },
-  _boardAgentEl(owner) {
-    const s = boardEl('span', 'pb-agent');
+  /**
+   * The agent of a card: the readable name of its session (`owner.session.name`, else `owner.name`) with the status dot. With
+   * `{ knopf: true }` it is a BUTTON that closes the board and opens the session (`selectSession`, the way of the session list, other
+   * hosts too) when a busy, idle or sleeping session with a known id stands behind it (S1 L5/K9); a finished or unknown session stays
+   * text with the reason as title. Never a button inside a button: rows and cards that are buttons call it without `knopf`.
+   */
+  _boardAgentEl(owner, opts = {}) {
     const st = owner?.session?.status;
+    const sid = owner?.session?.id;
+    const offen = !!sid && (st === 'busy' || st === 'idle' || st === 'sleep');
+    const knopf = !!opts.knopf && offen;
+    const s = boardEl(knopf ? 'button' : 'span', `pb-agent${knopf ? ' pb-agent-knopf' : ''}`);
+    if (knopf) s.type = 'button';
     const d = boardEl(
       'span',
       `pb-sd ${st === 'busy' ? 'busy' : st === 'sleep' ? 'sleep' : st === 'gone' ? 'gone' : ''}`
@@ -1012,7 +1022,18 @@ Object.assign(CodemanApp.prototype, {
           : st === 'gone'
             ? 'beendet'
             : 'frei';
-    s.append(d, boardEl('span', null, owner?.name ?? 'kein Zuständiger'));
+    const name = owner?.session?.name || owner?.name || 'kein Zuständiger';
+    s.append(d, boardEl('span', null, name));
+    if (knopf) {
+      s.title = `Session ${name} öffnen`;
+      s.onclick = (ev) => {
+        ev.stopPropagation();
+        this.closeBoard();
+        this.selectSession?.(sid);
+      };
+    } else if (owner && !offen) {
+      s.title = !owner.session ? `${name}: keine laufende Codeman-Session` : `${name}: Session beendet`;
+    }
     return s;
   },
 
@@ -1201,7 +1222,7 @@ Object.assign(CodemanApp.prototype, {
     const sub = boardEl('div', 'pb-sub');
     const draftOnly = c.plan && !c.plan.tw && c.task === c.entwurf;
     sub.append(
-      this._boardAgentEl(c.owner),
+      this._boardAgentEl(c.owner, { knopf: true }),
       boardEl('span', 'pb-mono', draftOnly ? `Plan ${c.task} · noch kein Task` : `Taskwarrior ${c.task}`)
     );
     if (c.entwurf && c.entwurf !== c.task) sub.append(boardEl('span', 'pb-mono', `aus Plan ${c.entwurf.slice(0, 8)}`));

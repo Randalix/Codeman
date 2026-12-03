@@ -45,21 +45,47 @@ Object.assign(CodemanApp.prototype, {
     return c.titelJoe?.text || c.title;
   },
 
+  /** L4: the plans nobody is assigned to (the count line and the list "Plan ohne Zuständigen" use this ONE function). */
+  _boardFuerPlaeneOhneZustaendige(cards) {
+    return (cards ?? []).filter((c) => c.category === 'plan' && !c.plan?.an);
+  },
+
   // ── State ────────────────────────────────────────────────────────────────
 
   /** L2: open a running card's view (`von`: it came from the overview, so "Zurück" goes there). */
   _boardLaeuftOeffne(task) {
     const b = this._board;
-    b.fuerAnsicht = { art: 'karte', task, von: b.fuerAnsicht?.art === 'uebersicht' ? 'uebersicht' : null };
+    // A card opened from a list goes back to that list (with its grouping and filter).
+    const vor = b.fuerAnsicht;
+    b.fuerAnsicht = {
+      art: 'karte',
+      task,
+      von: vor && (vor.art === 'uebersicht' || vor.art === 'plaene') ? vor.art : null,
+      zurueckZu: vor && (vor.art === 'uebersicht' || vor.art === 'plaene') ? vor : null,
+    };
     b.fuerOpen = null;
     this._boardLaeuftLade(task);
     this._boardRenderFuer();
   },
 
   /** L3: the overview of all running work. */
-  _boardLaeuftUebersicht(gruppe) {
+  _boardLaeuftUebersicht(gruppe, nur) {
     const b = this._board;
-    b.fuerAnsicht = { art: 'uebersicht', gruppe: gruppe || b.fuerAnsicht?.gruppe || 'agent' };
+    const vor = b.fuerAnsicht?.art === 'uebersicht' ? b.fuerAnsicht : null;
+    b.fuerAnsicht = {
+      art: 'uebersicht',
+      gruppe: gruppe || vor?.gruppe || 'agent',
+      // The filter ("nur hängende") stays while the grouping is switched; a call that names none keeps it, `null` lifts it.
+      nur: nur === undefined ? (vor?.nur ?? null) : nur,
+    };
+    b.fuerOpen = null;
+    this._boardRenderFuer();
+  },
+
+  /** L4: the list of plans without an assignee. */
+  _boardLaeuftPlaene() {
+    const b = this._board;
+    b.fuerAnsicht = { art: 'plaene' };
     b.fuerOpen = null;
     this._boardRenderFuer();
   },
@@ -69,8 +95,7 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const a = b?.fuerAnsicht;
     if (!a) return false;
-    b.fuerAnsicht =
-      a.art === 'karte' && a.von === 'uebersicht' ? { art: 'uebersicht', gruppe: a.gruppe || 'agent' } : null;
+    b.fuerAnsicht = a.art === 'karte' && a.zurueckZu ? a.zurueckZu : null;
     this._boardRenderFuer();
     return true;
   },
@@ -104,12 +129,20 @@ Object.assign(CodemanApp.prototype, {
   /** The view in the main area for the open `fuerAnsicht`. */
   _boardLaeuftAnsichtEl() {
     const a = this._board.fuerAnsicht;
-    return a.art === 'uebersicht' ? this._boardLaeuftUebersichtEl(a) : this._boardLaeuftKarteEl(a);
+    return a.art === 'uebersicht'
+      ? this._boardLaeuftUebersichtEl(a)
+      : a.art === 'plaene'
+        ? this._boardLaeuftPlaeneEl()
+        : this._boardLaeuftKarteEl(a);
   },
 
   _boardLaeuftZurueckKnopf() {
     const a = this._board.fuerAnsicht;
-    const btn = boardEl('button', 'pb-btn pb-lf-zurueck', a?.von === 'uebersicht' ? '← Übersicht' : '← Zurück');
+    const btn = boardEl(
+      'button',
+      'pb-btn pb-lf-zurueck',
+      a?.von === 'uebersicht' ? '← Übersicht' : a?.von === 'plaene' ? '← Pläne' : '← Zurück'
+    );
     btn.type = 'button';
     btn.onclick = () => this._boardLaeuftZurueck();
     return btn;
@@ -136,11 +169,24 @@ Object.assign(CodemanApp.prototype, {
   /** L3: all running work, grouped by agent or by department; stuck cards on top of each group. */
   _boardLaeuftUebersichtEl(a) {
     const gruppe = a.gruppe === 'abt' ? 'abt' : 'agent';
-    const karten = this._boardLaeuftKarten(this._boardFuerCards());
+    // L4: "hängt" opens the same overview with the stuck ones only (the one selection `_boardFuerHaengt` the counter uses).
+    const nurHaengt = a.nur === 'haengt';
+    const karten = nurHaengt
+      ? this._boardFuerHaengt(this._boardFuerCards())
+      : this._boardLaeuftKarten(this._boardFuerCards());
     const el = boardEl('article', 'pb-fuer-card pb-lf');
     const kopf = boardEl('div', 'pb-lf-kopfzeile');
-    kopf.append(this._boardLaeuftZurueckKnopf(), boardEl('h2', null, `Läuft gerade (${karten.length})`));
+    kopf.append(
+      this._boardLaeuftZurueckKnopf(),
+      boardEl('h2', null, `${nurHaengt ? 'Hängende' : 'Läuft gerade'} (${karten.length})`)
+    );
     el.append(kopf);
+    if (nurHaengt) {
+      const alle = boardEl('button', 'pb-chip pb-lf-alle', 'nur hängende ✕ alle zeigen');
+      alle.type = 'button';
+      alle.onclick = () => this._boardLaeuftUebersicht(undefined, null);
+      el.append(alle);
+    }
     const schalter = boardEl('div', 'pb-lf-schalter');
     schalter.setAttribute('role', 'group');
     for (const [k, t] of Object.entries(BOARD_LAEUFT_GRUPPEN)) {
@@ -168,10 +214,27 @@ Object.assign(CodemanApp.prototype, {
         .sort((x, y) => Number(boardHaengt(y)) - Number(boardHaengt(x)) || alter(x).localeCompare(alter(y)));
       const sec = boardEl('section', 'pb-lf-gruppe');
       sec.dataset.gruppe = name;
-      sec.append(boardEl('h3', null, `${name} (${liste.length})`));
+      const h3 = boardEl('h3', null);
+      const owner = gruppe === 'agent' ? liste.find((c) => c.owner)?.owner : null;
+      if (owner && this._boardAgentEl) {
+        h3.append(this._boardAgentEl(owner, { knopf: true }), ` (${liste.length})`);
+      } else h3.append(`${name} (${liste.length})`);
+      sec.append(h3);
       for (const c of liste) sec.append(this._boardLaeuftZeileEl(c));
       el.append(sec);
     }
+    return el;
+  },
+
+  /** L4: the plans nobody is assigned to, as rows (a click opens the card view). */
+  _boardLaeuftPlaeneEl() {
+    const plaene = this._boardFuerPlaeneOhneZustaendige(this._boardFuerCards());
+    const el = boardEl('article', 'pb-fuer-card pb-lf');
+    const kopf = boardEl('div', 'pb-lf-kopfzeile');
+    kopf.append(this._boardLaeuftZurueckKnopf(), boardEl('h2', null, `Plan ohne Zuständigen (${plaene.length})`));
+    el.append(kopf);
+    if (!plaene.length) el.append(boardEl('p', 'pb-note', 'Kein Plan ohne Zuständigen.'));
+    for (const c of plaene) el.append(this._boardLaeuftZeileEl(c));
     return el;
   },
 
@@ -191,7 +254,7 @@ Object.assign(CodemanApp.prototype, {
     // Who: the agent as everywhere, the department of the card, the leads (only what is known: nothing is guessed).
     const det = b.laeuftDetail?.[a.task];
     const wer = boardEl('p', 'pb-lf-wer');
-    wer.append(this._boardAgentEl(c.owner));
+    wer.append(this._boardAgentEl(c.owner, { knopf: true }));
     if (c.abt) wer.append(boardEl('span', 'pb-note', ` Abteilung ${c.abt}`));
     const leit = det?.d?.leitung ?? [];
     if (leit.length)

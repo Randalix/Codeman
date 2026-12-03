@@ -1271,7 +1271,11 @@ export class BoardStore {
       if ('error' in k) throw new BoardInputError(k.error);
       return k;
     }
-    if (!z) throw new BoardInputError('card is still a Taskwarrior card (no board head yet)', 'full');
+    if (!z)
+      throw new BoardInputError(
+        'card is still a Taskwarrior card (no board head yet): codeman agent board uebernehmen <task> --abt <abteilung>',
+        'full'
+      );
     if (z.geloescht) throw new BoardInputError('card is deleted', 'full');
     if (st === 'bearbeitet') {
       const v = normalizeBearbeitet(input.bearbeitet);

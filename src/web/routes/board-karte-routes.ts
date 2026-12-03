@@ -401,7 +401,10 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     const z = deriveKarte(deps.store.read(c.task));
     if (!z) {
       reply.code(409);
-      return createErrorResponse(ApiErrorCode.CONFLICT, 'card is still a Taskwarrior card (no board head yet)');
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        'card is still a Taskwarrior card (no board head yet): codeman agent board uebernehmen <task> --abt <abteilung>'
+      );
     }
     const projekt = deps.store.projektOf(c.task) ?? OHNE;
     if (felder.abt !== undefined) {
@@ -451,7 +454,10 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     const entries = deps.store.read(c.task);
     if (!deriveKarte(entries)) {
       reply.code(409);
-      return createErrorResponse(ApiErrorCode.CONFLICT, 'card is still a Taskwarrior card (no board head yet)');
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        'card is still a Taskwarrior card (no board head yet): codeman agent board uebernehmen <task> --abt <abteilung>'
+      );
     }
     // Deleting: the owner (a duplicate one made), the lead of the card's department, the coordinator (BK 3899090e).
     const z = deriveKarte(entries)!;
@@ -565,7 +571,10 @@ export function registerBoardKarteRoutes(app: FastifyInstance, ctx: SessionPort 
     const t = toNtask(r.task, deps.store.projektOf(r.task) ?? OHNE, deps.store.read(r.task));
     if (!t) {
       reply.code(404);
-      return createErrorResponse(ApiErrorCode.NOT_FOUND, 'card is still a Taskwarrior card (no board head yet)');
+      return createErrorResponse(
+        ApiErrorCode.NOT_FOUND,
+        'card is still a Taskwarrior card (no board head yet): codeman agent board uebernehmen <task> --abt <abteilung>'
+      );
     }
     return { success: true, data: t };
   });

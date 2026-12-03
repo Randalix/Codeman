@@ -55,6 +55,7 @@ describe('S1: stand with uebernehmen, helpers, letzterEintragVon', () => {
   let dir: string;
   let store: BoardStore;
   let service: BoardService;
+  let twTasks: Record<string, unknown>[] = [];
 
   beforeEach(async () => {
     agentInbox.resetForTests();
@@ -73,22 +74,23 @@ describe('S1: stand with uebernehmen, helpers, letzterEintragVon', () => {
       ctx.sessions.set(id, s as never);
     }
     store = new BoardStore(dir);
+    twTasks = [
+      {
+        uuid: T1,
+        description: 'Kegel-Ringe',
+        project: 'neon.welt',
+        status: 'pending',
+        tags: ['problem'],
+        owner: 'welt-w2',
+      },
+    ];
     const tw = new TwSource({
       loadConfig: () => CFG,
       exec: async () => ({
         code: 0,
         stdout: JSON.stringify({
           ok: true,
-          ergebnis: [
-            {
-              uuid: T1,
-              description: 'Kegel-Ringe',
-              project: 'neon.welt',
-              status: 'pending',
-              tags: ['problem'],
-              owner: 'welt-w2',
-            },
-          ],
+          ergebnis: twTasks,
         }),
         stderr: '',
       }),
@@ -102,6 +104,11 @@ describe('S1: stand with uebernehmen, helpers, letzterEintragVon', () => {
       () => loadProjects(CFG)
     );
     service.msInfo = new MsInfoStore(dir);
+    // as the wiring does: a card's first line lands in the project the board shows it in
+    store.projektFor = (task) => {
+      const c = service.cardNow(task)?.card;
+      return !c ? service.projects().standard : c.projektUnklar ? null : c.projekt;
+    };
     registerBoardRoutes(app, ctx as never, {
       store,
       service,
@@ -337,6 +344,148 @@ describe('S1: stand with uebernehmen, helpers, letzterEintragVon', () => {
     });
     it('a card without any entry of a session has null', async () => {
       expect((await karte()).letzterEintragVon).toBeNull();
+    });
+  });
+
+  describe('uebernehmen (Nachtrag 6/8)', () => {
+    const uebernehmen = (body: unknown, headers: Record<string, string> = as(COORD), task = T1) =>
+      app.inject({ method: 'POST', url: `/api/board/${task}/uebernehmen`, headers, payload: body as never });
+    const kopf = () => store.read(T1).find((e) => e.station === 'karte');
+    const T9 = '9c9c9c9c-9999-4999-8999-000000000009';
+
+    it("the coordination adopts: the head has the import's form and author; the old owner stays the owner; a note says who", async () => {
+      const r = await uebernehmen({ abt: 'welt' });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(kopf()).toMatchObject({
+        autor: { session: 'tw-import' },
+        karte: { titel: 'Kegel-Ringe', abt: 'welt', art: 'task', tw: T1 },
+      });
+      const note = store.read(T1).find((e) => e.station === 'notiz')!;
+      expect(note).toMatchObject({ text: 'übernommen von neon-koord', fremd: 'Übernahme', autor: { session: COORD } });
+      const d = await detail();
+      expect(d.card.owner.name).toBe('welt-w2');
+      expect(d.card.karte).not.toBeNull();
+      // worker X is the owner: his befund is not foreign; the coordination did not become the owner
+      const b = await app.inject({
+        method: 'POST',
+        url: `/api/board/${T1}/eintrag`,
+        headers: as(OWNER),
+        payload: { station: 'befund', text: 'Test grün' },
+      });
+      expect(b.statusCode).toBe(200);
+      expect(
+        store
+          .read(T1)
+          .filter((e) => e.station === 'befund')
+          .at(-1)
+      ).not.toHaveProperty('fremd');
+    });
+    it('afterwards it can be parked and edited like any board card (the old 409 is gone)', async () => {
+      const vorher = await app.inject({
+        method: 'POST',
+        url: `/api/board/${T1}/status`,
+        headers: as(COORD),
+        payload: { wert: 'geparkt', grund: 'später' },
+      });
+      expect(vorher.statusCode).toBe(409);
+      expect(vorher.json().error).toContain('board uebernehmen');
+      await uebernehmen({ abt: 'welt' });
+      const nachher = await app.inject({
+        method: 'POST',
+        url: `/api/board/${T1}/status`,
+        headers: as(COORD),
+        payload: { wert: 'geparkt', grund: 'später' },
+      });
+      expect(nachher.statusCode, nachher.body).toBe(200);
+      expect((await detail()).card.ampel.wert).toBe('geparkt');
+    });
+    it('--parken adopts and parks in one call (two lines in the log)', async () => {
+      const r = await uebernehmen({ abt: 'welt', parken: 'alte Karte, nicht mehr gebraucht' });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.json().data.geparkt).toBe(true);
+      const karte = store.read(T1);
+      expect(karte.filter((e) => e.station === 'status').at(-1)).toMatchObject({
+        status: { wert: 'geparkt', grund: 'alte Karte, nicht mehr gebraucht' },
+      });
+      expect((await detail()).card.ampel.wert).toBe('geparkt');
+    });
+    it('both or none: a bad reason is refused before anything is written', async () => {
+      for (const parken of ['', 'x'.repeat(301), 'a\nb']) {
+        expect((await uebernehmen({ abt: 'welt', parken })).statusCode, parken.slice(0, 5)).toBe(400);
+        expect(kopf()).toBeUndefined();
+      }
+    });
+    it('the lead of the target department may; the lead of another department or another session may not (403)', async () => {
+      expect((await uebernehmen({ abt: 'gameplay' }, as(LEAD))).statusCode).toBe(403);
+      expect((await uebernehmen({ abt: 'welt' }, as(FREMD))).statusCode).toBe(403);
+      expect((await uebernehmen({ abt: 'welt' }, as(OWNER))).statusCode).toBe(403);
+      expect(kopf()).toBeUndefined();
+      expect((await uebernehmen({ abt: 'welt' }, as(LEAD))).statusCode).toBe(200);
+    });
+    it('a second adoption is 409 "schon übernommen"; an unknown card 404; a browser 403', async () => {
+      expect((await uebernehmen({ abt: 'welt' })).statusCode).toBe(200);
+      const zweite = await uebernehmen({ abt: 'welt' });
+      expect(zweite.statusCode).toBe(409);
+      expect(zweite.json().error).toContain('schon übernommen');
+      expect((await uebernehmen({ abt: 'welt' }, as(COORD), 'ffffffff-ffff-4fff-8fff-ffffffffffff')).statusCode).toBe(
+        404
+      );
+      expect((await uebernehmen({ abt: 'welt' }, asUi)).statusCode).toBe(403);
+    });
+    it('K11: an unknown or missing department is a 400', async () => {
+      expect((await uebernehmen({ abt: 'erfunden' })).statusCode).toBe(400);
+      expect((await uebernehmen({})).statusCode).toBe(400);
+      expect((await uebernehmen({ abt: 'Welt Klein' })).statusCode).toBe(400);
+      expect(kopf()).toBeUndefined();
+    });
+    it('--titel replaces the Taskwarrior description; a bad title is 400', async () => {
+      expect((await uebernehmen({ abt: 'welt', titel: 'Kegel ohne Ringe' })).statusCode).toBe(200);
+      expect(kopf()).toMatchObject({ karte: { titel: 'Kegel ohne Ringe' } });
+      expect((await uebernehmen({ abt: 'welt', titel: 'a\nb' })).statusCode).toBe(400);
+    });
+    it('K10: a finished Taskwarrior task is not adopted (409); a waiting one gets the status wartet', async () => {
+      twTasks.push({
+        uuid: T9,
+        description: 'Fertige alte Karte',
+        project: 'neon.welt',
+        status: 'completed',
+        tags: [],
+        owner: 'welt-w2',
+      });
+      const fertig = await uebernehmen({ abt: 'welt' }, as(COORD), T9);
+      expect(fertig.statusCode, fertig.body).toBe(409);
+      expect(fertig.json().error).toMatch(/finished/);
+      expect(store.read(T9)).toHaveLength(0);
+      twTasks[0].status = 'waiting';
+      expect((await uebernehmen({ abt: 'welt' })).statusCode).toBe(200);
+      expect(store.read(T1).find((e) => e.station === 'status')).toMatchObject({
+        status: { wert: 'wartet' },
+        autor: { session: 'tw-import' },
+      });
+    });
+    it('a card without any owner: the one who adopts does not become the owner (the import author is nobody)', async () => {
+      twTasks[0].owner = undefined;
+      expect((await uebernehmen({ abt: 'welt' })).statusCode).toBe(200);
+      const d = await detail();
+      expect(d.card.owner).toBeNull();
+      // the first writer then becomes the owner, as for any ownerless card
+      const b = await app.inject({
+        method: 'POST',
+        url: `/api/board/${T1}/eintrag`,
+        headers: as(FREMD),
+        payload: { station: 'befund', text: 'x' },
+      });
+      expect(b.statusCode).toBe(200);
+      expect(
+        store
+          .read(T1)
+          .filter((e) => e.station === 'befund')
+          .at(-1)
+      ).not.toHaveProperty('fremd');
+    });
+    it('Taskwarrior is not touched: only reads', async () => {
+      await uebernehmen({ abt: 'welt' });
+      expect(store.read(T1).every((e) => e.station !== 'karte' || e.karte?.tw === T1)).toBe(true);
     });
   });
 });

@@ -109,6 +109,8 @@ import { familieDienst, registerBoardFamilieRoutes, type BaumHolder } from './bo
 import { strasseDienst } from './board-strasse-dienst.js';
 import { arbeitDienst } from './board-arbeit-dienst.js';
 import { IMPORT_SESSION } from '../../board/board-comments.js';
+import { IMPORT_AUTOR } from '../../board/board-import.js';
+import { ABT_RE, MAX_GRUND, MAX_KARTE_TITEL, MAX_TAGS, TAG_RE } from '../../board/board-karte.js';
 import { FREMD_MELDUNG, FREMD_STATIONEN, FremdMelder, fremdLabel } from '../../board/board-fremd.js';
 import { abteilungOf } from '../../board/board-projects.js';
 import { MsLookStore } from '../../board/board-ms-look.js';
@@ -1428,6 +1430,153 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     } catch (err) {
       return storeError(err, reply);
     }
+  });
+
+  // S1 (adopt): an old Taskwarrior card without a board head gets one (`board uebernehmen <task> --abt …`). The head has the form AND the
+  // author of the import (`tw-import` = nobody, so the one who adopts does not become the owner); who adopted stands in a visible note
+  // right after. Rights: the project's coordination or the lead of the target department. Taskwarrior is not touched. `parken` writes
+  // the head and the parking as lines of one call with no await between (both or none: the reason is checked first).
+  app.post('/api/board/:task/uebernehmen', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'adopting a card comes from a Codeman session (codeman agent board uebernehmen)'
+      );
+    }
+    const b = (req.body ?? {}) as { abt?: unknown; titel?: unknown; parken?: unknown };
+    const abt = typeof b.abt === 'string' ? b.abt.trim() : '';
+    if (!ABT_RE.test(abt)) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        'abt: the department of the card (a-z, 0-9, _ or -), required'
+      );
+    }
+    let titel: string | null = null;
+    if (b.titel !== undefined) {
+      const t = typeof b.titel === 'string' ? b.titel.trim() : '';
+      if (!t || t.length > MAX_KARTE_TITEL || /[\n\r\t]/.test(t)) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, `titel: one line, 1-${MAX_KARTE_TITEL} characters`);
+      }
+      titel = t;
+    }
+    let parken: string | null = null;
+    if (b.parken !== undefined) {
+      const g = typeof b.parken === 'string' ? b.parken.trim() : '';
+      if (!g || g.length > MAX_GRUND || /[\n\r\t]/.test(g)) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          `parken: the reason, one line, 1-${MAX_GRUND} characters`
+        );
+      }
+      parken = g;
+    }
+    const r = await deps.service.resolveForWrite(typed);
+    const det = 'task' in r ? await deps.service.detail(r.task) : r;
+    if (!('card' in det)) {
+      const e = resolveError(det as Exclude<ResolveResult, { task: string }>);
+      reply.code(e.code);
+      return e.body;
+    }
+    const card = det.card;
+    if (card.karte) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'schon übernommen: the card has its board head');
+    }
+    if (card.twStatus === 'completed' || card.twStatus === 'deleted') {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        'this Taskwarrior task is finished: the import keeps such cards read only, they are not adopted'
+      );
+    }
+    const projekt = deps.service.projects().list.find((x) => x.key === card.projekt);
+    if (projekt?.abteilungen.length && !projekt.abteilungen.includes(abt)) {
+      reply.code(400);
+      return createErrorResponse(
+        ApiErrorCode.INVALID_INPUT,
+        `abt "${abt}" is not a department of ${card.projekt} (${projekt.abteilungen.join(', ')})`
+      );
+    }
+    if (
+      !deps.service.istKoordinator(card.projekt, from) &&
+      !deps.service.istLeitungDerAbteilung(card.projekt, abt, from)
+    ) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        `adopting: the coordination of ${card.projekt} or the lead of ${abt} (${deps.service.abteilungsLeitungOf(card.projekt, abt)?.name ?? 'none running'})`
+      );
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    const wer = session?.name ?? from.slice(0, 8);
+    const tags = [...new Set(card.tags)].filter((x) => TAG_RE.test(x)).slice(0, MAX_TAGS);
+    try {
+      // From here on no await: the head, the owner, the note and (optionally) the parking are all written or the call failed before.
+      deps.store.append({
+        task: card.task,
+        station: 'karte',
+        text: 'Übernommen: Board-Kopf nachträglich angelegt',
+        autor: IMPORT_AUTOR,
+        karte: { titel: titel ?? card.title, abt, art: 'task', tw: card.task, ...(tags.length ? { tags } : {}) },
+      });
+      if (card.owner)
+        deps.store.append({
+          task: card.task,
+          station: 'zustaendig',
+          text: `Zuständig: ${card.owner.name}`,
+          autor: IMPORT_AUTOR,
+          zustaendig: { session: card.owner.session?.id ?? null, name: card.owner.name.slice(0, 80) },
+        });
+      // Taskwarrior's own state through the import's mapping: a waiting task waits; nothing else is invented.
+      if (card.twStatus === 'waiting')
+        deps.store.append({
+          task: card.task,
+          station: 'status',
+          text: 'wartet (aus Taskwarrior)',
+          autor: IMPORT_AUTOR,
+          status: { wert: 'wartet', grund: 'wartet (aus Taskwarrior)' },
+        });
+      deps.store.append({
+        task: card.task,
+        station: 'notiz',
+        text: `übernommen von ${wer}`,
+        fremd: 'Übernahme',
+        autor: { session: from, name: wer, ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}) },
+      });
+      if (parken)
+        deps.store.append({
+          task: card.task,
+          station: 'status',
+          text: parken,
+          autor: { session: from, name: wer, ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}) },
+          status: { wert: 'geparkt', grund: parken },
+        });
+    } catch (err) {
+      return storeError(err, reply);
+    }
+    ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+    return {
+      success: true,
+      data: {
+        task: card.task,
+        abt,
+        titel: titel ?? card.title,
+        geparkt: !!parken,
+        ...(card.projektUnklar
+          ? { hinweis: 'the card lies in the folder _ohne: move it with `board projekt <task> <projekt>`' }
+          : {}),
+      },
+    };
   });
 
   app.post('/api/board/:task/stand', async (req, reply) => {

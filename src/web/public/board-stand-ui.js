@@ -232,7 +232,7 @@ Object.assign(CodemanApp.prototype, {
     titel.type = 'button';
     titel.onclick = () => ctx.app._boardPunktZurKarte?.(k.task);
     kopf.append(titel, boardAmpelEl(k.ampel));
-    if (k.owner && ctx.app._boardAgentEl) kopf.append(ctx.app._boardAgentEl(k.owner));
+    if (k.owner && ctx.app._boardAgentEl) kopf.append(ctx.app._boardAgentEl(k.owner, { knopf: true }));
     li.append(kopf);
     const herkunft = boardArbeitHerkunft(k);
     if (herkunft) li.append(boardEl('p', 'pb-note pb-arbeit-herkunft', herkunft));

@@ -12,6 +12,7 @@ import {
   agentBoardLs,
   agentBoardShow,
   agentBoardStandKurz,
+  agentBoardUebernehmen,
   BOARD_EXIT,
   istKartenId,
   registerBoardCommands,
@@ -336,5 +337,89 @@ describe('ls: full cards', () => {
     const y = fake({ karten: [card(2)] });
     await agentBoardLs(y.d);
     expect(y.out.join('\n')).not.toContain('Stand voll');
+  });
+});
+
+describe('uebernehmen (Nachtrag 6/8, CLI)', () => {
+  const antwort = (status: number, json: unknown) => async (_c: unknown, o: RequestOptions) => {
+    calls.push(o);
+    return { status, text: '', json: json as never };
+  };
+  const calls: RequestOptions[] = [];
+  const deps = (reply: ReturnType<typeof antwort>, json = false) => {
+    calls.length = 0;
+    const out: string[] = [];
+    const err: string[] = [];
+    const d: AgentDeps = {
+      ctx: { apiUrl: 'http://localhost:1', selfId: ICH },
+      json,
+      now: () => NOW,
+      io: { out: (l) => out.push(l), err: (l) => err.push(l) },
+      request: reply as never,
+    };
+    return { d, out, err };
+  };
+  const ok = { success: true, data: { task: U(1), abt: 'welt', titel: 'Kegel-Ringe', geparkt: false } };
+
+  it("sends abt, titel and parken to the card's route; one hit, nothing else", async () => {
+    const x = deps(antwort(200, { ...ok, data: { ...ok.data, geparkt: true } }));
+    expect(await agentBoardUebernehmen(x.d, { task: U(1), abt: 'welt', titel: 'Neu', parken: 'alt' })).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      path: `/api/board/${U(1)}/uebernehmen`,
+      body: { abt: 'welt', titel: 'Neu', parken: 'alt' },
+    });
+    expect(x.out[0]).toContain('übernommen');
+    expect(x.out[0]).toContain('geparkt');
+  });
+  it('without the optional fields only abt goes; --json passes the answer through', async () => {
+    const x = deps(antwort(200, ok), true);
+    await agentBoardUebernehmen(x.d, { task: U(1), abt: 'welt' });
+    expect(calls[0].body).toEqual({ abt: 'welt' });
+    expect(JSON.parse(x.out.join(''))).toMatchObject({ task: U(1), abt: 'welt' });
+  });
+  it('the server\'s refusals stay refusals (403, 409, 400) and 404 is "unknown"', async () => {
+    for (const [status, code] of [
+      [403, BOARD_EXIT.refused],
+      [409, BOARD_EXIT.refused],
+      [400, BOARD_EXIT.refused],
+      [404, BOARD_EXIT.unknown],
+    ] as const) {
+      const x = deps(antwort(status, { success: false, error: 'nein' }));
+      expect(await agentBoardUebernehmen(x.d, { task: U(1), abt: 'welt' }), String(status)).toBe(code);
+    }
+  });
+  it('an empty --abt is refused before any request', async () => {
+    const x = deps(antwort(200, ok));
+    expect(await agentBoardUebernehmen(x.d, { task: U(1), abt: ' ' })).toBe(BOARD_EXIT.refused);
+    expect(calls).toHaveLength(0);
+  });
+  it('the verb is registered and --abt is required', () => {
+    const agent = new Command();
+    registerBoardCommands(agent, async () => {});
+    const v = agent.commands.find((c) => c.name() === 'board')!.commands.find((c) => c.name() === 'uebernehmen')!;
+    expect(v.options.find((o) => o.long === '--abt')!.required).toBe(true);
+    expect(v.options.map((o) => o.long)).toEqual(['--abt', '--titel', '--parken', '--json']);
+  });
+  it('`show` of a card without a board head names the way out; with a head or a plan it does not', async () => {
+    const mk = (karte: unknown, plan?: unknown) =>
+      fake({
+        detail: {
+          card: card(1, { karte, ...(plan ? { plan } : {}) }),
+          flow: { nodes: [], notes: [] },
+          kommentare: [],
+          entscheidungen: [],
+        },
+      });
+    const ohne = mk(null);
+    await agentBoardShow(ohne.d, U(1));
+    expect(ohne.out.join('\n')).toContain(
+      `ohne Board-Kopf – codeman agent board uebernehmen ${U(1).slice(0, 8)} --abt <abteilung>`
+    );
+    for (const x of [mk({ status: 'aktiv' }), mk(null, { an: null }), mk(undefined)]) {
+      await agentBoardShow(x.d, U(1));
+      expect(x.out.join('\n')).not.toContain('ohne Board-Kopf');
+    }
   });
 });
