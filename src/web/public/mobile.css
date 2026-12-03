@@ -593,6 +593,8 @@ html.mobile-init .file-browser-panel {
   .btn-icon-header.btn-session-manager,
   /* Edit history: a desktop panel; phones never show the button (opt-in, default OFF anyway). */
   .btn-icon-header.btn-edit-history,
+  /* Plan Board (default ON since C-2): the phone header stays as it was; /board and push open the board all the same. */
+  .btn-icon-header.btn-problem-board,
   /* Approvals bell: phones answer from the overview's NEEDS YOU rows instead
      (inline approve/deny in mobile-overview.js); the bell would only crowd the
      header it was designed to stay out of. */

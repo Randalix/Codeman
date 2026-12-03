@@ -79,6 +79,8 @@ describe('board address', () => {
       app._board = { open: true };
     };
     const chip = doc.getElementById('appSettingsShowProblemBoard') as HTMLInputElement;
+    // Default ON: "off" is saved only by an explicit '0' (the test used to rely on "no entry = off").
+    win.localStorage.setItem('codeman-board-enabled', '0');
     app._boardAusAdresse();
     expect(chip.checked).toBe(false);
     expect(chip.closest('label')!.title).toContain('über /board geöffnet');
@@ -86,6 +88,22 @@ describe('board address', () => {
     expect(chip.checked).toBe(true);
     expect(chip.closest('label')!.title).toBe('');
     expect(win.localStorage.getItem('codeman-board-enabled')).toBe('1');
+  });
+
+  it('K3 (default ON): /board without a saved entry shows no hint and the chip is ticked', () => {
+    const { win } = boot('http://localhost/board');
+    const doc = win.document;
+    doc.body.innerHTML = '<label><input type="checkbox" id="appSettingsShowProblemBoard"></label>';
+    const app = Object.create(win.__App.prototype);
+    app._boardRefreshBtnTitle = () => {};
+    app.closeBoard = () => {};
+    app.openBoard = () => {
+      app._board = { open: true };
+    };
+    const chip = doc.getElementById('appSettingsShowProblemBoard') as HTMLInputElement;
+    app._boardAusAdresse();
+    expect(chip.checked).toBe(true);
+    expect(chip.closest('label')!.title).toBe('');
   });
 
   it('an unknown project in the address is ignored; / never opens the board', () => {

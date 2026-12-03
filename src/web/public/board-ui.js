@@ -3,8 +3,10 @@
  * problem (Taskwarrior tag `problem`) as a flow Ursache → Befund → Fix → Beleg → Abnahme, after
  * the prototype Joe approved (board-workflow/prototyp/problem-board.html).
  *
- * OPTIONAL and per-device: localStorage `codeman-board-enabled` (App Settings → Header chip
- * "Problem board"), default OFF. While off, the header button is hidden and nothing is fetched.
+ * Per-device switch: localStorage `codeman-board-enabled` (App Settings → Header chip "Problem board"), default ON: no entry
+ * means on, only an explicit '0' (the chip switched off) keeps it off; blocked storage means on. While off, the header button is
+ * hidden and nothing is fetched. Phones never show the header button (mobile.css); /board and push open the board all the same.
+ * Note: with no entry the chord Alt+Shift+P is taken by the board everywhere and no longer reaches the terminal.
  *
  * Reads only when it is open: `GET /api/board` and `GET /api/board/:task` on open, on a manual
  * reload, and (debounced) on the SSE event `board:updated`. No poll: the server's Taskwarrior
@@ -396,9 +398,10 @@ Object.assign(CodemanApp.prototype, {
 
   isBoardEnabled() {
     try {
-      return localStorage.getItem(BOARD_ENABLED_KEY) === '1';
+      // Default ON (Joe's rule "feature switches default on"): only an explicit '0' is off.
+      return localStorage.getItem(BOARD_ENABLED_KEY) !== '0';
     } catch {
-      return false;
+      return true;
     }
   },
 
