@@ -68,6 +68,27 @@ type WriteVerb = (typeof WRITE_VERBS)[number];
 
 type Run = (json: boolean, verb: (deps: AgentDeps) => Promise<number>) => Promise<void>;
 
+/** S2: a slot as the server delivers it (the server resolved the flags with its own clock). */
+export interface SlotRow {
+  slot: string;
+  von: string;
+  bis: string;
+  wer: string;
+  was: string;
+  ort: string;
+  sha?: string;
+  status: string;
+  zeile: string;
+  ueberzogen: boolean;
+  ueberfaellig: boolean;
+}
+
+/** One line of a slot for `board show` and `board slot`: id, the line, the status, and what the server flagged. */
+export function slotLine(sl: SlotRow): string {
+  const marke = sl.ueberzogen ? ' – überzogen' : sl.ueberfaellig ? ' – überfällig' : '';
+  return `  slot ${sl.slot.slice(0, 8)} ${sl.zeile} [${sl.status}]${sl.sha ? ` ${sl.sha.slice(0, 8)}` : ''}${marke}`;
+}
+
 interface CardRow {
   task: string;
   title: string;
@@ -94,6 +115,9 @@ interface CardRow {
   /** S1: the names that may help write the card's progress line, and the running sessions they mean. */
   helfer?: string[];
   helferSessions?: string[];
+  /** S2: the one slot a list shows for the card (absent on an older server). */
+  slot?: SlotRow | null;
+  ruhend?: boolean;
 }
 
 /** What the server's `standAnzeige` gives (board-stand.ts); the list carries `zeile` only. */
@@ -419,6 +443,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
     flow: { nodes: FlowNodeRow[]; notes: unknown[] };
     kommentare?: KommentarRow[];
     entscheidungen?: EntscheidungRow[];
+    slots?: SlotRow[];
   };
   if (deps.json) {
     deps.io.out(JSON.stringify(data, null, 2));
@@ -435,6 +460,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   if (lose) out(deps, lose);
   if (c.entscheidungenOffen) out(deps, `  ${c.entscheidungenOffen} Entscheidung(en) warten auf Joe`);
   if (c.helfer?.length) out(deps, `  helfer: ${c.helfer.join(', ')}`);
+  for (const sl of data.slots ?? []) out(deps, slotLine(sl));
   // S1: an old Taskwarrior card has no board head: it can be neither edited nor parked until someone adopts it.
   if (c.karte === null && !c.plan)
     out(deps, `  ohne Board-Kopf – codeman agent board uebernehmen ${c.task.slice(0, 8)} --abt <abteilung>`);
@@ -2876,6 +2902,98 @@ export async function agentBoardHelfer(
   return BOARD_EXIT.ok;
 }
 
+/**
+ * `board slot <karte> [neu|<slot-id>] …` (S2): without an id it lists the card's slots of today and the open ones; `neu` makes one
+ * (`--zeit`, `--wer`, `--was`, `--ort` required); an id (a unique prefix of 8+ characters) changes one (at least one change). The CLI
+ * sends `zeit`, `datum`, `morgen` as typed: the SERVER resolves them (K2, K13). Rights: the coordination and the lead of qa.
+ */
+export interface SlotOpts {
+  task: string;
+  id?: string;
+  zeit?: string;
+  datum?: string;
+  morgen?: boolean;
+  wer?: string;
+  was?: string;
+  ort?: string;
+  sha?: string;
+  status?: string;
+}
+
+export async function agentBoardSlot(deps: AgentDeps, o: SlotOpts): Promise<number> {
+  const task = encodeURIComponent(o.task.trim());
+  const usage = (m: string) => failWith(deps, m, 2);
+  if (o.datum !== undefined && o.morgen) return usage('slot: --datum und --morgen zugleich geht nicht');
+  const felder: Record<string, unknown> = {};
+  if (o.zeit !== undefined) felder.zeit = o.zeit;
+  if (o.datum !== undefined) felder.datum = o.datum;
+  if (o.morgen) felder.morgen = true;
+  if (o.wer !== undefined) felder.wer = o.wer.trim();
+  if (o.was !== undefined) felder.was = o.was;
+  if (o.ort !== undefined) felder.ort = o.ort;
+  if (o.sha !== undefined) felder.sha = o.sha === '-' ? null : o.sha;
+  if (o.status !== undefined) felder.status = o.status;
+  const neu = o.id === 'neu';
+  if (o.id === undefined) {
+    if (Object.keys(felder).length)
+      return usage('slot: ohne <slot-id> oder `neu` ändert der Befehl nichts; die Liste braucht keine Optionen');
+    const res = await deps.request(deps.ctx, { method: 'GET', path: `/api/board/${task}` });
+    if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+    const slots = (res.json.data as { slots?: SlotRow[] }).slots ?? [];
+    if (deps.json) {
+      deps.io.out(JSON.stringify(slots));
+      return BOARD_EXIT.ok;
+    }
+    if (!slots.length) out(deps, '(keine Slots)');
+    for (const sl of slots) out(deps, slotLine(sl));
+    return BOARD_EXIT.ok;
+  }
+  let body: Record<string, unknown>;
+  if (neu) {
+    for (const k of ['zeit', 'wer', 'was', 'ort'] as const)
+      if (felder[k] === undefined)
+        return usage(`slot neu: --${k === 'zeit' ? 'zeit HH:MM-HH:MM' : `${k} <${k}>`} fehlt`);
+    body = { neu: felder };
+  } else {
+    if (!Object.keys(felder).length)
+      return usage('slot: mindestens eine Änderung (--zeit, --datum, --morgen, --status, --wer, --was, --ort, --sha)');
+    // A unique prefix of 8+ characters names the slot (as for cards); the full id passes through.
+    let id = o.id;
+    if (!/^[0-9a-f-]{8,}$/i.test(id))
+      return usage('slot: die Slot-Id ist ein eindeutiger Anfang (mindestens 8 Zeichen) oder `neu`');
+    if (id.length < 36) {
+      const res = await deps.request(deps.ctx, { method: 'GET', path: `/api/board/${task}` });
+      if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+      const hits = ((res.json.data as { slots?: SlotRow[] }).slots ?? []).filter((x) =>
+        x.slot.startsWith(id.toLowerCase())
+      );
+      if (hits.length !== 1)
+        return failWith(
+          deps,
+          hits.length
+            ? `slot: die Id "${id}" ist nicht eindeutig (${hits.map((x) => x.slot.slice(0, 12)).join(', ')})`
+            : `slot: keinen Slot mit dieser Id gefunden (\`board slot ${o.task}\` listet sie)`,
+          hits.length ? BOARD_EXIT.refused : BOARD_EXIT.unknown
+        );
+      id = hits[0].slot;
+    }
+    body = { slot: id, aenderung: felder };
+  }
+  const res = await deps.request(deps.ctx, { method: 'POST', path: `/api/board/${task}/slot`, body });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { task: string; slot: SlotRow; hinweis?: string };
+  if (deps.json) {
+    deps.io.out(
+      JSON.stringify(neu ? { task: d.task, slot: d.slot.slot, ...(d.hinweis ? { hinweis: d.hinweis } : {}) } : d)
+    );
+    return BOARD_EXIT.ok;
+  }
+  if (neu) out(deps, d.slot.slot);
+  else out(deps, `ok ${slotLine(d.slot).trim()}`);
+  if (d.hinweis) deps.io.err(`Hinweis: ${d.hinweis}`);
+  return BOARD_EXIT.ok;
+}
+
 export async function agentBoardStand(
   deps: AgentDeps,
   o: { task: string; fertig?: string; laeuft?: string; naechstes?: string; wartet?: string }
@@ -3818,6 +3936,25 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .action((karte: string, wer: string, opts: { weg?: boolean; json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardHelfer(deps, { task: karte, wer, weg: opts.weg }))
     );
+
+  board
+    .command('slot <karte> [slot]')
+    .description(
+      'Slots einer Karte: eine geplante Arbeit auf einer Maschine ("Huff 14:47–15:04 build"). `slot <karte>` listet die Slots von heute und die offenen. `slot <karte> neu --zeit HH:MM-HH:MM [--datum JJJJ-MM-TT | --morgen] --wer <session> --was <kurzwort> --ort <Huff|Pixel|FP4|Gringotts> [--sha <hex>]` legt einen an und gibt die Slot-Id aus. `slot <karte> <slot-id> [--zeit …] [--datum …|--morgen] [--status geplant|laeuft|fertig|entfallen] [--wer …] [--was …] [--ort …] [--sha <hex>|-]` ändert einen (Anfang der Id ab 8 Zeichen; mindestens eine Änderung). Uhrzeiten sind Berliner Zeit; ein Ende vor dem Anfang endet am Folgetag. Setzen dürfen NUR die Koordination und die Leitung der QA. Ein Slot ändert weder Stand noch Besitzer noch Aktivität der Karte'
+    )
+    .option('--zeit <HH:MM-HH:MM>', 'Anfang und Ende (Berliner Zeit)')
+    .option('--datum <JJJJ-MM-TT>', 'Der Tag (Vorgabe: heute; beim Ändern der bisherige)')
+    .option('--morgen', 'Der Tag ist morgen')
+    .option('--wer <session>', 'Die Worker-Session, die es ausführt (Name oder Id)')
+    .option('--was <kurzwort>', 'Ein Kurzwort, 1–24 Zeichen (z. B. build)')
+    .option('--ort <ort>', 'Huff, Pixel, FP4 oder Gringotts')
+    .option('--sha <hex>', 'Commit (7–40 Hex-Zeichen); `-` entfernt ihn')
+    .option('--status <status>', 'geplant, laeuft, fertig oder entfallen')
+    .option('--json', 'Maschinenlesbare Ausgabe')
+    .action((karte: string, slot: string | undefined, opts: Omit<SlotOpts, 'task' | 'id'> & { json?: boolean }) => {
+      const { json, ...rest } = opts;
+      return run(Boolean(json), (deps) => agentBoardSlot(deps, { task: karte, id: slot, ...rest }));
+    });
 
   board
     .command('titel <task> <text...>')

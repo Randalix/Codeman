@@ -58,6 +58,11 @@ import {
   helferNameOk,
   helferVon,
   HELFER_STATION,
+  SLOT_STATION,
+  SLOT_ORTE,
+  UUID_RE,
+  normalizeSlotZeile,
+  type SlotZeile,
   MAX_HELFER_JE_KARTE,
   STAND_FELDER,
   type StandFeld,
@@ -113,6 +118,8 @@ import { IMPORT_AUTOR } from '../../board/board-import.js';
 import { ABT_RE, MAX_GRUND, MAX_KARTE_TITEL, MAX_TAGS, TAG_RE } from '../../board/board-karte.js';
 import { FREMD_MELDUNG, FREMD_STATIONEN, FremdMelder, fremdLabel } from '../../board/board-fremd.js';
 import { abteilungOf } from '../../board/board-projects.js';
+import { foldSlots, slotAnsicht, slotZeile, slotZeitAufloesen } from '../../board/board-slot.js';
+import { datumVon, uhrzeit } from '../../board/board-zeit.js';
 import { MsLookStore } from '../../board/board-ms-look.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { MsPending } from '../../board/board-ms-pending.js';
@@ -336,6 +343,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
   app.get('/api/board', async (): Promise<ApiResponse<BoardList>> => {
     return { success: true, data: await deps.service.list() };
   });
+
+  // S2c: the timeline "Heute" (dev, device, Joe): read only, from the cards `GET /api/board` lists, at most 200, newest on top.
+  app.get('/api/board/heute', async () => ({ success: true, data: await deps.service.heute() }));
 
   app.get('/api/board/:task', async (req, reply): Promise<ApiResponse<BoardDetail>> => {
     const { task } = req.params as { task: string };
@@ -1430,6 +1440,170 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     } catch (err) {
       return storeError(err, reply);
     }
+  });
+
+  // S2 (slot): a planned stretch of work on a machine ("Huff 14:47-15:04 build"). `{ neu: {...} }` makes one, `{ slot, aenderung: {...} }`
+  // changes one (a line per change, the newest wins per field). Rights: the COORDINATION of the project and the lead of the department
+  // `qa` (on cards of every department); nobody else (not the owner, not a helper, not a session that is only named qa-…). The writer
+  // is the resolved session, never a body field. The SERVER turns `zeit`/`datum`/`morgen` into two instants in Berlin. A slot is
+  // planning only: no flow node, no owner, no activity (board-slot.ts).
+  app.post('/api/board/:task/slot', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'slots come from a Codeman session (codeman agent board slot)'
+      );
+    }
+    const bad = (msg: string) => {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, msg);
+    };
+    const body = (req.body ?? {}) as { neu?: unknown; slot?: unknown; aenderung?: unknown };
+    const istObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+    const neu = body.neu !== undefined;
+    if (neu === (body.slot !== undefined || body.aenderung !== undefined))
+      return bad('slot: either { neu: {...} } or { slot: <id>, aenderung: {...} }');
+    const felder = neu ? body.neu : body.aenderung;
+    if (!istObj(felder)) return bad(neu ? 'neu must be an object' : 'aenderung must be an object');
+    if (!neu && (typeof body.slot !== 'string' || !UUID_RE.test(body.slot)))
+      return bad('slot: the id of the slot (a uuid)');
+    const ERLAUBT = ['zeit', 'datum', 'morgen', 'wer', 'was', 'ort', 'sha', 'status'];
+    for (const k of Object.keys(felder)) if (!ERLAUBT.includes(k)) return bad(`slot: unknown field ${k}`);
+    const r = await deps.service.resolveForWrite(typed);
+    const det = 'task' in r ? await deps.service.detail(r.task) : r;
+    if (!('card' in det)) {
+      const e = resolveError(det as Exclude<ResolveResult, { task: string }>);
+      reply.code(e.code);
+      return e.body;
+    }
+    const card = det.card;
+    if (
+      !deps.service.istKoordinator(card.projekt, from) &&
+      !deps.service.istLeitungDerAbteilung(card.projekt, 'qa', from)
+    ) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        `slots are set by the coordination of ${card.projekt} or the lead of the department qa`
+      );
+    }
+    const alle = foldSlots(deps.store.read(card.task));
+    const alt = neu ? null : (alle.find((x) => x.slot === body.slot) ?? null);
+    if (!neu && !alt) {
+      reply.code(404);
+      return createErrorResponse(
+        ApiErrorCode.NOT_FOUND,
+        'no slot with this id on this card (board slot <card> lists them)'
+      );
+    }
+    const zeile: Record<string, unknown> = { slot: neu ? randomUUID() : alt!.slot };
+    // Time: `zeit` (+ `datum` or `morgen`); `datum`/`morgen` alone move a slot to that day and keep its times of day.
+    const hatZeit = felder.zeit !== undefined;
+    const hatTag = felder.datum !== undefined || felder.morgen !== undefined;
+    if (neu && !hatZeit) return bad('zeit: HH:MM-HH:MM is required');
+    if (hatZeit || hatTag) {
+      let zeit = felder.zeit;
+      let heute: string | null = null;
+      if (!hatZeit && alt) {
+        zeit = `${uhrzeit(Date.parse(alt.von))}-${uhrzeit(Date.parse(alt.bis))}`;
+      } else if (alt) heute = datumVon(Date.parse(alt.von));
+      const z = slotZeitAufloesen({ zeit, datum: felder.datum, morgen: felder.morgen }, Date.now(), heute);
+      if ('error' in z) return bad(z.error);
+      zeile.von = z.von;
+      zeile.bis = z.bis;
+    }
+    let werName: string | null = null;
+    if (felder.wer !== undefined || neu) {
+      if (typeof felder.wer !== 'string' || !felder.wer.trim())
+        return bad('wer: the session that does the work (name or id)');
+      let name = felder.wer.trim();
+      // An id (prefix) is turned into the session's current name, as for helpers; an ambiguous name never works.
+      if (!helferNameOk(name)) return bad('wer: a session name (one line, at most 64 characters)');
+      const byId = [...ctx.sessions.values()].filter((x) => String(x.id).toLowerCase().startsWith(name.toLowerCase()));
+      if (name.length >= 8 && /^[0-9a-f-]+$/i.test(name) && byId.length === 1)
+        name = String(byId[0].name ?? '').trim() || name;
+      if (deps.service.rolleAmbig(name))
+        return bad(`wer: the name "${name}" belongs to more than one running session (rename one of them)`);
+      zeile.wer = name;
+      werName = name;
+    }
+    if (neu && typeof felder.was !== 'string') return bad('was: a short word (1-24 characters), required');
+    if (felder.was !== undefined || neu) zeile.was = felder.was;
+    if (felder.ort !== undefined || neu) {
+      if (typeof felder.ort !== 'string' || !(SLOT_ORTE as readonly string[]).includes(felder.ort))
+        return bad(`ort: one of ${SLOT_ORTE.join(', ')}`);
+      zeile.ort = felder.ort;
+    }
+    if (felder.sha !== undefined) zeile.sha = felder.sha;
+    if (felder.status !== undefined) zeile.status = felder.status;
+    else if (neu) zeile.status = 'geplant';
+    if (!neu && Object.keys(zeile).length < 2) return bad('slot: nothing to change');
+    const n = normalizeSlotZeile(zeile);
+    if ('error' in n) return bad(n.error);
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const session = ctx.sessions.get(from);
+    // D5': foreign to the owner = marked (the same rule as an entry on the card).
+    let fremd: string | undefined;
+    if (hatOwner(deps, card) && !istOwnerDerKarte(deps, card, from)) {
+      const p = deps.service.projects().list.find((x) => x.key === card.projekt);
+      const abt = p ? abteilungOf(p, { id: from, name: session?.name ?? '' }) : null;
+      fremd = fremdLabel(deps.service.istKoordinator(card.projekt, from) ? 'koordination' : 'andere', abt);
+    }
+    try {
+      const alsText = (z: SlotZeile) =>
+        neu
+          ? `Slot: ${z.ort} ${z.was} (${z.wer})`
+          : `Slot geändert: ${Object.keys(z)
+              .filter((k) => k !== 'slot')
+              .join(', ')}`;
+      deps.store.append({
+        task: card.task,
+        station: SLOT_STATION,
+        text: alsText(n),
+        slot: n,
+        ...(fremd ? { fremd } : {}),
+        autor: {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+    } catch (err) {
+      return storeError(err, reply);
+    }
+    const neuStand = foldSlots(deps.store.read(card.task)).find((x) => x.slot === n.slot)!;
+    // The mailbox: the owner and the doer hear of a new slot and of a change of time, status or doer (bundled per writer and card, K10).
+    // The doer's name is resolved when sending; one that cannot be found or is ambiguous gets no line, and the answer says so (K9).
+    let hinweis: string | undefined;
+    const meldet = neu || n.von !== undefined || n.bis !== undefined || n.status !== undefined || werName !== null;
+    if (meldet && fremdMelder.nimm(from, card.task)) {
+      const empfaenger = new Set<string>();
+      if (card.owner?.session?.id) empfaenger.add(card.owner.session.id);
+      const wer = werName ?? neuStand.wer;
+      const treffer = [...ctx.sessions.values()].filter(
+        (x) => String(x.name ?? '').toLowerCase() === wer.toLowerCase()
+      );
+      if (treffer.length === 1) empfaenger.add(String(treffer[0].id));
+      else
+        hinweis = treffer.length
+          ? `wer "${wer}" is ambiguous: no mailbox line to it`
+          : `wer "${wer}" is not a running session: no mailbox line to it`;
+      empfaenger.delete(from);
+      const titel = (card.titelJoe?.text ?? card.title).slice(0, 80);
+      const text = `[Board] Slot ${neu ? 'neu' : 'geändert'} auf „${titel}“ (${card.task.slice(0, 8)}): ${slotZeile(neuStand)} · ${neuStand.status}. Ansehen: codeman agent board slot ${card.task.slice(0, 8)}.`;
+      for (const to of empfaenger) postTo(to, text, deps);
+    }
+    return {
+      success: true,
+      data: { task: card.task, slot: slotAnsicht(neuStand, Date.now()), ...(hinweis ? { hinweis } : {}) },
+    };
   });
 
   // S1 (adopt): an old Taskwarrior card without a board head gets one (`board uebernehmen <task> --abt …`). The head has the form AND the

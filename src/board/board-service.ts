@@ -15,9 +15,12 @@
 import type { BoardEntry, BoardStore } from './board-store.js';
 import { deriveDecisions, gehandeltNach, openDecisions, type BoardEntscheidung } from './board-decisions.js';
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
-import { NO_FLOW_STATION_SET, UUID_RE, helferVon } from './board-store.js';
+import { NO_FLOW_STATION_SET, SLOT_STATION, UUID_RE, helferVon } from './board-store.js';
+import { heuteEintraege, type HeuteEintrag } from './board-heute.js';
+import { tagesanfang } from './board-zeit.js';
+import { foldSlots, slotAnzeige, slotsDesTages, type SlotAnsicht } from './board-slot.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
-import { arbeitsAmpel, neuesterStand, standAnzeige, type Ampel, type StandAnzeige } from './board-stand.js';
+import { arbeitsAmpel, neuesterStand, ruhtKarte, standAnzeige, type Ampel, type StandAnzeige } from './board-stand.js';
 import { deriveFlow, pruefStand, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
@@ -107,6 +110,10 @@ export interface BoardCard {
   /** S1: the names that may help write the card's progress line (board helfer), and the running sessions they mean (unambiguous ones only). */
   helfer: string[];
   helferSessions: string[];
+  /** S2: in work, not stuck, and 4 h of DAY time (8-22 h Berlin) without activity (board-stand.ts `ruhtKarte`); the server decides, with its own clock. */
+  ruhend: boolean;
+  /** S2: the one slot the lists show for this card (a running one, else the next planned one), or null (board-slot.ts). */
+  slot: SlotAnsicht | null;
   /** What waits for Joe: the open approval request or the oldest open decision (its question). */
   wartet: {
     art: 'abnahme' | 'entscheidung';
@@ -170,6 +177,8 @@ export interface BoardDetail {
   flow: Flow;
   kommentare: BoardKommentar[];
   entscheidungen: BoardEntscheidung[];
+  /** S2: the card's slots of today and the open ones (board-slot.ts `slotsDesTages`). */
+  slots: SlotAnsicht[];
 }
 
 export type ResolveResult =
@@ -594,6 +603,12 @@ export class BoardService {
     const folderKey = folder && ps.list.some((p) => p.key === folder) ? folder : null;
     const projekt =
       movedKey ?? folderKey ?? (fromTw && !fromTw.unklar ? fromTw.key : (planKey ?? fromTw?.key ?? ps.standard));
+    const ampel = arbeitsAmpel({
+      status: karte?.status ?? null,
+      tags: [...(karte?.tags ?? []), ...(tw?.tags ?? [])],
+      category,
+      wartetAufJoe: !!wartet,
+    });
     return {
       task,
       // A plan's title is Joe's; an agent's --titel never replaces it.
@@ -651,12 +666,9 @@ export class BoardService {
       letzterEintragVon: letzterEintragVon(all),
       helfer: helferNamen,
       helferSessions: helferNamen.flatMap((n) => matchRolle(n, this.sessions())?.id ?? []),
-      ampel: arbeitsAmpel({
-        status: karte?.status ?? null,
-        tags: [...(karte?.tags ?? []), ...(tw?.tags ?? [])],
-        category,
-        wartetAufJoe: !!wartet,
-      }),
+      ampel,
+      ruhend: ruhtKarte(ampel, category, lastActivity, this.now()),
+      slot: slotAnzeige(foldSlots(all), this.now()),
       standAnzeige: standAnzeige({
         entries: all,
         status: karte?.status ?? null,
@@ -729,6 +741,20 @@ export class BoardService {
       standard: this.projects().standard,
       erledigtTw,
     };
+  }
+
+  /**
+   * S2c: the timeline "Heute" over the SAME card set `list()` shows (finished imported cards are history, not in it). Only cards with
+   * activity since 0:00 Berlin can hold an entry of today (every station read here counts as activity), so only those are read.
+   */
+  async heute(): Promise<{ von: string; eintraege: HeuteEintrag[] }> {
+    const { cards: all } = await this.allCards();
+    const jetzt = this.now();
+    const ab = tagesanfang(jetzt);
+    const karten = all
+      .filter((c) => !istErledigtTw(c) && c.lastActivity && Date.parse(c.lastActivity) >= ab)
+      .map((c) => ({ task: c.task, titel: c.titelJoe?.text ?? c.title, entries: this.store.read(c.task) }));
+    return { von: new Date(ab).toISOString(), eintraege: heuteEintraege(karten, jetzt) };
   }
 
   /** The finished imported Taskwarrior cards of one project, newest first (the collapsed list opened). */
@@ -941,6 +967,7 @@ export class BoardService {
       entscheidungen: deriveDecisions(entries).map((d) =>
         d.antwort ? { ...d, gehandelt: gehandeltNach(entries, d.antwort.ts) } : d
       ),
+      slots: slotsDesTages(foldSlots(entries), this.now()),
     };
   }
 }
@@ -955,7 +982,8 @@ export function twSummary(snap: TwSnapshot): BoardList['tw'] {
 export function letzterEintragVon(entries: readonly BoardEntry[]): { session: string; ts: string } | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (!e.autor || e.autor.session === IMPORT_SESSION || e.leise || e.klick) continue;
+    // A slot line is planning, written by the QA lead or the coordination: no one's work on the card (S2, K3).
+    if (!e.autor || e.autor.session === IMPORT_SESSION || e.leise || e.klick || e.station === SLOT_STATION) continue;
     return { session: e.autor.session, ts: e.ts };
   }
   return null;

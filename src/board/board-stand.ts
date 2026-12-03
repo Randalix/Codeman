@@ -19,6 +19,7 @@
 
 import { STAND_ETIKETT, STAND_FELDER, type BoardEntry, type StandFeld, type StandFelder } from './board-store.js';
 import type { StatusWert } from './board-karte.js';
+import { BOARD_TZ, datumPlus, datumVon, wandzeitZuMs } from './board-zeit.js';
 
 /** From this age the chip turns orange, and red (constants in code, no board.json key). */
 export const STAND_ORANGE_MS = 12 * 3600_000;
@@ -263,4 +264,45 @@ export function haengtKarte(ampel: { wert: string }, category: string): boolean 
 /** "Läuft gerade": the cards that are in work or stuck by the light, never by the raw category (C-1b, L1). */
 export function laeuftGerade(ampel: { wert: string }, category: string): boolean {
   return ampel.wert === 'in_arbeit' || haengtKarte(ampel, category);
+}
+
+/** S2 (K3, K4): a card in work is "ruhend" after this much DAY time without activity. */
+export const RUHEND_MS = 4 * 3_600_000;
+/** The night in which the clock does not run: from `NACHT_ANFANG` (22 h) to `NACHT_ENDE` (8 h), wall clock of the zone. */
+export const NACHT_ANFANG = 22;
+export const NACHT_ENDE = 8;
+
+/** The milliseconds between `von` and `bis` that lie in day time (`NACHT_ENDE`..`NACHT_ANFANG` of the zone's wall clock); stops counting at `grenze`. */
+export function tageszeitMs(von: number, bis: number, tz: string = BOARD_TZ, grenze = Infinity): number {
+  if (!(bis > von)) return 0;
+  let summe = 0;
+  let tag = datumVon(von, tz);
+  const letzter = datumVon(bis, tz);
+  // At most a year of days: far more than any `grenze` here needs (a day holds 14 h of day time).
+  for (let i = 0; i < 400 && summe < grenze; i++) {
+    const a = Math.max(von, wandzeitZuMs(tag, NACHT_ENDE, 0, tz));
+    const b = Math.min(bis, wandzeitZuMs(tag, NACHT_ANFANG, 0, tz));
+    if (b > a) summe += b - a;
+    if (tag >= letzter) break;
+    tag = datumPlus(tag, 1);
+  }
+  return summe;
+}
+
+/**
+ * S2 (K3, K4): "ruhend" = the light is "in Arbeit", the card is not stuck (`haengtKarte`) and at least `RUHEND_MS` of DAY time passed
+ * since its last activity. Never changes the light, the chip or the state; nothing is parked or reported by it. `lastActivity` null =
+ * not ruhend. A pure function of its arguments (the server calls it with its own `now`; the browser does not compute it).
+ */
+export function ruhtKarte(
+  ampel: { wert: string },
+  category: string,
+  lastActivity: string | null,
+  now: number,
+  tz: string = BOARD_TZ
+): boolean {
+  if (ampel.wert !== 'in_arbeit' || haengtKarte(ampel, category) || !lastActivity) return false;
+  const t = Date.parse(lastActivity);
+  if (!Number.isFinite(t)) return false;
+  return tageszeitMs(t, now, tz, RUHEND_MS) >= RUHEND_MS;
 }

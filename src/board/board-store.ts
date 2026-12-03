@@ -103,6 +103,29 @@ export const MAX_HELFER_ZEILEN = 60;
 export const MAX_HELFER_JE_KARTE = 5;
 export type HelferEintrag = { art: 'add' | 'weg'; name: string };
 
+/**
+ * S2 (slot): a planned stretch of work on a machine ("Huff 14:47-15:04 build"), written by the QA lead or the coordination. A station of
+ * its own with a pot of its own (500: moving is frequent); append-only, one line per change; the state of a slot is all lines of its id
+ * folded, the newest wins per field (board-slot.ts). Never a flow node, never an owner, no activity, not in `AGENT_STATIONS`.
+ */
+export const SLOT_STATION = 'slot';
+export const MAX_SLOT_ZEILEN = 500;
+/** The machines a slot may name when it is WRITTEN. The reader does not check it (a shrunken list keeps the old slots). */
+export const SLOT_ORTE = ['Huff', 'Pixel', 'FP4', 'Gringotts'] as const;
+export const SLOT_STATUS = ['geplant', 'laeuft', 'fertig', 'entfallen'] as const;
+export type SlotStatus = (typeof SLOT_STATUS)[number];
+/** One slot line: a new slot carries every field (`sha` optional), a change `slot` plus the changed fields (`sha: null` removes it). */
+export interface SlotZeile {
+  slot: string;
+  von?: string;
+  bis?: string;
+  wer?: string;
+  was?: string;
+  ort?: string;
+  sha?: string | null;
+  status?: SlotStatus;
+}
+
 export type BoardStation =
   | AgentStation
   | ClickStation
@@ -110,6 +133,7 @@ export type BoardStation =
   | CommentStation
   | KarteStation
   | typeof HELFER_STATION
+  | typeof SLOT_STATION
   | typeof STAND_STATION;
 export const MAX_KIDS = 50;
 /** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
@@ -277,6 +301,8 @@ export interface BoardEntry {
   stand?: StandFelder;
   /** helfer: a session (by name) that may write this card's progress line, or the end of it (S1). */
   helfer?: HelferEintrag;
+  /** slot: one line of a planned stretch of work (S2). */
+  slot?: SlotZeile;
   /** nachbessern: whose words the reason is (Kleinpaket A); absent = `joe`. */
   grundQuelle?: GrundQuelle;
   /** karte: the head of a card the board owns (board-karte.ts). */
@@ -648,6 +674,7 @@ const STATIONS = new Set<string>([
   ...KARTE_STATIONS,
   STAND_STATION,
   HELFER_STATION,
+  SLOT_STATION,
 ]);
 /**
  * Lines that never make a flow node: annotations, a card's own state (board-karte.ts) and the progress line. A progress
@@ -658,6 +685,7 @@ export const NO_FLOW_STATION_SET: ReadonlySet<string> = new Set([
   ...KARTE_STATIONS,
   STAND_STATION,
   HELFER_STATION,
+  SLOT_STATION,
 ]);
 const uuidList = (v: unknown): v is string[] =>
   Array.isArray(v) && v.length > 0 && v.length <= MAX_KIDS && v.every((x) => typeof x === 'string' && UUID_RE.test(x));
@@ -722,6 +750,62 @@ export const helferNameOk = (v: string): boolean => {
   const t = v.trim();
   return t.length >= 1 && t.length <= 64 && !CONTROL_RE.test(t) && !/[\n\r\t]/.test(t);
 };
+
+/** The shape of a slot's short word: 1-24 characters, no blank. */
+export const SLOT_WAS_RE = /^[A-Za-z0-9äöüÄÖÜß_.-]{1,24}$/;
+const SLOT_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
+const SLOT_KEYS = ['slot', 'von', 'bis', 'wer', 'was', 'ort', 'sha', 'status'];
+
+/**
+ * Checks one slot line for its SHAPE only (what the reader and the writer both need): known keys, a uuid, two valid times, a name by
+ * the helper rule, a short word, an `ort` of one line (NOT checked against `SLOT_ORTE`: that is the writer's rule, K7), a hex `sha`
+ * (or null), a known status, and at least one field besides `slot`. Returns the normalized line or an error text.
+ */
+export function normalizeSlotZeile(raw: unknown): SlotZeile | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'slot must be an object' };
+  const r = raw as Record<string, unknown>;
+  for (const k of Object.keys(r)) if (!SLOT_KEYS.includes(k)) return { error: `slot: unknown field ${k}` };
+  if (typeof r.slot !== 'string' || !UUID_RE.test(r.slot)) return { error: 'slot: id must be a uuid' };
+  const out: SlotZeile = { slot: r.slot };
+  for (const k of ['von', 'bis'] as const) {
+    if (r[k] === undefined) continue;
+    const t = typeof r[k] === 'string' ? Date.parse(r[k] as string) : NaN;
+    if (!Number.isFinite(t)) return { error: `slot: ${k} must be a time` };
+    out[k] = new Date(t).toISOString();
+  }
+  if (r.wer !== undefined) {
+    if (typeof r.wer !== 'string' || !helferNameOk(r.wer)) return { error: 'slot: wer must be a session name' };
+    out.wer = r.wer.trim();
+  }
+  if (r.was !== undefined) {
+    if (typeof r.was !== 'string' || !SLOT_WAS_RE.test(r.was))
+      return { error: 'slot: was is one short word (1-24 characters: letters, digits, _ . -; no blank)' };
+    out.was = r.was;
+  }
+  if (r.ort !== undefined) {
+    if (
+      typeof r.ort !== 'string' ||
+      r.ort.trim().length < 1 ||
+      r.ort.length > 40 ||
+      CONTROL_RE.test(r.ort) ||
+      /[\n\r\t]/.test(r.ort)
+    )
+      return { error: 'slot: ort must be one short line' };
+    out.ort = r.ort.trim();
+  }
+  if (r.sha !== undefined) {
+    if (r.sha !== null && (typeof r.sha !== 'string' || !SLOT_SHA_RE.test(r.sha)))
+      return { error: 'slot: sha is 7 to 40 hex characters' };
+    out.sha = r.sha === null ? null : r.sha.toLowerCase();
+  }
+  if (r.status !== undefined) {
+    if (!(SLOT_STATUS as readonly unknown[]).includes(r.status))
+      return { error: `slot: status is ${SLOT_STATUS.join(', ')}` };
+    out.status = r.status as SlotStatus;
+  }
+  if (Object.keys(out).length < 2) return { error: 'slot: nothing to write' };
+  return out;
+}
 
 /** The names that may help on a card: the `add` lines minus the `weg` lines (case-insensitive), oldest first. Pure. */
 export function helferVon(entries: readonly BoardEntry[]): string[] {
@@ -927,6 +1011,11 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     if (!ok) return null;
     entry.helfer = { art: h.art as 'add' | 'weg', name: (h.name as string).trim() };
   }
+  if (entry.station === SLOT_STATION) {
+    const z = normalizeSlotZeile((e as Record<string, unknown>).slot);
+    if ('error' in z) return null;
+    entry.slot = z;
+  }
   if (KARTE_STATION_SET.has(entry.station)) {
     const f = entry.station as KarteStation;
     const raw = (e as Record<string, unknown>)[f];
@@ -984,6 +1073,8 @@ export interface AppendInput {
   stand?: unknown;
   /** helfer only: `{ art: 'add' | 'weg', name }` (S1). */
   helfer?: unknown;
+  /** slot only: one slot line (S2). */
+  slot?: unknown;
   /** nachbessern only: whose words the reason is. */
   grundQuelle?: GrundQuelle;
   /** The card's own state (board-karte.ts); each only with its station. */
@@ -1431,15 +1522,17 @@ export class BoardStore {
           ? 'stand'
           : st === HELFER_STATION
             ? 'helfer'
-            : st === 'urteil'
-              ? 'urteil'
-              : KARTE_STATION_SET.has(st)
-                ? 'karte'
-                : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
-                  ? 'ask'
-                  : COMMENT_STATION_SET.has(st)
-                    ? 'comment'
-                    : 'flow';
+            : st === SLOT_STATION
+              ? 'slot'
+              : st === 'urteil'
+                ? 'urteil'
+                : KARTE_STATION_SET.has(st)
+                  ? 'karte'
+                  : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
+                    ? 'ask'
+                    : COMMENT_STATION_SET.has(st)
+                      ? 'comment'
+                      : 'flow';
     const mine = pot(input.station);
     if (mine === 'ask' && existing.filter((e) => pot(e.station) === 'ask').length >= MAX_ASKS_PER_CARD) {
       throw new BoardInputError(`card has ${MAX_ASKS_PER_CARD} decisions and titles already`, 'full');
@@ -1466,6 +1559,12 @@ export class BoardStore {
     if (mine === 'helfer' && existing.filter((e) => pot(e.station) === 'helfer').length >= MAX_HELFER_ZEILEN) {
       throw new BoardInputError(`card has ${MAX_HELFER_ZEILEN} helper lines already`, 'full');
     }
+    if (mine === 'slot' && existing.filter((e) => pot(e.station) === 'slot').length >= MAX_SLOT_ZEILEN) {
+      throw new BoardInputError(
+        `the slot history of this card is full (${MAX_SLOT_ZEILEN} lines): put new slots on a follow-up card or ask the coordination`,
+        'full'
+      );
+    }
     if (mine === 'karte' && existing.filter((e) => pot(e.station) === 'karte').length >= MAX_KARTE_LINES) {
       throw new BoardInputError(`card has ${MAX_KARTE_LINES} state lines already`, 'full');
     }
@@ -1487,6 +1586,11 @@ export class BoardStore {
         throw new BoardInputError('helfer: { art: add|weg, name } (a session name, one line, at most 64 characters)');
       entry.helfer = { art: h.art, name: h.name.trim() };
     } else if (input.helfer !== undefined) throw new BoardInputError('helfer only with the station helfer');
+    if (input.station === SLOT_STATION) {
+      const z = normalizeSlotZeile(input.slot);
+      if ('error' in z) throw new BoardInputError(z.error);
+      entry.slot = z;
+    } else if (input.slot !== undefined) throw new BoardInputError('slot only with the station slot');
     if (input.grundQuelle !== undefined) {
       if (input.station !== 'nachbessern') throw new BoardInputError('grundQuelle only with nachbessern');
       if (!(GRUND_QUELLEN as readonly unknown[]).includes(input.grundQuelle))
