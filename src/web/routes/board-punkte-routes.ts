@@ -161,7 +161,11 @@ export function registerBoardPunkteRoutes(
   app.get(`${base}/punkte`, async (req, reply) => {
     const p = projectOf((req.params as { projekt: string }).projekt);
     if (!p) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'no such project');
-    return { success: true, data: { punkte: punkteOf(p), bezugsarten: p.bezugsarten } };
+    // C-2 (C3f): the project's area keys too, so a client counts "another area" (`elternGrund`) as the server does.
+    return {
+      success: true,
+      data: { punkte: punkteOf(p), bezugsarten: p.bezugsarten, bereiche: p.bereiche.map((b) => b.key) },
+    };
   });
 
   app.post(`${base}/punkt`, async (req, reply) => {

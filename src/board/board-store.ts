@@ -752,7 +752,9 @@ export const helferNameOk = (v: string): boolean => {
 };
 
 /** The shape of a slot's short word: 1-24 characters, no blank. */
-export const SLOT_WAS_RE = /^[A-Za-z0-9äöüÄÖÜß_.-]{1,24}$/;
+export const SLOT_WAS_BEREICHE = ['A-Z', 'a-z', '0-9', 'ä', 'ö', 'ü', 'Ä', 'Ö', 'Ü', 'ß', '_', '.', '-'] as const;
+/** ONE list of the characters (`--help` names the same ones); the dash stays last so it is a letter of the class. */
+export const SLOT_WAS_RE = new RegExp(`^[${SLOT_WAS_BEREICHE.join('')}]{1,24}$`);
 const SLOT_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const SLOT_KEYS = ['slot', 'von', 'bis', 'wer', 'was', 'ort', 'sha', 'status'];
 

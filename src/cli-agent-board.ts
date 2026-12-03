@@ -23,7 +23,7 @@
  * 5 rate limit.
  */
 
-import { MAX_STAND_PER_CARD, UUID_RE } from './board/board-store.js';
+import { MAX_STAND_PER_CARD, SLOT_WAS_BEREICHE, UUID_RE } from './board/board-store.js';
 import { ankerText, type KommentarAnker } from './board/board-ms-kommentar.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -3090,14 +3090,16 @@ export interface MeilensteinZeile {
  * the browser: a parent in another area, a loop, or one that does not exist). Such a point, and one whose parent is no
  * milestone, stands on top, with the reason, not indented. At most 20 levels.
  */
-export function meilensteinBaum(punkte: readonly Punkt[]): MeilensteinZeile[] {
+export function meilensteinBaum(punkte: readonly Punkt[], bereiche?: readonly string[]): MeilensteinZeile[] {
   const byKey = new Map(punkte.map((p) => [p.key, p]));
   const ms = punkte.filter((p) => p.art === 'meilenstein');
   const msKeys = new Set(ms.map((p) => p.key));
+  // C-2 (C3f): the project's areas, so `elternGrund` counts a "bereich" as the server does (a parent in a non-area is no conflict).
+  const echteBereiche = bereiche ? new Set(bereiche) : undefined;
   const kinder = new Map<string, Punkt[]>();
   const wurzeln: MeilensteinZeile[] = [];
   for (const p of ms) {
-    const nein = p.eltern ? elternGrund(p, byKey) : null;
+    const nein = p.eltern ? elternGrund(p, byKey, echteBereiche) : null;
     if (!p.eltern) wurzeln.push({ p, tiefe: 0 });
     else if (nein) wurzeln.push({ p, tiefe: 0, hinweis: nein.grund ?? `eltern ${p.eltern} gibt es nicht` });
     else if (!msKeys.has(p.eltern)) wurzeln.push({ p, tiefe: 0, hinweis: `unter ${p.eltern} (kein Meilenstein)` });
@@ -3134,10 +3136,11 @@ export async function agentBoardMeilensteine(
     path: `/api/board/projekt/${encodeURIComponent(projekt)}/punkte`,
   });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
-  const punkte = (res.json.data as { punkte: Punkt[] }).punkte;
+  const antwort = res.json.data as { punkte: Punkt[]; bereiche?: string[] };
+  const punkte = antwort.punkte;
   const zeilen = o.flach
     ? punkte.filter((p) => p.art === 'meilenstein').map((p): MeilensteinZeile => ({ p, tiefe: 0 }))
-    : meilensteinBaum(punkte);
+    : meilensteinBaum(punkte, antwort.bereiche);
   if (deps.json) {
     deps.io.out(
       JSON.stringify({
@@ -4001,7 +4004,10 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--datum <JJJJ-MM-TT>', 'Der Tag (Vorgabe: heute; beim Ändern der bisherige)')
     .option('--morgen', 'Der Tag ist morgen')
     .option('--wer <session>', 'Die Worker-Session, die es ausführt (Name oder Id)')
-    .option('--was <kurzwort>', 'Ein Kurzwort, 1–24 Zeichen (z. B. build)')
+    .option(
+      '--was <kurzwort>',
+      `Ein Kurzwort ohne Leerzeichen, 1–24 Zeichen aus ${SLOT_WAS_BEREICHE.join(' ')} (z. B. build)`
+    )
     .option('--ort <ort>', 'Huff, Pixel, FP4 oder Gringotts')
     .option('--sha <hex>', 'Commit (7–40 Hex-Zeichen); `-` entfernt ihn')
     .option('--status <status>', 'geplant, laeuft, fertig oder entfallen')
