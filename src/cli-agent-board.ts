@@ -75,6 +75,50 @@ interface CardRow {
   joeOk: boolean;
   titelJoe?: { text: string; autor: string } | null;
   entscheidungenOffen?: number;
+  /** The card's own state when the board owns it: its status (what `aktiv` and the chip hang on). */
+  karte?: { status: string } | null;
+  standAnzeige?: StandAnzeigeRow;
+}
+
+/** What the server's `standAnzeige` gives (board-stand.ts); the list carries `zeile` only. */
+interface StandAnzeigeRow {
+  stand: Partial<Record<'fertig' | 'laeuft' | 'naechstes' | 'wartet', string>> | null;
+  notiz: string | null;
+  quelle: 'stand' | 'notiz' | null;
+  ts: string | null;
+  von: string | null;
+  alterStufe: 'neutral' | 'orange' | 'rot' | 'kein' | null;
+  hinweis: 'angehalten' | 'wartet' | null;
+  zeile: string | null;
+}
+
+const STAND_ETIKETT: Record<'fertig' | 'laeuft' | 'naechstes' | 'wartet', string> = {
+  fertig: 'Fertig',
+  laeuft: 'Läuft',
+  naechstes: 'Als Nächstes',
+  wartet: 'Wartet auf',
+};
+
+/** The progress of a card in a few plain lines (the first one says status, age and author). */
+function standLines(c: CardRow, now: number): string[] {
+  const a = c.standAnzeige;
+  const status = c.karte?.status ? `Status ${c.karte.status}` : 'ohne Kartenkopf';
+  // An answer without the field (an older server): nothing to say.
+  if (!a) return [];
+  const alter = a.ts ? `vor ${ageOf(a.ts, now)}${a.von ? `, von ${a.von}` : ''}` : '';
+  const chip =
+    a.alterStufe === 'kein' ? ' · kein Stand' : a.alterStufe === 'orange' || a.alterStufe === 'rot' ? ' · alt' : '';
+  const hinweis = a.hinweis ? ` · ${a.hinweis}` : '';
+  if (a.quelle === 'stand' && a.stand) {
+    const felder = (['fertig', 'laeuft', 'naechstes', 'wartet'] as const).filter((k) => a.stand?.[k]);
+    return [
+      `  stand    ${status} · ${alter}${chip}${hinweis}`,
+      ...felder.map((k) => `           ${STAND_ETIKETT[k]}: ${a.stand?.[k]}`),
+    ];
+  }
+  if (a.quelle === 'notiz')
+    return [`  stand    ${status} · aus Notiz (alt) · ${alter}${chip}${hinweis}`, `           ${a.notiz ?? ''}`];
+  return [`  stand    ${status} · noch kein Stand geschrieben${hinweis}`];
 }
 
 interface FlowNodeRow {
@@ -166,6 +210,9 @@ export function stationMarks(dots: string[]): string {
   const letters = ['P', 'U', 'B', 'F', 'E', 'A'];
   return dots.map((d, i) => (d === 'wait' ? '?' : d === 'bad' ? '!' : d ? letters[i] : '·')).join('');
 }
+
+/** The clock of this call (tests inject their own). */
+const jetzt = (deps: AgentDeps): number => (deps.now ?? Date.now)();
 
 function ageOf(iso: string | null, now: number): string {
   if (!iso) return '-';
@@ -265,6 +312,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
     `${c.task.slice(0, 8)} ${c.titelJoe ? `${c.titelJoe.text} (TW: ${c.title})` : c.title} [${CATEGORY_WORD[c.category]}]${c.owner ? ` owner ${c.owner.name}` : ''}`
   );
   if (c.entscheidungenOffen) out(deps, `  ${c.entscheidungenOffen} Entscheidung(en) warten auf Joe`);
+  for (const l of standLines(c, jetzt(deps))) out(deps, l);
   if (options.kurz) {
     // Two lines plus the open annotations: what an agent needs after a [Board] post.
     out(deps, `  ${stationMarks(c.dots)}  ${offen.length} Anmerkung(en) offen`);
@@ -1179,6 +1227,7 @@ async function ntaskCall<T>(deps: AgentDeps, opts: RequestOptions): Promise<{ da
 }
 
 interface NtaskView {
+  board_stand?: { text: string; ts: string; von: string | null; quelle: 'stand' | 'notiz' };
   uuid: string;
   description: string;
   project: string;
@@ -2240,6 +2289,11 @@ export async function agentBoardZeige(deps: AgentDeps, task: string): Promise<nu
   if (deps.json) deps.io.out(JSON.stringify({ ok: true, ergebnis: r.data }));
   else {
     deps.io.out(ntaskLine(r.data));
+    const bs = r.data.board_stand;
+    if (bs)
+      deps.io.out(
+        `  stand: ${bs.quelle === 'notiz' ? 'aus Notiz (alt): ' : ''}${bs.text} (vor ${ageOf(bs.ts, jetzt(deps))}${bs.von ? `, von ${bs.von}` : ''})`
+      );
     if (r.data.tags?.length) deps.io.out(`  tags: ${r.data.tags.join(' ')}`);
     if (r.data.depends.length) deps.io.out(`  braucht: ${r.data.depends.map((d) => d.slice(0, 8)).join(' ')}`);
     for (const a of r.data.annotations) deps.io.out(`  · ${a.description}`);
@@ -2367,6 +2421,46 @@ export async function agentBoardMeilenstein(
     d.meilenstein.folgt?.length ? `folgt aus ${d.meilenstein.folgt.map((t) => t.slice(0, 8)).join(', ')}` : '',
   ].filter(Boolean);
   out(deps, `ok ${parts.join(' · ')} (${d.task.slice(0, 8)}) – vorläufig, bis Taskwarrior Meilensteine liefert`);
+  return BOARD_EXIT.ok;
+}
+
+/**
+ * `board stand <task>`: a card's progress line. Without a field it only reads the current one (exit 0); with one or more
+ * of --fertig, --laeuft, --naechstes, --wartet it writes a new line. Who may: the card's owner, the lead of its department,
+ * the coordinator (403 → refused). A technical word is a hint in the answer, never a refusal.
+ */
+export async function agentBoardStand(
+  deps: AgentDeps,
+  o: { task: string; fertig?: string; laeuft?: string; naechstes?: string; wartet?: string }
+): Promise<number> {
+  const felder: Record<string, string> = {};
+  for (const k of ['fertig', 'laeuft', 'naechstes', 'wartet'] as const) if (o[k] !== undefined) felder[k] = o[k];
+  const task = encodeURIComponent(o.task.trim());
+  if (!Object.keys(felder).length) {
+    const res = await deps.request(deps.ctx, { method: 'GET', path: `/api/board/${task}` });
+    if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+    const c = (res.json.data as { card: CardRow }).card;
+    if (deps.json) {
+      deps.io.out(JSON.stringify({ task: c.task, status: c.karte?.status ?? null, stand: c.standAnzeige ?? null }));
+      return BOARD_EXIT.ok;
+    }
+    out(deps, `${c.task.slice(0, 8)} ${c.titelJoe?.text ?? c.title}`);
+    for (const l of standLines(c, jetzt(deps))) out(deps, l);
+    return BOARD_EXIT.ok;
+  }
+  const res = await deps.request(deps.ctx, { method: 'POST', path: `/api/board/${task}/stand`, body: felder });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as { task: string; stand: Record<string, string>; hinweis?: string };
+  if (deps.json) {
+    deps.io.out(JSON.stringify(d));
+    return BOARD_EXIT.ok;
+  }
+  const zeile = (['fertig', 'laeuft', 'naechstes', 'wartet'] as const)
+    .filter((k) => d.stand[k])
+    .map((k) => `${STAND_ETIKETT[k]}: ${d.stand[k]}`)
+    .join(' · ');
+  out(deps, `ok Stand gespeichert (${d.task.slice(0, 8)}): ${zeile}`);
+  if (d.hinweis) deps.io.err(`Hinweis: ${d.hinweis}`);
   return BOARD_EXIT.ok;
 }
 
@@ -3059,6 +3153,21 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--json', 'Machine-readable output')
     .action((task: string, meilenstein: string | undefined, opts: { folgt?: string[]; json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardMeilenstein(deps, { task, meilenstein, folgt: opts.folgt }))
+    );
+
+  board
+    .command('stand <task>')
+    .description(
+      'Der Stand einer Karte in einer Zeile je Punkt: was fertig ist, was gerade läuft, was als Nächstes kommt, worauf gewartet wird. Joe liest ihn direkt, also Alltagssprache (ein Fachwort gibt nur einen Hinweis). Ohne Option zeigt der Befehl den aktuellen Stand; mit Option schreibt er einen neuen. Schreiben dürfen nur die Besitzerin der Karte, die Leitung der Abteilung und die Koordination'
+    )
+    .option('--fertig <text>', 'Was fertig ist (eine Zeile, höchstens 120 Zeichen)')
+    .option('--laeuft <text>', 'Was gerade läuft (eine Zeile, höchstens 120 Zeichen)')
+    .option('--naechstes <text>', 'Was als Nächstes kommt (eine Zeile, höchstens 120 Zeichen)')
+    .option('--wartet <text>', 'Worauf gewartet wird (eine Zeile, höchstens 120 Zeichen)')
+    .option('--json', 'Maschinenlesbare Ausgabe')
+    .action(
+      (task: string, opts: { fertig?: string; laeuft?: string; naechstes?: string; wartet?: string; json?: boolean }) =>
+        run(Boolean(opts.json), (deps) => agentBoardStand(deps, { task, ...opts }))
     );
 
   board

@@ -86,7 +86,19 @@ export type AgentStation = (typeof AGENT_STATIONS)[number];
 export type ClickStation = (typeof CLICK_STATIONS)[number];
 export type SystemStation = (typeof SYSTEM_STATIONS)[number];
 export type CommentStation = (typeof COMMENT_STATIONS)[number];
-export type BoardStation = AgentStation | ClickStation | SystemStation | CommentStation | KarteStation;
+/**
+ * The progress line of a card (F1, "Stand"): what is done, what runs, what comes next, what is waited for. A station of its
+ * own with its own pot; it never makes a flow node and never changes a card's owner or state (like a card's own state lines),
+ * but it counts as activity (board-service.ts `card()`).
+ */
+export const STAND_STATION = 'stand';
+export type BoardStation =
+  | AgentStation
+  | ClickStation
+  | SystemStation
+  | CommentStation
+  | KarteStation
+  | typeof STAND_STATION;
 export const MAX_KIDS = 50;
 /** Comments, answers and "done" have their own cap, so a discussion never blocks the flow. */
 export const MAX_COMMENTS_PER_PROBLEM = 300;
@@ -94,6 +106,21 @@ export const MAX_COMMENTS_PER_PROBLEM = 300;
 export { MAX_JOE_SATZ_CHARS };
 /** Agent decisions and Joe titles per card, a pot of their own (Joe's comments keep theirs). */
 export const MAX_ASKS_PER_CARD = 200;
+/** Progress lines per card: a pot of their own, so a busy card never blocks its flow (`beleg`, `fix`) or its comments. */
+export const MAX_STAND_PER_CARD = 200;
+/** One field of a progress line: one line, at most this long. */
+export const MAX_STAND_FELD = 120;
+export const STAND_FELDER = ['fertig', 'laeuft', 'naechstes', 'wartet'] as const;
+export type StandFeld = (typeof STAND_FELDER)[number];
+/** The fields of a progress line; each optional, at least one filled. */
+export type StandFelder = Partial<Record<StandFeld, string>>;
+/** How the fields read in a sentence (history, notes) and as labels. */
+export const STAND_ETIKETT: Record<StandFeld, string> = {
+  fertig: 'Fertig',
+  laeuft: 'Läuft',
+  naechstes: 'Als Nächstes',
+  wartet: 'Wartet auf',
+};
 
 /** Uploaded file of a draft; the bytes live in <board>/files/<task>/<id>. */
 export interface BoardAnhang {
@@ -226,6 +253,8 @@ export interface BoardEntry {
   leise?: boolean;
   /** projekt: the card moved from one project folder to another. */
   wechsel?: { von: string; nach: string };
+  /** stand: the progress line's fields (F1); `text` carries them as one line. */
+  stand?: StandFelder;
   /** karte: the head of a card the board owns (board-karte.ts). */
   karte?: KarteKopf;
   status?: KarteStatus;
@@ -533,9 +562,17 @@ const STATIONS = new Set<string>([
   ...SYSTEM_STATIONS,
   ...COMMENT_STATIONS,
   ...KARTE_STATIONS,
+  STAND_STATION,
 ]);
-/** Lines that never make a flow node: annotations and a card's own state (board-karte.ts). */
-export const NO_FLOW_STATION_SET: ReadonlySet<string> = new Set([...COMMENT_STATIONS, ...KARTE_STATIONS]);
+/**
+ * Lines that never make a flow node: annotations, a card's own state (board-karte.ts) and the progress line. A progress
+ * line therefore never makes its author the card's owner (`lastAgent`) either; its time still counts as activity (`card()`).
+ */
+export const NO_FLOW_STATION_SET: ReadonlySet<string> = new Set([
+  ...COMMENT_STATIONS,
+  ...KARTE_STATIONS,
+  STAND_STATION,
+]);
 const uuidList = (v: unknown): v is string[] =>
   Array.isArray(v) && v.length > 0 && v.length <= MAX_KIDS && v.every((x) => typeof x === 'string' && UUID_RE.test(x));
 export const ABT_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -557,6 +594,41 @@ export function textProblem(text: unknown, max: number, field: string): string |
   if (text.length > max) return `${field} is longer than ${max} characters`;
   if (CONTROL_RE.test(text)) return `${field} contains control characters`;
   return null;
+}
+
+/**
+ * The fields of a progress line: only the four known ones (another key is an error, so a misspelling is never lost), each one
+ * line of at most MAX_STAND_FELD characters without control characters; an empty field counts as not given; at least one
+ * must be filled.
+ */
+export function normalizeStand(raw: unknown): StandFelder | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'stand needs its fields' };
+  const r = raw as Record<string, unknown>;
+  for (const k of Object.keys(r)) {
+    if (!(STAND_FELDER as readonly string[]).includes(k))
+      return { error: `stand: unknown field "${k.slice(0, 40)}" (${STAND_FELDER.join(', ')})` };
+  }
+  const out: StandFelder = {};
+  for (const k of STAND_FELDER) {
+    const v = r[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'string') return { error: `stand.${k} must be a string` };
+    const t = v.trim();
+    if (!t) continue;
+    const why = textProblem(t, MAX_STAND_FELD, `stand.${k}`);
+    if (why) return { error: why };
+    if (/[\n\r\t]/.test(t)) return { error: `stand.${k} must be one line` };
+    out[k] = t;
+  }
+  if (!Object.keys(out).length) return { error: 'stand: fill at least one of fertig, laeuft, naechstes, wartet' };
+  return out;
+}
+
+/** The fields as one line: "Fertig: … · Läuft: … · Als Nächstes: … · Wartet auf: …" (empty fields left out). */
+export function standSatz(f: StandFelder): string {
+  return STAND_FELDER.filter((k) => f[k])
+    .map((k) => `${STAND_ETIKETT[k]}: ${f[k]}`)
+    .join(' · ');
 }
 
 /** Validate one ref; returns the normalized ref or an error. */
@@ -734,6 +806,12 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     entry.wechsel = { von: e.wechsel.von, nach: e.wechsel.nach };
   }
   if (entry.station === 'projekt' && !entry.wechsel) return null;
+  // A progress line without one filled field (written by hand into the file) is ignored on reading.
+  if (entry.station === STAND_STATION) {
+    const n = normalizeStand((e as Record<string, unknown>).stand);
+    if ('error' in n) return null;
+    entry.stand = n;
+  }
   if (KARTE_STATION_SET.has(entry.station)) {
     const f = entry.station as KarteStation;
     const raw = (e as Record<string, unknown>)[f];
@@ -785,6 +863,8 @@ export interface AppendInput {
   leise?: boolean;
   /** The project folder for a card's FIRST write (ignored once the card has a folder). */
   projekt?: string;
+  /** stand only: the progress line's fields (F1). */
+  stand?: unknown;
   /** The card's own state (board-karte.ts); each only with its station. */
   karte?: unknown;
   status?: unknown;
@@ -1060,6 +1140,8 @@ export class BoardStore {
     if (z?.kopf.nurLesen && !COMMENT_STATION_SET.has(input.station)) {
       throw new BoardInputError('an imported finished card is read only (comments and decisions still go)', 'full');
     }
+    // A deleted card takes no progress line (the other lines of a card's own state are refused below, once `z` is known).
+    if (input.station === STAND_STATION && z?.geloescht) throw new BoardInputError('card is deleted', 'full');
     if (!KARTE_STATION_SET.has(input.station)) return null;
     const st = input.station as KarteStation;
     if (st === 'karte') {
@@ -1178,7 +1260,17 @@ export class BoardStore {
     );
     const file = this.kartenFile(projekt, input.task);
     if (!STATIONS.has(input.station)) throw new BoardInputError(`unknown station: ${String(input.station)}`);
-    const why = textProblem(input.text, MAX_TEXT_CHARS, 'text');
+    if (input.stand !== undefined && input.station !== STAND_STATION)
+      throw new BoardInputError('stand only with the station stand');
+    let stand: StandFelder | undefined;
+    if (input.station === STAND_STATION) {
+      const n = normalizeStand(input.stand);
+      if ('error' in n) throw new BoardInputError(n.error);
+      stand = n;
+    }
+    // The line of a progress entry is its fields in one sentence, whatever the caller sent.
+    const text = stand ? standSatz(stand) : input.text;
+    const why = textProblem(text, MAX_TEXT_CHARS, 'text');
     if (why) throw new BoardInputError(why);
     const rawRefs = input.refs ?? [];
     if (!Array.isArray(rawRefs) || rawRefs.length > MAX_REFS) throw new BoardInputError(`at most ${MAX_REFS} refs`);
@@ -1210,15 +1302,17 @@ export class BoardStore {
     const pot = (st: string) =>
       st === 'zugestellt' || st === 'gesehen' || st === 'entschieden' || st === 'projekt'
         ? 'system'
-        : st === 'urteil'
-          ? 'urteil'
-          : KARTE_STATION_SET.has(st)
-            ? 'karte'
-            : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
-              ? 'ask'
-              : COMMENT_STATION_SET.has(st)
-                ? 'comment'
-                : 'flow';
+        : st === STAND_STATION
+          ? 'stand'
+          : st === 'urteil'
+            ? 'urteil'
+            : KARTE_STATION_SET.has(st)
+              ? 'karte'
+              : st === 'entscheidung' || st === 'joetitel' || st === 'meilenstein'
+                ? 'ask'
+                : COMMENT_STATION_SET.has(st)
+                  ? 'comment'
+                  : 'flow';
     const mine = pot(input.station);
     if (mine === 'ask' && existing.filter((e) => pot(e.station) === 'ask').length >= MAX_ASKS_PER_CARD) {
       throw new BoardInputError(`card has ${MAX_ASKS_PER_CARD} decisions and titles already`, 'full');
@@ -1236,6 +1330,9 @@ export class BoardStore {
     ) {
       throw new BoardInputError(`request has ${MAX_URTEILE_PER_ANFRAGE} verdicts already`, 'full');
     }
+    if (mine === 'stand' && existing.filter((e) => pot(e.station) === 'stand').length >= MAX_STAND_PER_CARD) {
+      throw new BoardInputError(`card has ${MAX_STAND_PER_CARD} progress lines already`, 'full');
+    }
     if (mine === 'karte' && existing.filter((e) => pot(e.station) === 'karte').length >= MAX_KARTE_LINES) {
       throw new BoardInputError(`card has ${MAX_KARTE_LINES} state lines already`, 'full');
     }
@@ -1246,10 +1343,11 @@ export class BoardStore {
       ts: tsOverride ?? this.now().toISOString(),
       task: input.task,
       station: input.station,
-      text: input.text,
+      text,
       refs,
       autor: input.autor,
     };
+    if (stand) entry.stand = stand;
     if (input.ort !== undefined) entry.ort = input.ort;
     if (input.titel !== undefined) entry.titel = input.titel;
     if (input.joe !== undefined) entry.joe = input.joe;
