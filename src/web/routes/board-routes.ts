@@ -1293,7 +1293,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           ...(woerter.length
             ? {
                 hinweis: `Fachbegriffe im Stand: ${woerter.join(', ')}. Joe liest ihn direkt: besser in Alltagssprache.`,
-                uebersteuert: woerter,
+                fachwoerter: woerter,
               }
             : {}),
         },

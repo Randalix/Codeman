@@ -2546,7 +2546,7 @@ export async function agentBoardStand(
   }
   const res = await deps.request(deps.ctx, { method: 'POST', path: `/api/board/${task}/stand`, body: felder });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
-  const d = res.json.data as { task: string; stand: Record<string, string>; hinweis?: string };
+  const d = res.json.data as { task: string; stand: Record<string, string>; hinweis?: string; fachwoerter?: string[] };
   if (deps.json) {
     deps.io.out(JSON.stringify(d));
     return BOARD_EXIT.ok;

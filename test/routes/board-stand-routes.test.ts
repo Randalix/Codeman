@@ -207,7 +207,8 @@ describe('POST /api/board/:task/stand', () => {
       expect(r.statusCode).toBe(200);
       const d = r.json().data;
       expect(d.hinweis).toContain('src/board/x.ts');
-      expect(d.uebersteuert).toEqual(['src/board/x.ts']);
+      expect(d.fachwoerter).toEqual(['src/board/x.ts']);
+      expect(d.uebersteuert).toBeUndefined();
       expect(zeilen()).toHaveLength(1);
     });
     it('everyday words give no hint', async () => {

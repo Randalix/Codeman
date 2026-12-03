@@ -225,3 +225,23 @@ describe('show and zeige carry the line of the progress', () => {
     expect(keiner.out.join('\n')).not.toContain('stand:');
   });
 });
+
+describe('B3: the answer field is called `fachwoerter`', () => {
+  it('--json passes it through as it is; the plain output still shows only the hint', async () => {
+    const data = {
+      id: 'x',
+      task: T1,
+      ts: vor(0),
+      stand: { laeuft: 'src/x.ts' },
+      hinweis: 'Fachbegriffe im Stand: src/x.ts.',
+      fachwoerter: ['src/x.ts'],
+    };
+    const j = deps({ json: { success: true, data } }, true);
+    await agentBoardStand(j.d, { task: '3f2a', laeuft: 'src/x.ts' });
+    expect(JSON.parse(j.out[0])).toMatchObject({ fachwoerter: ['src/x.ts'] });
+    expect(JSON.parse(j.out[0])).not.toHaveProperty('uebersteuert');
+    const t = deps({ json: { success: true, data } });
+    await agentBoardStand(t.d, { task: '3f2a', laeuft: 'src/x.ts' });
+    expect(t.err.join('\n')).toContain('Hinweis: Fachbegriffe im Stand: src/x.ts.');
+  });
+});
