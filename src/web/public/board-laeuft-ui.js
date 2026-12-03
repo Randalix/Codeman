@@ -10,6 +10,11 @@
  *   beyond the list line come from `GET /api/board/:task` (K3: "Lädt …", on a failure "Neu laden").
  * - L3: the heading "Läuft gerade (N)" is a button: the overview of all running work, by agent or by department, stuck cards
  *   on top of each group, a row opens the L2 view.
+ * S2: a card the SERVER marks `ruhend` (in work, not stuck, 4 h of day time without activity; the browser computes nothing) is split off
+ * at ONE place: `_boardLaeuftKarten` (not ruhend) and `_boardRuhendKarten`; `boardLaeuft`/`boardHaengt` stay the twins of the server's
+ * `laeuftGerade`/`haengtKarte`. A row shows the card's picture on the left (the same `_boardFuerThumb` as the side list) and the
+ * slot the server chose ("Läuft jetzt"). While "Für dich" is open the list is reloaded every 5 minutes (the server decides what is
+ * ruhend, overdue or over time, with its own clock).
  * Escape closes the view only while it is open and nothing sits above it (a modal such as the lightbox takes Esc first, K5).
  *
  * Server text only through textContent.
@@ -33,11 +38,51 @@ function boardLaeuft(c) {
 
 const BOARD_LAEUFT_GRUPPEN = { agent: 'nach Agent', abt: 'nach Abteilung' };
 const BOARD_LAEUFT_STATIONEN = 3;
+/** S2 (W2): how often the list is read again while "Für dich" is open (the server's clock decides `ruhend` and the slot). */
+const BOARD_LISTE_ERNEUERN_MS = 5 * 60 * 1000;
 
 Object.assign(CodemanApp.prototype, {
   /** The running cards of `cards` (L1/K1): the one selection for the count, the heading and the list. */
   _boardLaeuftKarten(cards) {
-    return (cards ?? []).filter(boardLaeuft);
+    return (cards ?? []).filter((c) => boardLaeuft(c) && !c.ruhend);
+  },
+
+  /** S2 (W1): the cards in work the server marks `ruhend`: shown as their own group, never counted as running. */
+  _boardRuhendKarten(cards) {
+    return (cards ?? []).filter((c) => boardLaeuft(c) && c.ruhend === true);
+  },
+
+  /** S2 (W2): the timer that reads the list again while "Für dich" (or a view of it) is open; started by the render, cleared on close. */
+  _boardUhrAn() {
+    const b = this._board;
+    if (!b?.open || b.view !== 'fuer') return this._boardUhrAus();
+    if (this._boardUhr) return;
+    this._boardUhr = setInterval(() => {
+      const bb = this._board;
+      if (!bb?.open || bb.view !== 'fuer') return this._boardUhrAus();
+      this.loadBoard();
+    }, BOARD_LISTE_ERNEUERN_MS);
+  },
+
+  _boardUhrAus() {
+    if (this._boardUhr) clearInterval(this._boardUhr);
+    this._boardUhr = null;
+  },
+
+  /** S2d: the slot the server chose for a card, as one line (running ones marked, over time or overdue flagged by the server). */
+  _boardSlotEl(slot) {
+    const el = boardEl('span', `pb-slot${slot.status === 'laeuft' ? ' laeuft' : ''}`);
+    el.dataset.slot = slot.slot;
+    el.append(boardEl('b', null, 'Läuft jetzt '), document.createTextNode(slot.zeile));
+    const marke = slot.ueberzogen
+      ? 'überzogen'
+      : slot.ueberfaellig
+        ? 'überfällig'
+        : slot.status === 'laeuft'
+          ? 'läuft'
+          : 'geplant';
+    el.append(boardEl('span', 'pb-note', ` · ${marke}`));
+    return el;
   },
 
   /** The title a card shows (Joe's own title first). */
@@ -57,11 +102,12 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     // A card opened from a list goes back to that list (with its grouping and filter).
     const vor = b.fuerAnsicht;
+    const liste = vor && (vor.art === 'uebersicht' || vor.art === 'plaene' || vor.art === 'heute');
     b.fuerAnsicht = {
       art: 'karte',
       task,
-      von: vor && (vor.art === 'uebersicht' || vor.art === 'plaene') ? vor.art : null,
-      zurueckZu: vor && (vor.art === 'uebersicht' || vor.art === 'plaene') ? vor : null,
+      von: liste ? vor.art : null,
+      zurueckZu: liste ? vor : null,
     };
     b.fuerOpen = null;
     this._boardLaeuftLade(task);
@@ -133,7 +179,9 @@ Object.assign(CodemanApp.prototype, {
       ? this._boardLaeuftUebersichtEl(a)
       : a.art === 'plaene'
         ? this._boardLaeuftPlaeneEl()
-        : this._boardLaeuftKarteEl(a);
+        : a.art === 'heute' && this._boardHeuteEl
+          ? this._boardHeuteEl(a)
+          : this._boardLaeuftKarteEl(a);
   },
 
   _boardLaeuftZurueckKnopf() {
@@ -141,7 +189,13 @@ Object.assign(CodemanApp.prototype, {
     const btn = boardEl(
       'button',
       'pb-btn pb-lf-zurueck',
-      a?.von === 'uebersicht' ? '← Übersicht' : a?.von === 'plaene' ? '← Pläne' : '← Zurück'
+      a?.von === 'uebersicht'
+        ? '← Übersicht'
+        : a?.von === 'plaene'
+          ? '← Pläne'
+          : a?.von === 'heute'
+            ? '← Heute'
+            : '← Zurück'
     );
     btn.type = 'button';
     btn.onclick = () => this._boardLaeuftZurueck();
@@ -150,18 +204,23 @@ Object.assign(CodemanApp.prototype, {
 
   /** One row: title, light, the one line of the progress, the age; a stuck card is marked. */
   _boardLaeuftZeileEl(c) {
-    const row = boardEl('button', `pb-lf-zeile${boardHaengt(c) ? ' haengt' : ''}`);
+    const row = boardEl('button', `pb-lf-zeile${boardHaengt(c) ? ' haengt' : ''}${c.ruhend ? ' ruhend' : ''}`);
     row.type = 'button';
     row.dataset.task = c.task;
+    // S2a: the card's picture on the left, the same function as the side list (no second way); no picture: "kein Bild", a video: "▶ Video".
+    const text = boardEl('span', 'pb-lf-text');
     const kopf = boardEl('span', 'pb-lf-kopf');
     kopf.append(boardEl('b', 'pb-lf-titel', this._boardLaeuftTitel(c)));
     if (c.ampel) kopf.append(boardAmpelEl(c.ampel));
     if (boardHaengt(c)) kopf.append(boardEl('span', 'pb-pill pb-lf-haengt', 'hängt'));
-    row.append(kopf);
+    if (c.ruhend) kopf.append(boardEl('span', 'pb-pill pb-lf-ruht', 'ruhend'));
+    text.append(kopf);
     const stand = this._boardStandListeEl?.(c);
-    if (stand) row.append(stand);
+    if (stand) text.append(stand);
+    if (c.slot) text.append(this._boardSlotEl(c.slot));
     if (c.lastActivity)
-      row.append(boardEl('span', 'pb-note pb-lf-alter', `Letzte Änderung ${boardStandAlter(c.lastActivity)}`));
+      text.append(boardEl('span', 'pb-note pb-lf-alter', `Letzte Änderung ${boardStandAlter(c.lastActivity)}`));
+    row.append(this._boardFuerThumb(c, 'pb-lf-bild'), text);
     row.onclick = () => this._boardLaeuftOeffne(c.task);
     return row;
   },
@@ -171,16 +230,28 @@ Object.assign(CodemanApp.prototype, {
     const gruppe = a.gruppe === 'abt' ? 'abt' : 'agent';
     // L4: "hängt" opens the same overview with the stuck ones only (the one selection `_boardFuerHaengt` the counter uses).
     const nurHaengt = a.nur === 'haengt';
-    const karten = nurHaengt
-      ? this._boardFuerHaengt(this._boardFuerCards())
-      : this._boardLaeuftKarten(this._boardFuerCards());
+    // S2: "ruhend (M)" opens the same overview with the resting cards only; without a filter they stand in their own group below.
+    const nurRuhend = a.nur === 'ruhend';
+    const alleKarten = this._boardFuerCards();
+    const ruhende = this._boardRuhendKarten(alleKarten);
+    const karten = nurRuhend
+      ? ruhende
+      : nurHaengt
+        ? this._boardFuerHaengt(alleKarten)
+        : this._boardLaeuftKarten(alleKarten);
     const el = boardEl('article', 'pb-fuer-card pb-lf');
     const kopf = boardEl('div', 'pb-lf-kopfzeile');
     kopf.append(
       this._boardLaeuftZurueckKnopf(),
-      boardEl('h2', null, `${nurHaengt ? 'Hängende' : 'Läuft gerade'} (${karten.length})`)
+      boardEl('h2', null, `${nurRuhend ? 'Ruhend' : nurHaengt ? 'Hängende' : 'Läuft gerade'} (${karten.length})`)
     );
     el.append(kopf);
+    if (nurRuhend) {
+      const alle = boardEl('button', 'pb-chip pb-lf-alle', 'nur ruhende ✕ alle zeigen');
+      alle.type = 'button';
+      alle.onclick = () => this._boardLaeuftUebersicht(undefined, null);
+      el.append(alle);
+    }
     if (nurHaengt) {
       const alle = boardEl('button', 'pb-chip pb-lf-alle', 'nur hängende ✕ alle zeigen');
       alle.type = 'button';
@@ -197,10 +268,11 @@ Object.assign(CodemanApp.prototype, {
       schalter.append(btn);
     }
     el.append(schalter);
-    if (!karten.length) {
-      el.append(boardEl('p', 'pb-note', 'Gerade läuft nichts.'));
+    if (!karten.length && !(ruhende.length && !nurRuhend && !nurHaengt)) {
+      el.append(boardEl('p', 'pb-note', nurRuhend ? 'Nichts ruht gerade.' : 'Gerade läuft nichts.'));
       return el;
     }
+    if (!karten.length) el.append(boardEl('p', 'pb-note', 'Gerade läuft nichts.'));
     const gruppen = new Map();
     for (const c of karten) {
       const name = gruppe === 'agent' ? (c.owner?.name ?? 'ohne Agent') : (c.abt ?? 'ohne Abteilung');
@@ -221,6 +293,15 @@ Object.assign(CodemanApp.prototype, {
       } else h3.append(`${name} (${liste.length})`);
       sec.append(h3);
       for (const c of liste) sec.append(this._boardLaeuftZeileEl(c));
+      el.append(sec);
+    }
+    // S2: the resting cards, their own group under the others (hängt stays on top, parked cards are not here at all).
+    if (ruhende.length && !nurRuhend && !nurHaengt) {
+      const sec = boardEl('section', 'pb-lf-gruppe pb-lf-ruhend');
+      sec.dataset.gruppe = 'ruhend';
+      sec.append(boardEl('h3', null, `ruhend (${ruhende.length})`));
+      for (const c of [...ruhende].sort((x, y) => alter(x).localeCompare(alter(y))))
+        sec.append(this._boardLaeuftZeileEl(c));
       el.append(sec);
     }
     return el;
@@ -270,7 +351,13 @@ Object.assign(CodemanApp.prototype, {
     if (c.ampel) meta.append(boardAmpelEl(c.ampel));
     if (boardHaengt(c)) meta.append(boardEl('span', 'pb-pill pb-lf-haengt', 'hängt'));
     if (c.lastActivity) meta.append(boardEl('span', 'pb-note', ` Letzte Aktivität ${boardStandAlter(c.lastActivity)}`));
+    if (c.ruhend) meta.append(boardEl('span', 'pb-pill pb-lf-ruht', 'ruhend'));
     el.append(meta);
+    if (c.slot) {
+      const sp = boardEl('p', 'pb-lf-slot');
+      sp.append(this._boardSlotEl(c.slot));
+      el.append(sp);
+    }
     // K3: the Stand box and the stations need the card's own GET.
     if (!det || det.stand === 'laedt') {
       el.append(boardEl('p', 'pb-note pb-lf-laedt', 'Lädt …'));
@@ -284,6 +371,7 @@ Object.assign(CodemanApp.prototype, {
     } else {
       const box = this._boardStandBlockEl?.(det.d.card);
       el.append(box ?? boardEl('p', 'pb-note', 'Noch nichts über den Stand geschrieben.'));
+      if (det.d.slots?.length) el.append(this._boardSlotListeEl(det.d.slots));
       el.append(this._boardLaeuftStationenEl(det.d));
     }
     const knoepfe = boardEl('div', 'pb-lf-knoepfe');
@@ -299,6 +387,21 @@ Object.assign(CodemanApp.prototype, {
     }
     el.append(knoepfe);
     return el;
+  },
+
+  /** S2d: every slot of the day and the open ones, with status; an overdue or over-time one is marked (the server's flags). */
+  _boardSlotListeEl(slots) {
+    const sec = boardEl('section', 'pb-lf-slots');
+    sec.append(boardEl('h3', null, 'Slots'));
+    for (const sl of slots) {
+      const z = boardEl('p', `pb-lf-slotzeile${sl.status === 'laeuft' ? ' laeuft' : ''}`);
+      z.dataset.slot = sl.slot;
+      z.append(document.createTextNode(`${sl.zeile} `), boardEl('span', 'pb-note', sl.status));
+      if (sl.ueberzogen) z.append(boardEl('span', 'pb-pill pb-lf-haengt', 'überzogen'));
+      if (sl.ueberfaellig) z.append(boardEl('span', 'pb-pill pb-lf-haengt', 'überfällig'));
+      sec.append(z);
+    }
+    return sec;
   },
 
   /** The last 2 to 3 stations of the flow (station, short text, age); no buttons. */

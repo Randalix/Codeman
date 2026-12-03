@@ -182,6 +182,7 @@ Object.assign(CodemanApp.prototype, {
       this._boardPunktAdresse?.(null, 'replace');
     }
     b.view = view;
+    if (view !== 'fuer') this._boardUhrAus?.();
     b.steckbrief = null;
     // The (old) project view opens at its overview each time.
     if (view === 'projekt') {
@@ -265,6 +266,8 @@ Object.assign(CodemanApp.prototype, {
       b.entwurfGeprueft = true;
       boardEntwurfAufraeumen(this._boardWartendeTasks());
     }
+    // S2 (W2): while this view is open the list is read again every 5 minutes (board-laeuft-ui.js).
+    this._boardUhrAn?.();
     const cards = this._boardFuerCards();
     const q = this._boardFuerQueue();
     const z = boardEl('div', 'pb-fuer-z');
@@ -376,6 +379,8 @@ Object.assign(CodemanApp.prototype, {
 
   _boardFuerSide(side, q, cards) {
     const b = this._board;
+    // S2c: the timeline of today (board-heute-ui.js).
+    if (this._boardHeuteKnopfEl) side.append(this._boardHeuteKnopfEl());
     side.append(boardEl('h3', null, 'Wartet auf dich'));
     const stack = boardEl('div', 'pb-fuer-stack');
     q.forEach((c, i) => {
@@ -405,11 +410,20 @@ Object.assign(CodemanApp.prototype, {
       hb.onclick = () => this._boardLaeuftUebersicht();
       kopf.append(hb);
     } else kopf.textContent = 'Läuft gerade';
+    // S2b: "ruhend (M)" beside the heading, clickable (the overview filtered to the resting cards); they are listed under the others.
+    const ruhende = this._boardRuhendKarten ? this._boardRuhendKarten(cards) : [];
+    if (ruhende.length && this._boardLaeuftUebersicht) {
+      const rb = boardEl('button', 'pb-fuer-lk-kopf pb-fuer-ruht-kopf', `ruhend (${ruhende.length})`);
+      rb.type = 'button';
+      rb.title = 'Übersicht: Karten ohne Bewegung';
+      rb.onclick = () => this._boardLaeuftUebersicht('agent', 'ruhend');
+      kopf.append(' ', rb);
+    }
     side.append(stack, kopf);
     const run = boardEl('div', 'pb-fuer-run');
-    for (const c of laeuft) {
+    for (const c of [...laeuft, ...ruhende]) {
       const stuck = this._boardLaeuftKarten ? boardHaengt(c) : c.category === 'stuck';
-      const btn = boardEl('button', `pb-fuer-lk${stuck ? ' stuck' : ''}`);
+      const btn = boardEl('button', `pb-fuer-lk${stuck ? ' stuck' : ''}${c.ruhend ? ' ruhend' : ''}`);
       btn.type = 'button';
       btn.title = this._boardLaeuftOeffne ? 'Wer arbeitet woran' : 'Im Baum zeigen';
       btn.append(
@@ -417,6 +431,7 @@ Object.assign(CodemanApp.prototype, {
         boardEl('span', 'pb-fuer-lk-t', c.titelJoe?.text || c.title),
         this._boardAgentEl(c.owner)
       );
+      if (c.slot && this._boardSlotEl) btn.append(this._boardSlotEl(c.slot));
       btn.onclick = () =>
         this._boardLaeuftOeffne ? this._boardLaeuftOeffne(c.task) : this._boardFuerShowInProject(c.task);
       run.append(btn);

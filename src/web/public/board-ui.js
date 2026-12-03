@@ -587,6 +587,7 @@ Object.assign(CodemanApp.prototype, {
     // A modal (the lightbox with a playing video) must not keep running behind the hidden board.
     this._boardCloseModal?.();
     this._boardBildReleaseAll?.();
+    this._boardUhrAus?.();
     const root = document.getElementById('problemBoard');
     if (root) root.hidden = true;
     document.getElementById('problemBoardBtn')?.setAttribute('aria-expanded', 'false');
@@ -735,6 +736,7 @@ Object.assign(CodemanApp.prototype, {
     // The tree is read while it is shown, and while "Für dich" is narrowed to a node of it (Review W3).
     if (b.view === 'baum' || (b.view === 'fuer' && b.fuerFilter)) this._boardBaumLoad?.();
     this._boardBegriffeLaden?.();
+    this._boardHeuteLaden?.();
     this._boardWegeLaden?.();
     this._boardBezugArtenLaden?.();
     for (const k of Object.keys(b.fragen || {})) this._boardFragenLaden?.(k);

@@ -5560,3 +5560,66 @@ button.pb-agent-knopf {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+
+/* ── S2: Bild in der Zeile, ruhend, Slot, Heute ── */
+.pb-lf-zeile:has(.pb-lf-bild) {
+  grid-template-columns: 72px 1fr;
+  align-items: start;
+  gap: 10px;
+}
+.pb-lf-bild {
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--pb-sheet);
+}
+.pb-lf-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.pb-lf-zeile.ruhend,
+.pb-fuer-lk.ruhend {
+  opacity: 0.75;
+}
+.pb-lf-ruht {
+  color: var(--pb-ink);
+  border: 1px solid var(--pb-edge);
+}
+.pb-slot {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: baseline;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.pb-slot.laeuft {
+  font-weight: 600;
+  border-left: 3px solid var(--pb-ok, currentColor);
+  padding-left: 6px;
+}
+.pb-lf-slotzeile {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+.pb-lf-slotzeile.laeuft {
+  font-weight: 600;
+}
+.pb-fuer-ruht-kopf,
+.pb-fuer-heute {
+  cursor: pointer;
+}
+.pb-heute-zeile {
+  gap: 4px;
+}
+.pb-heute-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pb-heute-art.dev,
+.pb-heute-art.geraet,
+.pb-heute-art.joe {
+  border: 1px solid var(--pb-edge);
+}
