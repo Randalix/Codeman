@@ -1,7 +1,7 @@
 /**
  * @fileoverview Whose words a rework reason is (Kleinpaket A, `grundQuelle` of the station `nachbessern`): the store takes it
  * only there and only `joe` or `pruefpunkte`, a line without it counts as `joe`, an invalid value is dropped on reading, the
- * flow node carries it, an older reader (the frozen store of 1f05ecbc4) drops the field and keeps the entry, the owner's message
+ * flow node carries it, a reader that does not know the field drops it and keeps the entry (a test at the reader, no copy of the old store), the owner's message
  * says whose words it is, and `board show` adds "(nur Prüfpunkte, kein eigener Text)".
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoardInputError, BoardStore, parseEntryLine } from '../src/board/board-store.js';
 import { deriveFlow } from '../src/board/board-flow.js';
-import { parseEntryLine as alterStandParse } from './fixtures/board-store-1f05ecbc4.js';
 import { nachbessernGrundText } from '../src/web/routes/board-routes.js';
 import { BOARD_EXIT, agentBoardShow } from '../src/cli-agent-board.js';
 import type { AgentDeps } from '../src/cli-agent.js';
@@ -90,8 +89,11 @@ describe('the store', () => {
   });
 });
 
-describe('the way back: the reader of 1f05ecbc4 keeps the entry and drops the field', () => {
-  const zeile = (grundQuelle: unknown) =>
+describe('the way back: a reader that does not know the field keeps the entry and drops it', () => {
+  // The reader builds the entry from the fields it knows (a whitelist). What the live code of 1f05ecbc4 does with a field it has
+  // never heard of is therefore what today's reader does with one it does not know: a line with an invented field. (No copy of
+  // the old store is kept: the Prüfer asked for a test at the reader instead.)
+  const zeile = (extra: Record<string, unknown>) =>
     JSON.stringify({
       v: 1,
       id: crypto.randomUUID(),
@@ -101,23 +103,49 @@ describe('the way back: the reader of 1f05ecbc4 keeps the entry and drops the fi
       text: 'mehr Ringe',
       refs: [],
       autor: null,
-      grundQuelle,
+      ...extra,
     });
-  it.each(['joe', 'pruefpunkte'])('%s', (q) => {
-    const alt = alterStandParse(zeile(q), T);
-    expect(alt).not.toBeNull();
-    expect(alt).toMatchObject({ station: 'nachbessern', text: 'mehr Ringe' });
-    expect(alt).not.toHaveProperty('grundQuelle');
-    // the same line in today's reader keeps it
-    expect(parseEntryLine(zeile(q), T)?.grundQuelle).toBe(q);
+  it('an unknown field is dropped, the entry (station, text, time) stays whole', () => {
+    const e = parseEntryLine(zeile({ zukunftsfeld: 'x', grundQuelle: 'pruefpunkte' }), T)!;
+    expect(e).not.toBeNull();
+    expect(e).not.toHaveProperty('zukunftsfeld');
+    expect(e).toMatchObject({ station: 'nachbessern', text: 'mehr Ringe', ts: '2026-12-03T10:00:00.000Z' });
   });
-  it('a file written by the new code runs through the old derived values unchanged (the text is the same line)', () => {
-    const z = zeile('pruefpunkte');
-    const a = alterStandParse(z, T)!;
-    const n = parseEntryLine(z, T)!;
-    const ohne = { ...n } as Record<string, unknown>;
-    delete ohne.grundQuelle;
-    expect(a).toEqual(ohne);
+  it('the same line without the field is the same entry, apart from the field itself', () => {
+    const id = crypto.randomUUID();
+    const mit = parseEntryLine(zeile({ id, grundQuelle: 'pruefpunkte' }), T) as unknown as Record<string, unknown>;
+    const ohne = parseEntryLine(zeile({ id }), T) as unknown as Record<string, unknown>;
+    expect(mit.grundQuelle).toBe('pruefpunkte');
+    const rest = { ...mit };
+    delete rest.grundQuelle;
+    expect(rest).toEqual(ohne);
+  });
+  it('derived values do not depend on the field: the flow is the same with and without it', () => {
+    const mk = (q?: 'joe' | 'pruefpunkte') => {
+      const dir = mkdtempSync(join(tmpdir(), 'board-grund-rueck-'));
+      try {
+        const store = new BoardStore(dir);
+        store.append({ task: T, station: 'ursache', text: 'U', autor: A });
+        store.append({
+          task: T,
+          station: 'nachbessern',
+          text: 'mehr Ringe',
+          autor: null,
+          klick: { quelle: 'browser-ui' },
+          ...(q ? { grundQuelle: q } : {}),
+        } as never);
+        const f = deriveFlow(store.read(T), { now: Date.parse('2026-12-03T12:00:00Z') });
+        return {
+          category: f.category,
+          dots: f.dots,
+          nodes: f.nodes.map((n) => ({ station: n.station, title: n.title, text: n.text, state: n.state })),
+        };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    expect(mk('pruefpunkte')).toEqual(mk());
+    expect(mk('joe')).toEqual(mk());
   });
 });
 
