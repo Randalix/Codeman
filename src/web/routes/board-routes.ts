@@ -53,6 +53,7 @@ import {
   NO_FLOW_STATION_SET,
   MAX_PRUEFPUNKTE,
   normalizePruefpunkte,
+  normalizeCommit,
   normalizeStand,
   standSatz,
   normalizeUrteil,
@@ -60,6 +61,7 @@ import {
   sniffOk,
   textProblem,
   type AgentStation,
+  type AnfrageCommit,
   type BoardEntry,
   type BoardTeil,
   type BoardStore,
@@ -82,6 +84,7 @@ import { startPunkte } from '../../board/board-punkte.js';
 import type { WegStore } from '../../board/board-wege.js';
 import type { OrdnungStore } from '../../board/board-ordnung.js';
 import { deriveKarte } from '../../board/board-karte.js';
+import { commitZeile, pruefZeit } from '../../board/board-commit.js';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
@@ -476,6 +479,13 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         if (pw.length && !trotzdem) fehler.push(`Fachbegriffe in den Prüfpunkten: ${pw.join(', ')}`);
       }
     }
+    // C2: the commit shows in the preview as Joe would see it, and a bad one is a problem here too.
+    let commitZeileText: string | null = null;
+    if (body.commit !== undefined) {
+      const c = normalizeCommit(body.commit);
+      if ('error' in c) fehler.push(c.error);
+      else commitZeileText = commitZeile(c, pruefZeit(c.geprueftAm));
+    }
     const pfade = refs.map((r) => r.pfad);
     const genannt = new Set(punkte.flatMap((x) => x.dateien));
     for (const d of genannt) if (!pfade.includes(d)) fehler.push(`Prüfpunkt nennt ${d}, das nicht in der Anfrage ist`);
@@ -496,6 +506,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     const anzeige = [
       `Änderung: ${typeof aenderung === 'string' ? aenderung : ''}`,
       `Frage: ${typeof frage === 'string' ? frage : ''}`,
+      ...(commitZeileText ? [commitZeileText] : []),
       ...(punkte.length ? ['Prüfpunkte:'] : []),
       ...punkte.map(
         (x) => `  ${x.id.toUpperCase()} ${x.text}${x.dateien.length ? ` (${x.dateien.map(name).join(', ')})` : ''}`
@@ -528,6 +539,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       teile?: unknown;
       pruefpunkte?: unknown;
       vorschau?: unknown;
+      commit?: unknown;
     };
     if (body.vorschau === true) return vorschauAnfrage(typed, from, body, reply);
     const aenderung = typeof body.aenderung === 'string' ? body.aenderung.trim() : body.aenderung;
@@ -587,6 +599,16 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       );
     }
     for (const w of pw) if (!words.includes(w)) words.push(w);
+    // C2: the commit the request hangs on (the agent's own git said it); checked in form, never read from git here.
+    let commit: AnfrageCommit | undefined;
+    if (body.commit !== undefined) {
+      const c = normalizeCommit(body.commit);
+      if ('error' in c) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, c.error);
+      }
+      commit = c;
+    }
     const pruefpunkte = p;
     if (!Array.isArray(body.refs)) {
       reply.code(400);
@@ -656,6 +678,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
           ...(technik ? { technik } : {}),
           ...(tc.teile ? { teile: tc.teile } : {}),
           pruefpunkte,
+          ...(commit ? { commit } : {}),
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {

@@ -101,10 +101,10 @@ The first line of the text is the title (a real line break, or `$'title\ntext'`)
 Station P (plan) is Joe's, set in the board; your own planning note is `notiz` starting with `Plan:`. `beleg` needs `--datei` (checked where you run it); a picture or video (png/jpg/webp/gif/mp4/webm) up to 10 MB is copied into the board as it is now, so Joe still sees it after your session ends (50 MB per card; over that only the reference is kept, the answer line says so). A `fix` without
 `--commit` shows yellow on the board. A beleg alone no longer asks Joe anything: when he should
 approve, ask him with `board abnahme <task> --aenderung "<what changes for you>" --frage "<one question?>"
---datei <bild|video>… [--technik "<commit, branch, test>"]`. Write it for Joe, not for an agent: no jargon,
+--datei <bild|video>… --commit <sha> [--dev <ref>] [--technik "<branch, test>"]`. Write it for Joe, not for an agent: no jargon,
 file names, hashes, test names or parameters; 1-2 sentences; the picture must show what he approves
 (a still beats a long video; over 10 MB is not stored). Technique goes to `--technik`. The check refuses
-technical words; `--trotzdem` overrides it and the board marks that. A newer request replaces the open one.
+technical words; `--trotzdem` overrides it and the board marks that. A newer request replaces the open one. `--commit <sha>` ties the request to the state you built: your own git checks it where you run it (an unknown commit is an error and nothing is sent), and the card shows `Stand: <sha> (<branch>, <repo>) · in dev: ja|nein|unbekannt (vom Agenten geprüft, <time>)`; "in dev" is judged against `--dev <ref>`, else `origin/dev`, else `dev` (no fetch; none found = unbekannt). Without `--commit` the request still goes through, with a warning (it will become required). You never write "abgenommen": only Joe's click does.
 To let Joe choose, `board entscheidung <task> "<question?>" --option a="…" --option b="…" [--empfehlung a]
 [--datei <bild>] [--titel "<heading>"] [--worum "<two or three sentences: what it is about>"]` (same
 plain-words rule; Joe sees the heading, the background and his earlier answer on the card); his click comes back as `[Board-Entscheidung] …` in your mailbox

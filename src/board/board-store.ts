@@ -286,6 +286,60 @@ export interface BoardAnfrage {
   teile?: BoardTeil[];
   /** What Joe checks in the play test (`--pruef`), ids p1… given by the server (vertrag-pruefpunkte §2). */
   pruefpunkte?: BoardPruefpunkt[];
+  /** C2: the state the request hangs on, as the agent's own git said it; absent = "ohne Commit". */
+  commit?: AnfrageCommit;
+}
+
+/**
+ * The state an approval request hangs on (C2, `board abnahme --commit`): what the agent's own `git` said where it ran. The board
+ * never starts git: every field is the agent's statement, with the time it checked (`geprueftAm`); `inDev` null = unknown (no
+ * dev branch found). Optional: a request without it is "ohne Commit".
+ */
+export interface AnfrageCommit {
+  /** The full commit id (40 lowercase hex). */
+  sha: string;
+  /** The branch the agent was on, or `detached`. */
+  branch: string;
+  /** The repository's folder name. */
+  repo: string;
+  /** The ref `inDev` was judged against (`origin/dev`, `dev`, or the one named); null when none was found. */
+  devRef: string | null;
+  inDev: boolean | null;
+  /** When the agent checked (ISO time). */
+  geprueftAm: string;
+}
+export const MAX_COMMIT_TEXT = 120;
+
+/** The commit of a request, strictly (a refusal says which field); null fields stay null. */
+export function normalizeCommit(raw: unknown): AnfrageCommit | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'commit must be an object' };
+  const c = raw as Record<string, unknown>;
+  if (typeof c.sha !== 'string' || !/^[0-9a-f]{40}$/.test(c.sha))
+    return { error: 'commit.sha: 40 lowercase hex characters' };
+  const branch = textProblem(c.branch, MAX_COMMIT_TEXT, 'commit.branch');
+  if (branch) return { error: branch };
+  const repo = textProblem(c.repo, 80, 'commit.repo');
+  if (repo) return { error: repo };
+  for (const f of ['branch', 'repo'] as const)
+    if (/[\n\r\t]/.test(c[f] as string)) return { error: `commit.${f} must be one line` };
+  let devRef: string | null = null;
+  if (c.devRef !== null && c.devRef !== undefined) {
+    const why = textProblem(c.devRef, MAX_COMMIT_TEXT, 'commit.devRef');
+    if (why) return { error: why };
+    if (/[\n\r\t]/.test(c.devRef as string)) return { error: 'commit.devRef must be one line' };
+    devRef = c.devRef as string;
+  }
+  if (c.inDev !== null && typeof c.inDev !== 'boolean') return { error: 'commit.inDev: true, false or null' };
+  if (typeof c.geprueftAm !== 'string' || Number.isNaN(Date.parse(c.geprueftAm)) || c.geprueftAm.length > 40)
+    return { error: 'commit.geprueftAm must be a time' };
+  return {
+    sha: c.sha,
+    branch: (c.branch as string).trim(),
+    repo: (c.repo as string).trim(),
+    devRef,
+    inDev: c.inDev,
+    geprueftAm: new Date(c.geprueftAm).toISOString(),
+  };
 }
 
 export const MAX_PRUEFPUNKTE = 8;
@@ -431,7 +485,7 @@ export function normalizeTeile(raw: unknown): BoardTeil[] | { error: string } {
   return out;
 }
 
-function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
+function normalizeAnfrage(raw: unknown, strikt = true): BoardAnfrage | { error: string } {
   if (!raw || typeof raw !== 'object') return { error: 'anfrage must be an object' };
   const a = raw as Record<string, unknown>;
   const why =
@@ -454,6 +508,12 @@ function normalizeAnfrage(raw: unknown): BoardAnfrage | { error: string } {
   if (Array.isArray(a.uebersteuert)) {
     const w = a.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));
     if (w.length) out.uebersteuert = w.slice(0, 8);
+  }
+  // C2: on writing a bad commit is refused with its reason; on reading only the commit falls away, the request stays.
+  if (a.commit !== undefined) {
+    const c = normalizeCommit(a.commit);
+    if (!('error' in c)) out.commit = c;
+    else if (strikt) return c;
   }
   return out;
 }
@@ -768,7 +828,7 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   }
   if (typeof e.beleg === 'string') entry.beleg = e.beleg;
   if (e.anfrage !== undefined) {
-    const a = normalizeAnfrage(e.anfrage);
+    const a = normalizeAnfrage(e.anfrage, false);
     if (!('error' in a)) entry.anfrage = a;
   }
   if (typeof e.anfrageId === 'string' && UUID_RE.test(e.anfrageId)) entry.anfrageId = e.anfrageId;

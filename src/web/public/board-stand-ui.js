@@ -172,6 +172,39 @@ function boardAmpelEl(ampel) {
   return el;
 }
 
+/**
+ * The state an approval request hangs on (C2): "Stand: abc1234 (branch, repo) · in dev: ja | nein | unbekannt (vom Agenten
+ * geprüft, <Zeit>)" - the same words as the server's commitZeile (board-commit.ts); the time of the check is always there ("in dev:
+ * ja" never stands without it), "nein" is yellow, a click on the short sha copies the full one. No commit: "ohne Commit", grey.
+ */
+function boardCommitEl(c) {
+  const p = boardEl('p', 'pb-commit');
+  if (!c || !c.sha) {
+    p.classList.add('ohne');
+    p.textContent = 'ohne Commit';
+    return p;
+  }
+  const kurz = boardEl('button', 'pb-commit-sha', c.sha.slice(0, 7));
+  kurz.type = 'button';
+  kurz.title = 'Vollen Hash kopieren';
+  kurz.addEventListener('click', () => {
+    try {
+      navigator.clipboard?.writeText(c.sha);
+      kurz.dataset.kopiert = '1';
+    } catch {
+      /* no clipboard: the full hash stays in the tooltip */
+    }
+  });
+  kurz.title = `Vollen Hash kopieren: ${c.sha}`;
+  const dev = c.inDev === true ? 'ja' : c.inDev === false ? 'nein' : 'unbekannt';
+  const zeit = String(c.geprueftAm || '')
+    .slice(0, 16)
+    .replace('T', ' ');
+  const devEl = boardEl('span', `pb-commit-dev${c.inDev === false ? ' nein' : ''}`, `in dev: ${dev}`);
+  p.append('Stand: ', kurz, ` (${c.branch}, ${c.repo}) · `, devEl, ` (vom Agenten geprüft, ${zeit})`);
+  return p;
+}
+
 Object.assign(CodemanApp.prototype, {
   /**
    * The block `arbeit` ("Arbeit jetzt", F2): the cards at the point from the profile answer's `arbeit` (the server sorted and

@@ -653,6 +653,7 @@ Object.assign(CodemanApp.prototype, {
         `Anfrage von ${c.owner?.name ?? 'dem Agenten'}. Merge main, Play und Löschen nur an der Konsole.`
       )
     );
+    if (typeof boardCommitEl === 'function') body.append(boardCommitEl(n.anfrage?.commit));
     if (n.anfrage?.technik) body.append(boardEl('p', 'pb-technik', `Technik: ${n.anfrage.technik}`));
   },
 

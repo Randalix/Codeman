@@ -1514,6 +1514,7 @@ Object.assign(CodemanApp.prototype, {
     }
     // Check points (board-pruef-ui.js): only read here; Joe judges them in "Für dich".
     if (n.pruefpunkte?.length && this._boardPruefFuer) box.append(this._boardPruefFuer(d, n, { nurLesen: true }));
+    if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit));
     if (a.technik) box.append(boardEl('p', 'pb-technik', `Technik: ${a.technik}`));
     if (a.uebersteuert?.length)
       box.append(boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${a.uebersteuert.join(', ')}`));

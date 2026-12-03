@@ -5374,3 +5374,35 @@ span.pb-kz-mchip {
     min-height: 44px;
   }
 }
+
+/* ── C2: der Stand, an dem eine Abnahme-Anfrage hängt ── */
+.pb-commit {
+  margin: 6px 0;
+  color: var(--pb-ink-2);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.pb-commit.ohne {
+  color: var(--pb-ink-3, var(--pb-ink-2));
+  font-style: italic;
+}
+.pb-commit-sha {
+  font: inherit;
+  font-family: ui-monospace, monospace;
+  color: var(--pb-ink);
+  background: var(--pb-grid);
+  border: 1px solid var(--pb-edge);
+  border-radius: 4px;
+  padding: 0 4px;
+  cursor: pointer;
+}
+.pb-commit-sha[data-kopiert] {
+  border-color: var(--pb-ok);
+}
+.pb-commit-dev.nein {
+  color: var(--pb-ink);
+  background: var(--pb-warn-soft);
+  border: 1px solid var(--pb-warn);
+  border-radius: 4px;
+  padding: 0 4px;
+}

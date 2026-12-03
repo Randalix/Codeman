@@ -53,6 +53,9 @@ import {
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
 import { elternGrund, normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
 import { MAX_MS_FELD_HARD } from './board/board-ms-info.js';
+import { commitZeile, pruefZeit } from './board/board-commit.js';
+import type { AnfrageCommit } from './board/board-store.js';
+import { commitStand, type CommitStand, type GitRunner } from './board-git.js';
 import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
@@ -149,6 +152,9 @@ interface FlowNodeRow {
  * Every version of the approval request, oldest first (notizen-w1 1, Welt): its full id (what
  * `board zurueckziehen` takes) and what became of it: offen, ersetzt, zurückgezogen, abgenommen, nachbessern.
  */
+/** C2: the commit of a request in one line (`ohne Commit` when it has none); the time is the date of the check. */
+const commitText = (c: AnfrageCommit | undefined): string => commitZeile(c, c ? pruefZeit(c.geprueftAm) : '');
+
 function anfrageLines(nodes: FlowNodeRow[]): { stand: string; zeile: string }[] {
   const reqs = nodes.filter((n) => n.station === 'abnahme' && n.anfrage && n.id);
   return reqs.map((n, i) => {
@@ -166,7 +172,7 @@ function anfrageLines(nodes: FlowNodeRow[]): { stand: string; zeile: string }[] 
             : 'beantwortet';
     return {
       stand,
-      zeile: `  F${i + 1} ${n.id} ${stand}${n.ts ? ` · ${n.ts.slice(0, 16).replace('T', ' ')}` : ''} · ${n.title}`,
+      zeile: `  F${i + 1} ${n.id} ${stand}${n.ts ? ` · ${n.ts.slice(0, 16).replace('T', ' ')}` : ''} · ${n.title} · ${commitText((n.anfrage as { commit?: AnfrageCommit } | undefined)?.commit)}`,
     };
   });
 }
@@ -573,6 +579,8 @@ function teileBody(teile: TeilEingabe[], refs: Record<string, unknown>[]) {
   });
 }
 
+export const OHNE_COMMIT_WARNUNG = 'ohne --commit: die Abnahme hängt an keinem Stand (wird Pflicht)';
+
 export interface BoardAbnahmeOptions {
   task: string;
   aenderung: string;
@@ -592,6 +600,12 @@ export interface BoardAbnahmeOptions {
   fileSize?: (p: string) => number;
   readFile?: (p: string) => Buffer;
   cwd?: string;
+  /** C2: the commit the request hangs on (`sha`, as `fix --commit` takes it, with an optional `@repo`) and the ref for "in dev". */
+  commit?: string;
+  dev?: string;
+  /** Injectable for tests (the agent's own git). */
+  git?: GitRunner;
+  now?: () => Date;
 }
 
 /**
@@ -617,6 +631,15 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       BOARD_EXIT.refused
     );
   }
+  // C2: the commit is looked up first; an unknown one is an error and nothing is sent.
+  let commit: CommitStand | undefined;
+  if (o.dev !== undefined && o.commit === undefined) return failWith(deps, '--dev needs --commit', BOARD_EXIT.refused);
+  if (o.commit !== undefined) {
+    const [sha, repoName] = o.commit.split('@');
+    const c = await commitStand(sha, o.dev, o.cwd ?? process.cwd(), o.git, o.now);
+    if ('error' in c) return failWith(deps, c.error, BOARD_EXIT.refused);
+    commit = repoName ? { ...c, repo: repoName.slice(0, 80) } : c;
+  }
   const host = o.host ?? hostname();
   const exists = o.fileExists ?? existsSync;
   const files: string[] = [];
@@ -639,7 +662,7 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       `${ohne.map((f) => f.split('/').pop()).join(', ')}: kein Prüfpunkt nennt ${ohne.length === 1 ? 'dieses Bild' : 'diese Bilder'} (worauf soll Joe achten?): --pruef "Text|${ohne[0].split('/').pop()}"`,
       BOARD_EXIT.refused
     );
-  if (o.vorschau) return vorschau(deps, o, { aenderung, frage, technik, teile, pruef, files, host });
+  if (o.vorschau) return vorschau(deps, o, { aenderung, frage, technik, teile, pruef, files, host, commit });
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
@@ -668,6 +691,7 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       ...(technik ? { technik } : {}),
       ...(o.trotzdem ? { trotzdem: true } : {}),
       ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
+      ...(commit ? { commit } : {}),
       pruefpunkte: pruef.map((x) => {
         const ids = x.dateien.flatMap((d) => {
           const k = refs.find((r) => r.pfad === d)?.kopie as { id: string } | undefined;
@@ -690,10 +714,19 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     return failWith(deps, describeFailure(res), codeFor(res.status));
   }
   const d = res.json.data as { id: string; task: string; uebersteuert?: string[] };
+  const ohneCommit = commit === undefined;
   if (deps.json) {
-    deps.io.out(JSON.stringify({ ...d, kopien: copies.length, ...(notes.length ? { hinweise: notes } : {}) }));
+    deps.io.out(
+      JSON.stringify({
+        ...d,
+        kopien: copies.length,
+        ...(notes.length ? { hinweise: notes } : {}),
+        ...(commit ? { commit } : { warning: 'abnahme without --commit' }),
+      })
+    );
     return BOARD_EXIT.ok;
   }
+  if (ohneCommit) deps.io.err(palette.warn(`${GLYPH.warn} ${OHNE_COMMIT_WARNUNG}`));
   out(
     deps,
     `ok Abnahme-Anfrage (${d.task.slice(0, 8)}) – ${copies.length} Bild(er) – ${pruef.length} Prüfpunkt${pruef.length === 1 ? '' : 'e'} – Joe sieht sie unter „Wartet auf dich“${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}`
@@ -713,6 +746,7 @@ async function vorschau(
     pruef: PruefEingabe[];
     files: string[];
     host: string;
+    commit?: CommitStand;
   }
 ): Promise<number> {
   const lokal: string[] = [];
@@ -732,6 +766,7 @@ async function vorschau(
     path: `/api/board/${encodeURIComponent(o.task)}/anfrage`,
     body: {
       vorschau: true,
+      ...(a.commit ? { commit: a.commit } : {}),
       aenderung: a.aenderung,
       frage: a.frage,
       ...(a.technik ? { technik: a.technik } : {}),
@@ -3173,6 +3208,11 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       'What Joe checks, one sentence, and the pictures it is about: "Sind die Ringe weg?|l6.png,l7.png" (needed: 1 to 8; every picture named by one). Joe judges each point; approval needs all ok',
       (v: string, prev: string[] = []) => [...prev, v]
     )
+    .option(
+      '--commit <sha[@repo]>',
+      'The commit this approval hangs on (checked in this repository: must exist; "in dev" is looked up with git here, no fetch). Without it the request goes through with a warning (it will become required)'
+    )
+    .option('--dev <ref>', 'The ref "in dev" is judged against (default: origin/dev, else dev); needs --commit')
     .option('--vorschau', 'Check everything and print the request as Joe would see it; nothing is sent or uploaded')
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
@@ -3186,6 +3226,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           technik?: string;
           teil?: string[];
           pruef?: string[];
+          commit?: string;
+          dev?: string;
           vorschau?: boolean;
           trotzdem?: boolean;
           json?: boolean;
@@ -3200,6 +3242,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             technik: opts.technik,
             teile: opts.teil,
             pruef: opts.pruef,
+            commit: opts.commit,
+            dev: opts.dev,
             vorschau: opts.vorschau,
             trotzdem: opts.trotzdem,
           })
