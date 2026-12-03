@@ -330,15 +330,8 @@ export function seiteHatLook(seite: readonly SeitenAbschnitt[]): boolean {
 }
 
 /**
- * The standard page (an area without a valid `seite`). The browser keeps the same list in board-seite-ui.js
+ * The standard page (an area without a valid `seite`): ONE description, the template `standard` of `SEITE_VORLAGEN`, resolved
+ * (B5): this constant is derived from it, like the list `seiteFuer` hands out. The browser keeps its twin in board-seite-ui.js
  * (`BOARD_SEITE_STANDARD`); test/board-seite-ui.test.ts compares the two.
  */
-export const STANDARD_SEITE: readonly SeitenAbschnitt[] = [
-  { id: 'kopf', baustein: 'kopf' },
-  { id: 'jetzt', baustein: 'jetzt' },
-  { id: 'bilder', baustein: 'bilder' },
-  { id: 'merkmale', baustein: 'merkmale' },
-  { id: 'kinder', baustein: 'kinder' },
-  { id: 'unterpunkte', baustein: 'unterpunkte' },
-  { id: 'mehr', baustein: 'mehr', inhalt: [...SEITE_MEHR_STANDARD] },
-];
+export const STANDARD_SEITE: readonly SeitenAbschnitt[] = VORLAGE_STANDARD;
