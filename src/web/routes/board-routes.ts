@@ -118,7 +118,7 @@ import { IMPORT_AUTOR } from '../../board/board-import.js';
 import { ABT_RE, MAX_GRUND, MAX_KARTE_TITEL, MAX_TAGS, TAG_RE } from '../../board/board-karte.js';
 import { FREMD_MELDUNG, FREMD_STATIONEN, FremdMelder, fremdLabel } from '../../board/board-fremd.js';
 import { abteilungOf } from '../../board/board-projects.js';
-import { foldSlots, slotAnsicht, slotZeile, slotZeitAufloesen } from '../../board/board-slot.js';
+import { foldSlots, slotAnsicht, slotZeitAufloesen } from '../../board/board-slot.js';
 import { datumVon, uhrzeit } from '../../board/board-zeit.js';
 import { MsLookStore } from '../../board/board-ms-look.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
@@ -1510,7 +1510,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       if (!hatZeit && alt) {
         zeit = `${uhrzeit(Date.parse(alt.von))}-${uhrzeit(Date.parse(alt.bis))}`;
       } else if (alt) heute = datumVon(Date.parse(alt.von));
-      const z = slotZeitAufloesen({ zeit, datum: felder.datum, morgen: felder.morgen }, Date.now(), heute);
+      const z = slotZeitAufloesen({ zeit, datum: felder.datum, morgen: felder.morgen }, deps.service.now(), heute);
       if ('error' in z) return bad(z.error);
       zeile.von = z.von;
       zeile.bis = z.bis;
@@ -1583,26 +1583,30 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     // The doer's name is resolved when sending; one that cannot be found or is ambiguous gets no line, and the answer says so (K9).
     let hinweis: string | undefined;
     const meldet = neu || n.von !== undefined || n.bis !== undefined || n.status !== undefined || werName !== null;
-    if (meldet && fremdMelder.nimm(from, card.task)) {
+    if (meldet) {
       const empfaenger = new Set<string>();
       if (card.owner?.session?.id) empfaenger.add(card.owner.session.id);
       const wer = werName ?? neuStand.wer;
       const treffer = [...ctx.sessions.values()].filter(
         (x) => String(x.name ?? '').toLowerCase() === wer.toLowerCase()
       );
+      // The hint is decided BEFORE the bundling, so it is in every answer (K3).
       if (treffer.length === 1) empfaenger.add(String(treffer[0].id));
       else
         hinweis = treffer.length
           ? `wer "${wer}" is ambiguous: no mailbox line to it`
           : `wer "${wer}" is not a running session: no mailbox line to it`;
       empfaenger.delete(from);
-      const titel = (card.titelJoe?.text ?? card.title).slice(0, 80);
-      const text = `[Board] Slot ${neu ? 'neu' : 'geändert'} auf „${titel}“ (${card.task.slice(0, 8)}): ${slotZeile(neuStand)} · ${neuStand.status}. Ansehen: codeman agent board slot ${card.task.slice(0, 8)}.`;
-      for (const to of empfaenger) postTo(to, text, deps);
+      // W2: a key of its own (not the one of the foreign entries), and no times in the text (they may change a second later).
+      if (fremdMelder.nimm(from, `slot:${card.task}`)) {
+        const titel = (card.titelJoe?.text ?? card.title).slice(0, 80);
+        const text = `[Board] Slot ${neu ? 'neu' : 'geändert'} auf Karte ${card.task.slice(0, 8)} „${titel}“, ansehen mit: codeman agent board slot ${card.task.slice(0, 8)}`;
+        for (const to of empfaenger) postTo(to, text, deps);
+      }
     }
     return {
       success: true,
-      data: { task: card.task, slot: slotAnsicht(neuStand, Date.now()), ...(hinweis ? { hinweis } : {}) },
+      data: { task: card.task, slot: slotAnsicht(neuStand, deps.service.now()), ...(hinweis ? { hinweis } : {}) },
     };
   });
 

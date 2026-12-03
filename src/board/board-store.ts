@@ -761,10 +761,11 @@ const SLOT_KEYS = ['slot', 'von', 'bis', 'wer', 'was', 'ort', 'sha', 'status'];
  * the helper rule, a short word, an `ort` of one line (NOT checked against `SLOT_ORTE`: that is the writer's rule, K7), a hex `sha`
  * (or null), a known status, and at least one field besides `slot`. Returns the normalized line or an error text.
  */
-export function normalizeSlotZeile(raw: unknown): SlotZeile | { error: string } {
+export function normalizeSlotZeile(raw: unknown, leser = false): SlotZeile | { error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'slot must be an object' };
   const r = raw as Record<string, unknown>;
-  for (const k of Object.keys(r)) if (!SLOT_KEYS.includes(k)) return { error: `slot: unknown field ${k}` };
+  // The writer is strict; the reader leaves an unknown key out and keeps the line (a later field rolled back must not lose slots).
+  if (!leser) for (const k of Object.keys(r)) if (!SLOT_KEYS.includes(k)) return { error: `slot: unknown field ${k}` };
   if (typeof r.slot !== 'string' || !UUID_RE.test(r.slot)) return { error: 'slot: id must be a uuid' };
   const out: SlotZeile = { slot: r.slot };
   for (const k of ['von', 'bis'] as const) {
@@ -1012,7 +1013,7 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     entry.helfer = { art: h.art as 'add' | 'weg', name: (h.name as string).trim() };
   }
   if (entry.station === SLOT_STATION) {
-    const z = normalizeSlotZeile((e as Record<string, unknown>).slot);
+    const z = normalizeSlotZeile((e as Record<string, unknown>).slot, true);
     if ('error' in z) return null;
     entry.slot = z;
   }

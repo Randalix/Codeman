@@ -158,5 +158,6 @@ export function slotZeitAufloesen(
   const von = wandzeitZuMs(tag, h1, m1, tz);
   const bisTag = h2 * 60 + m2 < h1 * 60 + m1 ? datumPlus(tag, 1) : tag;
   const bis = wandzeitZuMs(bisTag, h2, m2, tz);
+  if (bis === von) return { error: 'zeit: the end equals the start (a slot has a length)' };
   return { von: new Date(von).toISOString(), bis: new Date(bis).toISOString() };
 }

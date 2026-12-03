@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
@@ -262,12 +262,8 @@ describe('S2: ruhend, slot, heute', () => {
       expect(Date.parse(m.bis) - Date.parse(m.von)).toBe(H);
       expect(m.zeile).toContain('bis morgen 00:30');
       const morgen = await neu({ zeit: '10:00-11:00', datum: undefined, morgen: true });
-      const heute = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }).format(Date.now());
-      const t = new Date(`${heute}T00:00:00Z`);
-      t.setUTCDate(t.getUTCDate() + 1);
-      expect(new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }).format(Date.parse(morgen.von))).toBe(
-        t.toISOString().slice(0, 10)
-      );
+      // the service clock is 2026-12-02 (Berlin), so tomorrow is the 3rd
+      expect(morgen.von).toBe('2026-12-03T09:00:00.000Z');
     });
   });
 
@@ -412,6 +408,84 @@ describe('S2: ruhend, slot, heute', () => {
       expect(r.statusCode).toBe(200);
       expect(r.json().data.hinweis).toMatch(/not a running session/);
       expect(JSON.stringify(agentInbox.read(OWNER, { receiver: false }).messages)).toContain('Slot neu');
+    });
+  });
+
+  describe('Nachtrag 5: review fixes', () => {
+    const inbox = (id: string) => agentInbox.read(id, { receiver: false }).messages.map((m) => m.text as string);
+    it('W1: a card without activity today but with a decision put today shows in Heute as `joe`', async () => {
+      clock = MORGENS - 48 * H;
+      arbeit();
+      clock = MORGENS;
+      store.append({
+        task: T1,
+        station: 'entscheidung',
+        text: 'Welche Rampe?',
+        entscheidung: {
+          optionen: [
+            { key: 'a', text: 'Steil' },
+            { key: 'b', text: 'Flach' },
+          ],
+        },
+        autor: autor(OWNER),
+      } as never);
+      const e = (await app.inject({ method: 'GET', url: '/api/board/heute' })).json().data.eintraege;
+      expect(e).toHaveLength(1);
+      expect(e[0]).toMatchObject({ art: 'joe', ergebnis: 'offen' });
+    });
+    it('W2: create and move at once: one line, without times; an earlier foreign befund mail does not swallow it', async () => {
+      store.append({ task: T1, station: 'befund', text: 'x', fremd: 'QA', autor: autor(QALEAD) } as never);
+      await app.inject({
+        method: 'POST',
+        url: `/api/board/${T1}/eintrag`,
+        headers: as(QALEAD),
+        payload: { station: 'befund', text: 'Test grün' },
+      });
+      const vorher = inbox(OWNER).length;
+      const a = await neu();
+      await slot({ slot: a.slot, aenderung: { zeit: '10:00-11:00' } });
+      const neue = inbox(OWNER).slice(vorher);
+      expect(neue).toHaveLength(1);
+      expect(neue[0]).toContain('Slot neu');
+      expect(neue[0]).not.toMatch(/\d{1,2}:\d{2}/);
+      expect(neue[0]).toContain(`board slot ${T1.slice(0, 8)}`);
+    });
+    it('K3: the hint for an unknown doer is in the answer also inside the bundling window', async () => {
+      await neu();
+      const r = await slot({ neu: { ...NEU, wer: 'gibt-es-nicht' } });
+      expect(r.json().data.hinweis).toMatch(/not a running session/);
+    });
+    it('K1: an equal end is a 400', async () => {
+      expect((await slot({ neu: { ...NEU, zeit: '10:00-10:00' } })).statusCode).toBe(400);
+    });
+    it('K2: the day of `morgen` comes from the service clock', async () => {
+      const m = await neu({ zeit: '10:00-11:00', datum: undefined, morgen: true });
+      expect(m.von).toBe('2026-12-03T09:00:00.000Z');
+    });
+    it('W3: a stored slot line with a field the reader does not know is read, the slot stays', async () => {
+      const id = '44444444-4444-4444-8444-444444444444';
+      store.append({
+        task: T1,
+        station: SLOT_STATION,
+        text: 'x',
+        slot: {
+          slot: id,
+          von: '2099-01-01T10:00:00.000Z',
+          bis: '2099-01-01T11:00:00.000Z',
+          wer: 'qa-w3',
+          was: 'build',
+          ort: 'Huff',
+        },
+        autor: autor(QALEAD),
+      } as never);
+      const datei = join(dir, readdirRecursive(dir).find((f) => f.includes(T1)) as string);
+      const text = readFileSync(datei, 'utf8').replace('"ort":"Huff"', '"ort":"Huff","zukunft":1');
+      writeFileSync(datei, text);
+      expect(text).toContain('zukunft');
+      const s = (await detail()).slots;
+      expect(s).toHaveLength(1);
+      expect(s[0].slot).toBe(id);
+      expect(s[0].zukunft).toBeUndefined();
     });
   });
 

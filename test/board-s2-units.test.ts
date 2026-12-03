@@ -202,9 +202,9 @@ describe('slotZeitAufloesen', () => {
       bis: '2026-12-10T09:00:00.000Z',
     });
   });
-  it('an end before the start ends on the next day; an equal end is the same instant', () => {
+  it('an end before the start ends on the next day; an equal end is refused (K1)', () => {
     expect(r({ zeit: '23:30-00:30' })).toEqual({ von: '2026-12-02T22:30:00.000Z', bis: '2026-12-02T23:30:00.000Z' });
-    expect(r({ zeit: '10:00-10:00' })).toEqual({ von: '2026-12-02T09:00:00.000Z', bis: '2026-12-02T09:00:00.000Z' });
+    expect('error' in r({ zeit: '10:00-10:00' })).toBe(true);
   });
   it('errors: shape, ranges, datum together with morgen, a wrong datum', () => {
     for (const bad of [

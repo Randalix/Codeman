@@ -2933,6 +2933,11 @@ export async function agentBoardSlot(deps: AgentDeps, o: SlotOpts): Promise<numb
   if (o.ort !== undefined) felder.ort = o.ort;
   if (o.sha !== undefined) felder.sha = o.sha === '-' ? null : o.sha;
   if (o.status !== undefined) felder.status = o.status;
+  if (o.zeit !== undefined) {
+    const m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/.exec(o.zeit.trim());
+    if (m && Number(m[1]) * 60 + Number(m[2]) === Number(m[3]) * 60 + Number(m[4]))
+      return usage('slot: Ende gleich Anfang (ein Slot hat eine Länge)');
+  }
   const neu = o.id === 'neu';
   if (o.id === undefined) {
     if (Object.keys(felder).length)

@@ -256,7 +256,7 @@ export class BoardService {
     private readonly store: BoardStore,
     private readonly tw: TwSource,
     private readonly sessions: () => BoardSessionView[],
-    private readonly now: () => number = Date.now,
+    readonly now: () => number = Date.now,
     /** Read per use, so a changed board.json applies without a restart. */
     readonly projects: () => BoardProjects = () => loadProjects(loadBoardConfig())
   ) {}
@@ -744,15 +744,15 @@ export class BoardService {
   }
 
   /**
-   * S2c: the timeline "Heute" over the SAME card set `list()` shows (finished imported cards are history, not in it). Only cards with
-   * activity since 0:00 Berlin can hold an entry of today (every station read here counts as activity), so only those are read.
+   * S2c: the timeline "Heute" over the SAME card set `list()` shows (finished imported cards are history, not in it). No pre-filter by
+   * `lastActivity`: decisions and their answers are annotations and do not count as activity, so every card's entries are read.
    */
   async heute(): Promise<{ von: string; eintraege: HeuteEintrag[] }> {
     const { cards: all } = await this.allCards();
     const jetzt = this.now();
     const ab = tagesanfang(jetzt);
     const karten = all
-      .filter((c) => !istErledigtTw(c) && c.lastActivity && Date.parse(c.lastActivity) >= ab)
+      .filter((c) => !istErledigtTw(c))
       .map((c) => ({ task: c.task, titel: c.titelJoe?.text ?? c.title, entries: this.store.read(c.task) }));
     return { von: new Date(ab).toISOString(), eintraege: heuteEintraege(karten, jetzt) };
   }
