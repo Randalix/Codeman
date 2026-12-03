@@ -211,6 +211,23 @@ describe('Part 3 with a concept', () => {
     expect(teil3(doc).querySelector('.pb-kz-mehr')).toBeNull();
   });
 
+  // C-2: the chapter line links to the chapter's page when that point is in the tree.
+  it('the chapter has a link to its page only when that point exists', async () => {
+    const { app, doc } = await boot();
+    await oeffne(app, 'lv-07');
+    expect(teil3(doc).querySelector('.pb-kz-kapitelseite')).toBeNull(); // kap-2 is not in this tree
+    const echt = app._boardPunktZeile.bind(app);
+    app._boardPunktZeile = (k: string) => (k === 'kap-2' ? { node: {} } : echt(k));
+    app._renderBoard();
+    await sleep(40);
+    const b = teil3(doc).querySelector('.pb-kz-kapitelseite') as HTMLButtonElement;
+    expect(b.textContent).toBe('Kapitelseite 2');
+    const auf = vi.fn();
+    app._boardPunktOeffnen = auf;
+    b.click();
+    expect(auf).toHaveBeenCalledWith('kap-2');
+  });
+
   it('lists A to D with sentence, metre chip, small picture; hostile text stays text', async () => {
     const { app, doc } = await boot();
     await oeffne(app, 'lv-07');

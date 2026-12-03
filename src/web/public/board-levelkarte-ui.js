@@ -283,6 +283,18 @@ function boardLkSeitenLevel() {
 }
 
 /**
+ * The `m` of the address for the map of level `lv` (`L07`), or null: used once per page opening, and only by the map of the page's own
+ * level (C3f: a page with several level maps gives it to the right one, not to the first one built).
+ */
+function boardLkAdresseM(lv) {
+  if (boardLkAdresseVerbraucht) return null;
+  const seitenLv = boardLkSeitenLevel();
+  if (seitenLv !== null && seitenLv !== lv) return null;
+  boardLkAdresseVerbraucht = true;
+  return boardLkMLesen(typeof location !== 'undefined' ? location.search : '');
+}
+
+/**
  * The map. `ebenen` are extra layers after the standard ones. `onKlick({ x, z, m })` fires for a click on the
  * map itself (not after a drag, not on a mark); `m` is null when no route point is within 40 m. The returned
  * element carries `boardLk = { hervor(nr, an) }`.
@@ -413,15 +425,11 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
   };
   void onHover;
   // B9: `?m=` in the address jumps there once the picture is in (the first map of this page load only).
-  const seitenLv = boardLkSeitenLevel();
-  if (!boardLkAdresseVerbraucht && (seitenLv === null || seitenLv === (k.lv ?? null))) {
-    boardLkAdresseVerbraucht = true;
-    const m0 = boardLkMLesen(typeof location !== 'undefined' ? location.search : '');
-    if (m0 !== null) {
-      const los = () => wrap.boardLk.zoomZuM(m0);
-      if (img.complete && img.naturalWidth > 0) los();
-      else img.addEventListener('load', los, { once: true });
-    }
+  const m0 = boardLkAdresseM(k.lv ?? null);
+  if (m0 !== null) {
+    const los = () => wrap.boardLk.zoomZuM(m0);
+    if (img.complete && img.naturalWidth > 0) los();
+    else img.addEventListener('load', los, { once: true });
   }
   return wrap;
 }

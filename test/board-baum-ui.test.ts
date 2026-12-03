@@ -128,6 +128,23 @@ describe('Baum view', () => {
     expect(row(doc, 'punkt:lv-06')!.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('C-2 (C3e): a point whose state begins "abgelöst" is dimmed and shows the state as text; it stays a normal, clickable row', async () => {
+    const { app, doc } = await boot();
+    const tree = (await app._apiJson()) as any;
+    tree.wurzeln[0].kinder[1].abgeloest = 'abgelöst durch <b>kap-3</b>';
+    app._apiJson = vi.fn(async () => tree);
+    app._board.baum = null;
+    await app._boardBaumLoad();
+    const r = row(doc, 'punkt:lv-07')!;
+    expect(r.classList.contains('abgeloest')).toBe(true);
+    expect(r.querySelector('.pb-baum-abgeloest')!.textContent).toBe('abgelöst durch <b>kap-3</b>');
+    expect(r.querySelector('b')).toBeNull();
+    expect(row(doc, 'punkt:lv-06')!.classList.contains('abgeloest')).toBe(false);
+    expect(readFileSync(join(__dirname, '..', 'src', 'web', 'public', 'board.css'), 'utf8')).toMatch(
+      /\.pb-baum-row\.abgeloest \.pb-baum-t,[^{]*\{[^}]*opacity: 0\.55/
+    );
+  });
+
   it('P1b K3: a point whose parent does not count shows "Eltern?" with the reason as text', async () => {
     const { app, doc } = await boot();
     const tree = (await app._apiJson()) as any;

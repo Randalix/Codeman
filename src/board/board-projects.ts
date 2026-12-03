@@ -168,12 +168,20 @@ function elternOf(raw: unknown, key: string): string | null {
   return PUNKT_KEY_RE.test(e) && e !== key ? e : null;
 }
 
+const geloggt = new Set<string>();
+
 /** A milestone's `zustand` from board.json (K10): one line, at most `ZUSTAND_MAX` characters; anything else is left out with a warning, never cut. */
 function zustandOf(raw: unknown, key: string): string | null {
   if (raw === undefined || raw === null || raw === '') return null;
   const t = typeof raw === 'string' ? raw.trim() : '';
   if (t && !/[\n\r\t]/.test(t) && [...t].length <= ZUSTAND_MAX) return t;
-  warnSeite(`(meilenstein ${key})`, [`zustand ist keine Zeile mit höchstens ${ZUSTAND_MAX} Zeichen, fällt weg`]);
+  const w = `zustand ist keine Zeile mit höchstens ${ZUSTAND_MAX} Zeichen, fällt weg`;
+  const k = `meilenstein ${key}|${w}`;
+  if (!geloggt.has(k)) {
+    if (geloggt.size > 500) geloggt.clear();
+    geloggt.add(k);
+    console.warn(`[board] meilenstein ${key}: ${w}`);
+  }
   return null;
 }
 
@@ -207,7 +215,6 @@ function feldDefs(raw: unknown, bereich: string): MsFeldDef[] | null {
 }
 
 /** Each warning of an area once per process (the config is read again and again), into the server log. */
-const geloggt = new Set<string>();
 function warnSeite(bereich: string, warnungen: readonly string[]): void {
   for (const w of warnungen) {
     const k = `${bereich}|${w}`;
