@@ -51,7 +51,7 @@ import {
   MAX_JOE_SATZ_CHARS,
 } from './board/joe-text.js';
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
-import { normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
+import { elternGrund, normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
 import { MAX_MS_FELD_HARD } from './board/board-ms-info.js';
 import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
 
@@ -2560,6 +2560,96 @@ export async function agentBoardStand(
   return BOARD_EXIT.ok;
 }
 
+/** One row of the milestone list: the point, how deep it stands, and why it stands on top when its parent does not count. */
+export interface MeilensteinZeile {
+  p: Punkt;
+  tiefe: number;
+  hinweis?: string;
+}
+
+/**
+ * The project's milestones as the tree shows them (B10): a milestone with a valid parent that is itself a milestone stands
+ * under it, indented, in the server's order; the tree's own rule decides what is valid (`elternGrund`, the same as the server and
+ * the browser: a parent in another area, a loop, or one that does not exist). Such a point, and one whose parent is no
+ * milestone, stands on top, with the reason, not indented. At most 20 levels.
+ */
+export function meilensteinBaum(punkte: readonly Punkt[]): MeilensteinZeile[] {
+  const byKey = new Map(punkte.map((p) => [p.key, p]));
+  const ms = punkte.filter((p) => p.art === 'meilenstein');
+  const msKeys = new Set(ms.map((p) => p.key));
+  const kinder = new Map<string, Punkt[]>();
+  const wurzeln: MeilensteinZeile[] = [];
+  for (const p of ms) {
+    const nein = p.eltern ? elternGrund(p, byKey) : null;
+    if (!p.eltern) wurzeln.push({ p, tiefe: 0 });
+    else if (nein) wurzeln.push({ p, tiefe: 0, hinweis: nein.grund ?? `eltern ${p.eltern} gibt es nicht` });
+    else if (!msKeys.has(p.eltern)) wurzeln.push({ p, tiefe: 0, hinweis: `unter ${p.eltern} (kein Meilenstein)` });
+    else kinder.set(p.eltern, [...(kinder.get(p.eltern) ?? []), p]);
+  }
+  const out: MeilensteinZeile[] = [];
+  const setze = (z: MeilensteinZeile) => {
+    out.push(z);
+    if (z.tiefe >= 20) return;
+    for (const k of kinder.get(z.p.key) ?? []) setze({ p: k, tiefe: z.tiefe + 1 });
+  };
+  for (const w of wurzeln) setze(w);
+  return out;
+}
+
+/**
+ * `board meilensteine [--projekt P] [--flach]`: the milestones of a project, the folder structure indented like the browser's
+ * tree; `--flach` one line each in the server's order with the parent named. Reads only (GET …/punkte).
+ */
+export async function agentBoardMeilensteine(
+  deps: AgentDeps,
+  o: { projekt?: string; flach?: boolean } = {}
+): Promise<number> {
+  let projekt = o.projekt?.trim();
+  if (!projekt) {
+    const l = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
+    projekt = (l.json?.data as { standard?: string } | undefined)?.standard;
+    if (!l.json?.success || !projekt) return failWith(deps, describeFailure(l), codeFor(l.status));
+  }
+  if (!MS_KEY_RE.test(projekt))
+    return failWith(deps, `--projekt ${projekt}: ein Projektschlüssel wie neon`, BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'GET',
+    path: `/api/board/projekt/${encodeURIComponent(projekt)}/punkte`,
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const punkte = (res.json.data as { punkte: Punkt[] }).punkte;
+  const zeilen = o.flach
+    ? punkte.filter((p) => p.art === 'meilenstein').map((p): MeilensteinZeile => ({ p, tiefe: 0 }))
+    : meilensteinBaum(punkte);
+  if (deps.json) {
+    deps.io.out(
+      JSON.stringify({
+        projekt,
+        meilensteine: zeilen.map((z) => ({
+          key: z.p.key,
+          name: z.p.name,
+          bereich: z.p.bereich,
+          eltern: z.p.eltern,
+          ...(o.flach ? {} : { tiefe: z.tiefe }),
+          ...(z.hinweis ? { hinweis: z.hinweis } : {}),
+        })),
+      })
+    );
+    return BOARD_EXIT.ok;
+  }
+  if (!zeilen.length) {
+    out(deps, `keine Meilensteine in ${projekt}`);
+    return BOARD_EXIT.ok;
+  }
+  for (const z of zeilen) {
+    const bereich = z.p.bereich ? `  [${z.p.bereich}]` : '';
+    const eltern = o.flach && z.p.eltern ? `  (eltern ${z.p.eltern})` : '';
+    const hinweis = z.hinweis ? `  ! ${z.hinweis}` : '';
+    deps.io.out(`${'  '.repeat(z.tiefe)}${z.p.key}  ${z.p.name}${bereich}${eltern}${hinweis}`);
+  }
+  return BOARD_EXIT.ok;
+}
+
 /** Write a comment, an answer or "done"; one line back. */
 export async function agentBoardKommentar(
   deps: AgentDeps,
@@ -3255,6 +3345,18 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--json', 'Machine-readable output')
     .action((task: string, meilenstein: string | undefined, opts: { folgt?: string[]; json?: boolean }) =>
       run(Boolean(opts.json), (deps) => agentBoardMeilenstein(deps, { task, meilenstein, folgt: opts.folgt }))
+    );
+
+  board
+    .command('meilensteine')
+    .description(
+      "List a project's milestones as a tree (a milestone under its parent, indented like the board's tree; a point whose parent does not count there stands on top with the reason); --flach: one line each in the server's order. Reads only. (The verb that sets a card's milestone is `meilenstein <task> <key>`.)"
+    )
+    .option('--projekt <key>', "Project key (default: the board's standard project)")
+    .option('--flach', 'One line per milestone, no indentation, the parent named')
+    .option('--json', 'Machine-readable output')
+    .action((opts: { projekt?: string; flach?: boolean; json?: boolean }) =>
+      run(Boolean(opts.json), (deps) => agentBoardMeilensteine(deps, opts))
     );
 
   board
