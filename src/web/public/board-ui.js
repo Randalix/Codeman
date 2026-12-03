@@ -65,7 +65,6 @@ function boardThemaAnwenden(v) {
   for (const b of document.querySelectorAll('.pb-thema-schalter button'))
     b.setAttribute('aria-pressed', String(b.dataset.thema === (v === 'hell' || v === 'dunkel' ? v : 'auto')));
 }
-/** The selected project, per device (board.json `projekte`; default: the server's standard). */
 /**
  * Unwraps the API envelope of a body read from a `_api` response, as `_apiJson` does: `{ success: true, data }` gives
  * `data`, `{ success: false }` gives null, a bare body (an old fake, a legacy route) stays as it is. The server wraps
@@ -79,6 +78,7 @@ function boardApiEntpacken(body) {
   return body;
 }
 
+/** The selected project, per device (board.json `projekte`; default: the server's standard). */
 const BOARD_PROJEKT_KEY = 'codeman-board-projekt';
 const BOARD_SSE_DEBOUNCE_MS = 400;
 const BOARD_ST = ['plan', 'ursache', 'befund', 'fix', 'beleg', 'abnahme'];
