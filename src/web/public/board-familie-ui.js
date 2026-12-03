@@ -17,6 +17,8 @@
  * @loadorder after board-look-ui.js
  */
 
+/** B8: the picture board reloads at most this often on `board:updated`. */
+const BOARD_TAFEL_NEU_MS = 2000;
 const BOARD_FAM_STUFE = { offen: 'offen', kandidat: 'Kandidat', abgenommen: 'abgenommen' };
 /** A tile picture and a tile open the type; these elements keep their own click. */
 const BOARD_FAM_EIGEN = 'button, a, input, textarea, label, .pb-km-pop, video';
@@ -224,11 +226,40 @@ Object.assign(CodemanApp.prototype, {
           t.fehler = true;
         })
         .finally(() => {
-          t.geladenAm = Date.now();
+          t.geladenAm = t.neuNoetig ? 0 : Date.now();
+          t.neuNoetig = false;
           if (b.baum?.sel === `bereich:${bereich}`) this._renderBoard?.();
         });
     }
     return t;
+  },
+
+  /**
+   * B8: a `board:updated` that concerns the project (its payload carries `projekt` equal to it, or `meilenstein` with the
+   * prefix `<projekt>/`; a bare `{ task }` or `{ task: null }` does not) drops the board's cache, so the next draw loads it
+   * again instead of waiting for the 30 s. At most every 2 s: a burst of events makes one reload at the end of the window.
+   */
+  _boardTafelNeu(d) {
+    const t = this._board?.tafel;
+    if (!t || !d || typeof d !== 'object') return;
+    const projekt = t.key.split('/')[0];
+    const betrifft =
+      d.projekt === projekt || (typeof d.meilenstein === 'string' && d.meilenstein.startsWith(`${projekt}/`));
+    if (!betrifft) return;
+    const warten = Math.max(0, BOARD_TAFEL_NEU_MS - (Date.now() - (this._boardTafelNeuAm || 0)));
+    clearTimeout(this._boardTafelNeuTimer);
+    const los = () => {
+      this._boardTafelNeuAm = Date.now();
+      const tt = this._board?.tafel;
+      if (!tt) return;
+      // A load that is running now ends with the old data: it asks again once (`neuNoetig`).
+      if (tt.laedt) tt.neuNoetig = true;
+      else tt.geladenAm = 0;
+      tt.fehler = false;
+      if (this._board.baum?.sel === `bereich:${tt.key.split('/')[1]}`) this._renderBoard?.();
+    };
+    if (warten) this._boardTafelNeuTimer = setTimeout(los, warten);
+    else los();
   },
 
   /** The picture board on top of an area's pane (`uebersicht: "tafel"`), or null for an area without one. */

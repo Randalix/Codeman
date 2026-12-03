@@ -761,9 +761,11 @@ Object.assign(CodemanApp.prototype, {
     this._renderBoard();
   },
 
-  /** SSE `board:updated` ({ task }): reload while open, debounced. */
-  _onBoardUpdated() {
+  /** SSE `board:updated` ({ task } | { projekt, … } | { meilenstein: '<projekt>/<key>' }): reload while open, debounced. */
+  _onBoardUpdated(d) {
     if (!this._board?.open) return;
+    // B8 (board-familie-ui.js): an event that concerns the project drops the picture board's 30 s cache.
+    this._boardTafelNeu?.(d);
     clearTimeout(this._boardDebounce);
     this._boardDebounce = setTimeout(() => this.loadBoard(), BOARD_SSE_DEBOUNCE_MS);
   },
