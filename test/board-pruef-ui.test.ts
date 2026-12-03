@@ -135,7 +135,9 @@ describe('check points in the board UI', () => {
     expect(posts).toHaveLength(1);
     expect(feld.hidden).toBe(false);
     const ta = feld.querySelector('textarea') as HTMLTextAreaElement;
-    expect(ta.maxLength).toBe(200);
+    // Kleinpaket A: no silent maxLength any more, a counter with the same limit (200) instead
+    expect(ta.maxLength).toBe(-1);
+    expect(feld.querySelector('.pb-zaehler')?.textContent).toBe('0/200');
     ta.value = 'links noch ein Ring';
     (feld.querySelector('button') as HTMLButtonElement).click();
     for (let i = 0; i < 5; i++) await tick();

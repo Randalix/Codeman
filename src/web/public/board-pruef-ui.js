@@ -60,10 +60,12 @@ function boardPruefHerkunft(u) {
 
 /**
  * The list: one row per point, its text, three buttons (aria-pressed shows the stored verdict) and,
- * at ✕, a field for one sentence (≤ 200). `onUrteil(punkt, wert, text)` saves and resolves to true
- * on success; without it (a decided or replaced request) the list is read-only.
+ * at ✕, a field for one sentence (≤ 200, a counter instead of a silent limit: over it the sentence stays whole and sending is
+ * blocked). `onUrteil(punkt, wert, text)` saves and resolves to true on success; without it (a decided or replaced request)
+ * the list is read-only. `opt.app` + `opt.task`: the sentence is kept as a draft (memory and `localStorage`, per request and
+ * point, Kleinpaket A K3) until the server saved it.
  */
-function boardPruefEl(node, onUrteil) {
+function boardPruefEl(node, onUrteil, opt = {}) {
   const punkte = node?.pruefpunkte || [];
   const box = boardEl('div', 'pb-pruef');
   if (!punkte.length) return box;
@@ -88,18 +90,29 @@ function boardPruefEl(node, onUrteil) {
     const feld = boardEl('div', 'pb-pruef-feld');
     const ta = boardEl('textarea', 'pb-input');
     ta.rows = 2;
-    ta.maxLength = 200;
     ta.placeholder = 'Was fehlt? (ein Satz, freiwillig)';
-    ta.value = p.urteil?.wert === 'nachbessern' ? p.urteil.text || '' : '';
+    // A draft (typed, not saved yet) comes before the stored sentence; the key holds the request id (ids hold per request).
+    const feldName = `pruef.${node.id}.${p.id}`;
+    const entwurf = opt.app && opt.task ? opt.app._boardEntwurfText?.(opt.task, feldName) : '';
+    ta.value = entwurf || (p.urteil?.wert === 'nachbessern' ? p.urteil.text || '' : '');
     const senden = boardEl('button', 'pb-btn danger', 'Zurück mit diesem Satz');
     senden.type = 'button';
-    feld.append(ta, senden);
-    feld.hidden = aktuell !== 'nachbessern';
+    const zaehler =
+      typeof boardZaehlerEl === 'function'
+        ? boardZaehlerEl(ta, 200, (zu) => (senden.disabled = zu || !onUrteil))
+        : null;
+    feld.append(ta, ...(zaehler ? [zaehler] : []), senden);
+    // A sentence typed but not saved keeps its field open.
+    feld.hidden = aktuell !== 'nachbessern' && !entwurf;
+    if (opt.app && opt.task)
+      ta.addEventListener('input', () => opt.app._boardEntwurfSetzen?.(opt.task, feldName, ta.value));
     const speichern = async (wert, text, btn) => {
       if (!onUrteil) return;
       btn.disabled = true;
       const ok = await onUrteil(p.id, wert, text);
       if (!ok) btn.disabled = false;
+      // Saved: the sentence's draft is no longer needed.
+      else if (opt.app && opt.task) opt.app._boardEntwurfWeg?.(opt.task, feldName);
     };
     for (const w of BOARD_PRUEF_WERTE) {
       const b = boardEl('button', `pb-btn pb-pruef-btn ${w.wert}`);
@@ -119,7 +132,7 @@ function boardPruefEl(node, onUrteil) {
       };
       knoepfe.append(b);
     }
-    senden.disabled = !onUrteil;
+    senden.disabled = !onUrteil || (zaehler?.classList.contains('zu-lang') ?? false);
     senden.onclick = () => speichern('nachbessern', ta.value.trim() || undefined, senden);
     li.append(knoepfe);
     if (onUrteil) li.append(feld);
@@ -161,7 +174,8 @@ Object.assign(CodemanApp.prototype, {
     const offen = !opt.nurLesen && n.state === 'wait' && !n.ersetzt && !n.zurueckgezogen && d.flow.waitNodeId === n.id;
     return boardPruefEl(
       n,
-      offen ? (punkt, wert, text) => this._boardUrteil(d.card.task, n.id, punkt, wert, text) : null
+      offen ? (punkt, wert, text) => this._boardUrteil(d.card.task, n.id, punkt, wert, text) : null,
+      offen ? { app: this, task: d.card.task } : {}
     );
   },
 });

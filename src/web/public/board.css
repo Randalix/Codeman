@@ -5292,3 +5292,29 @@ span.pb-kz-mchip {
 .pb-kartenbild-unter {
   margin: 4px 0 0;
 }
+
+/* ── Kleinpaket A: counters and drafts of the way back / annotate / other answer / check point sentence ──────────
+   (board-fuerdich-ui.js). Over the limit the counter turns red and says so in words; colours only from the board's variables. */
+.pb-zaehler {
+  display: block;
+  margin: 2px 0 6px;
+  color: var(--pb-ink-2);
+  font: 500 12px/1.4 var(--pb-f-mono);
+}
+.pb-zaehler.zu-lang {
+  color: var(--pb-bad);
+  font-weight: 700;
+}
+.pb-geht-mit {
+  margin: 4px 0 8px;
+  overflow-wrap: anywhere;
+}
+.pb-entwurf-hinweis {
+  margin: 8px 0 0;
+}
+.pb-entwurf-zeile {
+  margin: 0 0 8px;
+}
+.pb-entwurf-zeile .pb-note {
+  margin: 0 0 4px;
+}

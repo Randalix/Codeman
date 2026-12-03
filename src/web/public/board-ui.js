@@ -1351,6 +1351,14 @@ Object.assign(CodemanApp.prototype, {
     else {
       box.append(boardEl('h3', null, n.title));
       if (n.text) box.append(boardEl('p', 'pb-text', n.text));
+      // A rework: the entry holds only Joe's words (Kleinpaket A); the verdicts of the request it answered stay beside them.
+      if (n.title === 'Nachbessern') {
+        if (n.grundQuelle === 'pruefpunkte')
+          box.append(boardEl('p', 'pb-note pb-nur-pruef', '(nur Prüfpunkte, kein eigener Text)'));
+        const anfrageKnoten = n.anfrageId ? d.flow.nodes.find((x) => x.id === n.anfrageId) : null;
+        if (anfrageKnoten?.pruefpunkte?.length && typeof boardPruefEl === 'function')
+          box.append(boardPruefEl(anfrageKnoten, null));
+      }
     }
     const kv = boardEl('dl', 'pb-kv');
     const row = (k, v) => {
@@ -1530,7 +1538,8 @@ Object.assign(CodemanApp.prototype, {
     };
   },
 
-  async _boardClick(art, ort, text, bilder) {
+  /** `opt.nurPruefpunkte`: the field was empty, the reason comes from the verdicts (a check only; the server decides by `text`). */
+  async _boardClick(art, ort, text, bilder, opt = {}) {
     const b = this._board;
     const task = b?.task;
     if (!task) return;
@@ -1547,6 +1556,7 @@ Object.assign(CodemanApp.prototype, {
           ...(text ? { text } : {}),
           ...(anfrage ? { anfrage } : {}),
           ...(bilder?.length ? { bilder } : {}),
+          ...(art === 'nachbessern' && opt.nurPruefpunkte ? { nurPruefpunkte: true } : {}),
         }),
       });
     } catch {

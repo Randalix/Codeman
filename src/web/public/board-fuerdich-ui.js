@@ -260,6 +260,11 @@ Object.assign(CodemanApp.prototype, {
       main.append(boardEl('p', 'pb-note', b.error || 'Lädt …'));
       return;
     }
+    // Once per page: drafts of cards with nothing left to decide that are older than 7 days go (board-entwurf-ui.js).
+    if (!b.entwurfGeprueft && this._boardWartendeTasks && typeof boardEntwurfAufraeumen === 'function') {
+      b.entwurfGeprueft = true;
+      boardEntwurfAufraeumen(this._boardWartendeTasks());
+    }
     const cards = this._boardFuerCards();
     const q = this._boardFuerQueue();
     const z = boardEl('div', 'pb-fuer-z');
@@ -604,28 +609,40 @@ Object.assign(CodemanApp.prototype, {
     );
     const back = boardEl('button', 'pb-btn danger', '↩ Nachbessern');
     back.type = 'button';
-    back.onclick = () => {
-      // The verdicts give the reason ahead (a draft Joe already typed stays).
-      const key = `${c.task}:grund`;
-      if (pruefRest && !(b.fuerDrafts || {})[key] && typeof boardPruefGrund === 'function')
-        b.fuerDrafts = { ...(b.fuerDrafts || {}), [key]: boardPruefGrund(n.pruefpunkte).slice(0, 500) };
-      this._boardFuerOpen('grund');
-    };
+    // The field is for Joe's OWN words and starts empty (or with his draft); the verdicts that go along stand under it.
+    back.onclick = () => this._boardFuerOpen('grund');
     const anm = boardEl('button', 'pb-btn', '💬 Anmerkung');
     anm.type = 'button';
     anm.onclick = () => this._boardFuerOpen('anm');
     acts.append(ok, back, anm);
     body.append(acts);
+    // A draft that survived a reload opens its field once (not again after Joe closed it).
+    const auto = (b.fuerAutoOffen ||= new Set());
+    if (!b.fuerOpen && !auto.has(c.task) && this._boardEntwurfDa?.(c.task, 'grund')) {
+      auto.add(c.task);
+      b.fuerOpen = 'grund';
+    }
     if (b.fuerOpen === 'grund')
       body.append(
         this._boardFuerText(
           c,
           'grund',
-          'Was soll anders werden?',
+          'Was soll anders werden? (deine eigenen Worte)',
           'Zurückgeben',
           async (text, ids) =>
-            this._boardFuerAnswered(() => this._boardClick('nachbessern', 'Board (Für dich)', text, ids), c.task),
-          true
+            this._boardFuerAnswered(
+              () => this._boardClick('nachbessern', 'Board (Für dich)', text, ids, { nurPruefpunkte: !text }),
+              c.task
+            ),
+          true,
+          {
+            grenze: BOARD_GRENZE.grund,
+            // The verdicts that go along, read only; the field itself stays Joe's.
+            geheMit: pruefRest && typeof boardPruefGrund === 'function' ? boardPruefGrund(n.pruefpunkte) : '',
+            leerLabel: pruefRest ? 'Zurückgeben (nur Prüfpunkte)' : null,
+            mitAndere: true,
+            anfrage: n.id,
+          }
         )
       );
     if (b.fuerOpen === 'anm') body.append(this._boardFuerAnmerkung(c));
@@ -734,17 +751,18 @@ Object.assign(CodemanApp.prototype, {
       ta.dataset.fuer = 'anderes';
       ta.dataset.task = c.task;
       ta.rows = 3;
-      ta.maxLength = 500;
-      ta.value = (b.fuerDrafts || {})[`${c.task}:anderes`] || this._boardEntWahl(e.id)?.text || '';
-      // Text in the field IS the choice; an empty field gives it up. Nothing is sent from here.
+      ta.value = this._boardEntwurfText(c.task, 'anderes') || this._boardEntWahl(e.id)?.text || '';
+      // Text in the field IS the choice; an empty field gives it up, and so does a text over the server's 500 (it stays in the
+      // field, whole, with the warning, and can not be sent). Nothing is sent from here.
+      const zaehler = boardZaehlerEl(ta, BOARD_GRENZE.anderes);
       ta.oninput = () => {
-        b.fuerDrafts = { ...(b.fuerDrafts || {}), [`${c.task}:anderes`]: ta.value };
+        this._boardEntwurfSetzen(c.task, 'anderes', ta.value);
         const v = ta.value.trim();
-        if (v) (this._entWahl ||= {})[e.id] = { text: v };
+        if (v && v.length <= BOARD_GRENZE.anderes) (this._entWahl ||= {})[e.id] = { text: v };
         else if (this._boardEntWahl(e.id)?.text !== undefined) delete this._entWahl[e.id];
         ok.sync();
       };
-      lab.append(ta);
+      lab.append(ta, zaehler);
       body.append(lab);
     }
     const sendRow = boardEl('div', 'pb-fuer-acts');
@@ -786,9 +804,15 @@ Object.assign(CodemanApp.prototype, {
     if (b.fuerOpen) setTimeout(() => document.getElementById(`pbFuer-${what}`)?.focus(), 0);
   },
 
-  /** A text field with one send button; its draft survives re-renders. */
-  _boardFuerText(c, kind, label, sendLabel, onSend, mitBildern = false) {
+  /**
+   * A text field with one send button; its draft survives re-renders and a reload (board-entwurf-ui.js). No `maxLength`: a
+   * counter and, over the limit, a blocked send (nothing is cut). `opt`: `grenze` (default 500 for other fields), `geheMit`
+   * (the verdicts that go along, shown read only), `leerLabel` (the send label while the field is empty; an empty field may
+   * be sent then), `mitAndere` + `anfrage` (the hint about other drafts before sending).
+   */
+  _boardFuerText(c, kind, label, sendLabel, onSend, mitBildern = false, opt = {}) {
     const b = this._board;
+    const grenze = opt.grenze ?? BOARD_GRENZE[kind] ?? 500;
     const f = boardEl('form', 'pb-fuer-text');
     const lab = boardEl('label', 'pb-field');
     lab.htmlFor = `pbFuer-${kind}`;
@@ -798,36 +822,84 @@ Object.assign(CodemanApp.prototype, {
     ta.dataset.fuer = kind;
     ta.dataset.task = c.task;
     ta.rows = 3;
-    ta.maxLength = kind === 'anm' ? 2000 : 500;
-    ta.value = (b.fuerDrafts || {})[`${c.task}:${kind}`] || '';
+    // The reason's draft comes back from the store only while the card has an open request (Nachtrag K3).
+    const offen = kind !== 'grund' || !!this._boardCurrent?.()?.flow?.waitNodeId;
+    ta.value = this._boardEntwurfText(c.task, kind, offen);
     const send = boardEl('button', 'pb-btn primary', sendLabel);
     send.type = 'submit';
     const bildKey = `${c.task}:fuer-${kind}`;
-    f.append(lab, ta);
+    let zuLang = false;
+    const zaehler = boardZaehlerEl(ta, grenze, (zu) => {
+      zuLang = zu;
+      send.disabled = zu;
+      if (opt.leerLabel) send.textContent = ta.value.trim() ? sendLabel : opt.leerLabel;
+    });
+    f.append(lab, ta, zaehler);
+    if (opt.geheMit) {
+      const mit = boardEl('p', 'pb-note pb-geht-mit');
+      mit.append(boardEl('b', null, 'Geht mit: '), document.createTextNode(opt.geheMit));
+      f.append(mit);
+    }
     if (mitBildern && typeof boardBildBox === 'function') f.append(this._boardBildPicker(bildKey, ta));
     f.append(send);
+    const mitgeschickt = [];
+    const hinweisBox = boardEl('div', 'pb-entwurf-platz');
+    f.append(hinweisBox);
+    ta.addEventListener('input', () => this._boardEntwurfSetzen(c.task, kind, ta.value));
     ta.onkeydown = (ev) => {
       if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) f.requestSubmit();
     };
+    let ohneHinweis = false;
     f.onsubmit = async (ev) => {
       ev.preventDefault();
       const text = ta.value.trim();
-      if (!text) return;
+      if (zuLang || (!text && !opt.leerLabel)) return;
+      // Other drafts of this card that do not go along: say so before sending (no confirm()).
+      if (opt.mitAndere && !ohneHinweis) {
+        const andere = this._boardAndereEntwuerfe(c.task, opt.anfrage).filter(
+          (e) => !mitgeschickt.some((m) => m.feld === e.feld)
+        );
+        if (andere.length) {
+          hinweisBox.replaceChildren(
+            this._boardEntwurfHinweisEl(
+              andere,
+              (e, zeile) => {
+                // Appended after a blank line and the field's name; the text is counted as a whole (the counter follows).
+                ta.value = `${ta.value.trimEnd()}${ta.value.trim() ? '\n\n' : ''}${e.label}: ${e.text}`;
+                mitgeschickt.push(e);
+                zeile.remove();
+                ta.dispatchEvent(new Event('input', { bubbles: true }));
+                if (!hinweisBox.querySelector('.pb-entwurf-zeile')) hinweisBox.replaceChildren();
+              },
+              () => {
+                ohneHinweis = true;
+                hinweisBox.replaceChildren();
+                f.requestSubmit();
+              }
+            )
+          );
+          return;
+        }
+      }
+      ohneHinweis = false;
       send.disabled = true;
-      // The draft stays until the server saved it: a refused answer keeps the text.
-      const key = `${c.task}:${kind}`;
-      b.fuerDrafts = { ...(b.fuerDrafts || {}), [key]: text };
+      // The draft stays until the server saved it: a refused answer keeps the text (memory and store).
+      this._boardEntwurfSetzen(c.task, kind, ta.value);
+      boardEntwurfFlush();
       const up = mitBildern
         ? ((await this._boardBildSenden?.(c.task, bildKey)) ?? { ok: true, ids: [] })
         : { ok: true, ids: [] };
       if (!up.ok) {
-        send.disabled = false;
+        send.disabled = zuLang;
         return;
       }
       const ok = await onSend(text, up.ids);
-      if (ok !== false) this._boardBildFertig?.(bildKey);
-      if (ok !== false && b.fuerDrafts) delete b.fuerDrafts[key];
-      send.disabled = false;
+      if (ok !== false) {
+        this._boardBildFertig?.(bildKey);
+        this._boardEntwurfWeg(c.task, kind);
+        for (const m of mitgeschickt) this._boardEntwurfWeg(c.task, m.feld);
+      }
+      send.disabled = zuLang;
     };
     return f;
   },
@@ -981,5 +1053,239 @@ Object.assign(CodemanApp.prototype, {
       return true;
     }
     return false;
+  },
+});
+
+/*
+ * Joe's drafts and the counters of the way "back / annotate / other answer / check point sentence" (Kleinpaket A, K1 to K5).
+ * Nothing Joe typed gets lost:
+ * - A counter "123/2000" under each field instead of a silent `maxLength`: over the limit it turns red, says "zu lang: bitte
+ *   kürzen, es wird nichts abgeschnitten", the text stays whole and sending is blocked. The limits are exactly the server's:
+ *   reason and annotation 2000, "anderes" of a decision 500, a check point sentence 200 (K1).
+ * - Drafts (memory `b.fuerDrafts` as before, plus `localStorage`) under `codeman.board.entwurf.<task>.<field>`; a check point
+ *   sentence under `…<task>.pruef.<request id>.<point id>` (ids hold per request, K3), valued `{ text, ts }`. Written at most
+ *   once per 500 ms while typing and on `pagehide`; read when the field is built (memory first). Deleted only after the server
+ *   saved the text, or when the card has nothing for Joe to decide any more AND the draft is older than 7 days. A reason draft
+ *   is read from `localStorage` only while the card has an open request (K3). A `localStorage` that is missing or full is no
+ *   error: the page goes on with the memory alone.
+ * - The hint before "Zurückgeben": other non-empty drafts of the same card that do NOT go along, with "Mitschicken" (appended
+ *   to Joe's text after a blank line and the field's name; the text is counted as a whole, K2) and "Trotzdem nur das hier".
+ *   No `confirm()`.
+ * They live here (and not in a file of their own) so every page that loads the "Für dich" view has them.
+ */
+const BOARD_ENTWURF_PREFIX = 'codeman.board.entwurf.';
+const BOARD_ENTWURF_DROSSEL_MS = 500;
+const BOARD_ENTWURF_ALT_MS = 7 * 24 * 3600 * 1000;
+/** The server's limits per field (board-routes.ts, board-store.ts, board-pruef): never shorter, never longer. */
+const BOARD_GRENZE = { grund: 2000, anm: 2000, anderes: 500, pruef: 200 };
+
+function boardEntwurfSpeicher() {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The key of a field's draft; `feld` is `grund`, `anm`, `anderes` or `pruef.<request id>.<point id>`. */
+function boardEntwurfKey(task, feld) {
+  return `${BOARD_ENTWURF_PREFIX}${task}.${feld}`;
+}
+
+/** The stored draft `{ text, ts }`, or null (none, unreadable, no storage). */
+function boardEntwurfLesen(task, feld) {
+  try {
+    const raw = boardEntwurfSpeicher()?.getItem(boardEntwurfKey(task, feld));
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    return v && typeof v.text === 'string' && v.text.trim()
+      ? { text: v.text, ts: typeof v.ts === 'string' ? v.ts : '' }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function boardEntwurfSchreibenJetzt(task, feld, text) {
+  try {
+    const sp = boardEntwurfSpeicher();
+    if (!sp) return;
+    const key = boardEntwurfKey(task, feld);
+    if (!text || !text.trim()) sp.removeItem(key);
+    else sp.setItem(key, JSON.stringify({ text, ts: new Date().toISOString() }));
+  } catch {
+    /* storage full or blocked: the memory draft still works */
+  }
+}
+
+const boardEntwurfOffen = new Map();
+let boardEntwurfTimer = null;
+
+/** Write everything that waits now (the throttle's tick, `pagehide`). */
+function boardEntwurfFlush() {
+  clearTimeout(boardEntwurfTimer);
+  boardEntwurfTimer = null;
+  for (const [, w] of boardEntwurfOffen) boardEntwurfSchreibenJetzt(w.task, w.feld, w.text);
+  boardEntwurfOffen.clear();
+}
+
+/** Remember a draft for `localStorage`: written at most once per 500 ms, and at once when the page is left. */
+function boardEntwurfMerken(task, feld, text) {
+  boardEntwurfOffen.set(boardEntwurfKey(task, feld), { task, feld, text });
+  if (!boardEntwurfTimer) boardEntwurfTimer = setTimeout(boardEntwurfFlush, BOARD_ENTWURF_DROSSEL_MS);
+}
+
+/** Delete a draft from the store (and a write still waiting for it). */
+function boardEntwurfLoeschen(task, feld) {
+  boardEntwurfOffen.delete(boardEntwurfKey(task, feld));
+  try {
+    boardEntwurfSpeicher()?.removeItem(boardEntwurfKey(task, feld));
+  } catch {
+    /* nothing to do */
+  }
+}
+
+/**
+ * Old drafts of cards with nothing left to decide: older than 7 days AND the card is not among those waiting for Joe. A fresh
+ * draft is never touched, and neither is one of a card that still waits, however old.
+ */
+function boardEntwurfAufraeumen(wartendeTasks, jetzt = Date.now()) {
+  try {
+    const sp = boardEntwurfSpeicher();
+    if (!sp) return;
+    const weg = [];
+    for (let i = 0; i < sp.length; i++) {
+      const key = sp.key(i);
+      if (!key || !key.startsWith(BOARD_ENTWURF_PREFIX)) continue;
+      const task = key.slice(BOARD_ENTWURF_PREFIX.length).split('.')[0];
+      let ts = NaN;
+      try {
+        ts = Date.parse(JSON.parse(sp.getItem(key))?.ts);
+      } catch {
+        ts = NaN;
+      }
+      if (!wartendeTasks.has(task) && Number.isFinite(ts) && jetzt - ts > BOARD_ENTWURF_ALT_MS) weg.push(key);
+    }
+    for (const k of weg) sp.removeItem(k);
+  } catch {
+    /* nothing to do */
+  }
+}
+
+if (typeof window !== 'undefined') window.addEventListener('pagehide', boardEntwurfFlush);
+
+/**
+ * The counter under a text field: "123/2000"; over the limit red with the words "zu lang: bitte kürzen, es wird nichts
+ * abgeschnitten". The field keeps its whole text (no `maxLength`); `onChange(zuLang, laenge)` lets the caller block sending.
+ */
+function boardZaehlerEl(ta, max, onChange) {
+  const z = boardEl('small', 'pb-zaehler');
+  const aktualisiere = () => {
+    const n = ta.value.length;
+    const zu = n > max;
+    z.className = `pb-zaehler${zu ? ' zu-lang' : ''}`;
+    z.textContent = zu ? `${n}/${max} – zu lang: bitte kürzen, es wird nichts abgeschnitten` : `${n}/${max}`;
+    if (zu) z.setAttribute('role', 'alert');
+    else z.removeAttribute('role');
+    onChange?.(zu, n);
+  };
+  ta.addEventListener('input', aktualisiere);
+  z.aktualisiere = aktualisiere;
+  aktualisiere();
+  return z;
+}
+
+Object.assign(CodemanApp.prototype, {
+  /** The text of a draft: the memory first, else (when allowed) `localStorage`. */
+  _boardEntwurfText(task, feld, mitSpeicher = true) {
+    const mem = (this._board?.fuerDrafts || {})[`${task}:${feld}`];
+    if (mem) return mem;
+    return mitSpeicher ? (boardEntwurfLesen(task, feld)?.text ?? '') : '';
+  },
+
+  /** Keep a draft in the memory and (throttled) in `localStorage`. */
+  _boardEntwurfSetzen(task, feld, text) {
+    const b = this._board;
+    b.fuerDrafts = { ...(b.fuerDrafts || {}), [`${task}:${feld}`]: text };
+    boardEntwurfMerken(task, feld, text);
+  },
+
+  /** After the server saved: the draft goes from the memory and from `localStorage`. */
+  _boardEntwurfWeg(task, feld) {
+    const b = this._board;
+    if (b?.fuerDrafts) delete b.fuerDrafts[`${task}:${feld}`];
+    boardEntwurfLoeschen(task, feld);
+  },
+
+  /** Whether a draft exists (memory or store), for opening the field again after a reload. */
+  _boardEntwurfDa(task, feld) {
+    return !!this._boardEntwurfText(task, feld).trim();
+  },
+
+  /**
+   * The other non-empty drafts of this card that do not go with a rework: `[{ feld, label, text }]`. A check point sentence
+   * counts only for the open request (`anfrage`), whose ids are the ones on screen.
+   */
+  _boardAndereEntwuerfe(task, anfrage) {
+    const felder = new Map();
+    const nimm = (feld, text) => {
+      if (feld === 'grund' || felder.has(feld) || !text || !text.trim()) return;
+      if (feld.startsWith('pruef.') && !feld.startsWith(`pruef.${anfrage}.`)) return;
+      felder.set(feld, text);
+    };
+    for (const [k, v] of Object.entries(this._board?.fuerDrafts || {}))
+      if (k.startsWith(`${task}:`)) nimm(k.slice(task.length + 1), v);
+    const sp = boardEntwurfSpeicher();
+    try {
+      const prefix = boardEntwurfKey(task, '');
+      for (let i = 0; sp && i < sp.length; i++) {
+        const key = sp.key(i);
+        if (key?.startsWith(prefix))
+          nimm(key.slice(prefix.length), boardEntwurfLesen(task, key.slice(prefix.length))?.text);
+      }
+    } catch {
+      /* the memory alone */
+    }
+    return [...felder].map(([feld, text]) => ({
+      feld,
+      text,
+      label:
+        feld === 'anm'
+          ? 'Anmerkung'
+          : feld === 'anderes'
+            ? 'Anderes'
+            : `Prüfpunkt ${feld.split('.').pop().toUpperCase()}`,
+    }));
+  },
+
+  /**
+   * The hint before sending: one row per draft that does not go along, with "Mitschicken" and "Trotzdem nur das hier".
+   * `onMit(eintrag)` appends it to Joe's text, `onTrotzdem()` sends as it is. Returns the element (empty while nothing is left).
+   */
+  _boardEntwurfHinweisEl(eintraege, onMit, onTrotzdem) {
+    const box = boardEl('div', 'pb-entwurf-hinweis');
+    box.setAttribute('role', 'status');
+    for (const e of eintraege) {
+      const zeile = boardEl('div', 'pb-entwurf-zeile');
+      zeile.dataset.feld = e.feld;
+      zeile.append(
+        boardEl(
+          'p',
+          'pb-note warn',
+          `Du hast noch Text in ‚${e.label}‘ (${e.text.length} Zeichen), der hier nicht mitgeht.${e.feld === 'anderes' ? ' Die Entscheidung bleibt offen.' : ''}`
+        )
+      );
+      const mit = boardEl('button', 'pb-btn', 'Mitschicken');
+      mit.type = 'button';
+      mit.onclick = () => onMit(e, zeile);
+      const nur = boardEl('button', 'pb-btn', 'Trotzdem nur das hier');
+      nur.type = 'button';
+      nur.onclick = () => onTrotzdem();
+      const knoepfe = boardEl('div', 'pb-fuer-acts');
+      knoepfe.append(mit, nur);
+      zeile.append(knoepfe);
+      box.append(zeile);
+    }
+    return box;
   },
 });
