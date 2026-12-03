@@ -152,3 +152,72 @@ Object.assign(CodemanApp.prototype, {
     return fig;
   },
 });
+
+/** The class of a working light: the board's colours by meaning, always with its word. */
+const BOARD_AMPEL_KLASSE = {
+  wartet_joe: 'wait',
+  abgenommen: 'ok',
+  geparkt: 'ruht',
+  fertig: 'ok',
+  wartet: 'ruht',
+  in_arbeit: 'run',
+  geplant: 'ruht',
+  haengt: 'warn',
+};
+
+/** The pill of a card's working light, e.g. "in Arbeit"; the word is always there, the colour only helps. */
+function boardAmpelEl(ampel) {
+  const el = boardEl('span', `pb-pill pb-ampel ${BOARD_AMPEL_KLASSE[ampel?.wert] ?? 'ruht'}`, ampel?.text ?? '');
+  el.dataset.ampel = ampel?.wert ?? '';
+  return el;
+}
+
+Object.assign(CodemanApp.prototype, {
+  /**
+   * The block `arbeit` ("Arbeit jetzt", F2): the cards at the point from the profile answer's `arbeit` (the server sorted and
+   * cut them: waits for Joe first, "+ n weitere" says what was left out). Per row: the title (opens the card), the light, the
+   * one line of the progress and its age. No data yet: no section (the page draws again when the profile is there);
+   * an empty list: "Keine Arbeit am Punkt.".
+   */
+  _boardArbeitBau(ctx, cfg) {
+    const a = ctx.d?.arbeit;
+    if (!a) return null;
+    const sec = ctx.sec(cfg, 'Arbeit jetzt');
+    sec.dataset.zahl = String(a.karten.length + (a.weitere || 0));
+    if (!a.karten.length) {
+      sec.append(boardEl('p', 'pb-note pb-arbeit-leer', 'Keine Arbeit am Punkt.'));
+      return sec;
+    }
+    const ul = boardEl('ul', 'pb-arbeit-liste');
+    for (const k of a.karten) {
+      const li = boardEl('li', 'pb-arbeit-zeile');
+      li.dataset.task = k.task;
+      const kopf = boardEl('div', 'pb-arbeit-kopf');
+      const titel = boardEl('button', 'pb-link pb-arbeit-titel', k.titel);
+      titel.type = 'button';
+      titel.onclick = () => ctx.app._boardPunktZurKarte?.(k.task);
+      kopf.append(titel, boardAmpelEl(k.ampel));
+      li.append(kopf);
+      if (k.zeile || k.ts) {
+        const stand = boardEl('p', 'pb-note pb-arbeit-stand');
+        if (k.zeile) stand.append(k.zeile);
+        if (k.quelle === 'notiz') stand.append(' ', boardEl('span', 'pb-pill pb-stand-notiz', 'aus Notiz'));
+        if (k.ts)
+          stand.append(k.zeile ? ' · ' : '', `${k.quelle ? 'Stand ' : 'Letzte Änderung '}${boardStandAlter(k.ts)}`);
+        li.append(stand);
+      }
+      ul.append(li);
+    }
+    sec.append(ul);
+    if (a.weitere > 0) {
+      const mehr = boardEl('p', 'pb-note pb-arbeit-weitere');
+      const link = boardEl('button', 'pb-link', `+ ${a.weitere} weitere`);
+      link.type = 'button';
+      // The full list of the point's cards stands in its section "Karten".
+      link.onclick = () => ctx.app._boardPunktSpringe?.('karten');
+      mehr.append(link);
+      sec.append(mehr);
+    }
+    return sec;
+  },
+});

@@ -119,3 +119,84 @@ export function standAnzeige(inp: StandEingabe): StandAnzeige {
     zeile: zeile ? standZeile(zeile.felder) : notiz ? kuerze(notiz.text, STAND_ZEILE_MAX) : null,
   };
 }
+
+/**
+ * The working light of a card (F2, C1a): ONE value per card, from the same inputs as the age chip above (`standAnzeige`), the
+ * precedence from the top: waits for Joe (`card.wartet`, the one source of "Für dich" and the notices: an open request or
+ * decision, also on an approved or planned card), approved (Joe's click, category `ok`), parked, finished, waiting (status
+ * `wartet`, or a card Joe stopped with the tag `wartet_joe`: the text then says "angehalten", as the chip does), in work
+ * (`aktiv`), planned (`neu`). A card without a head (Taskwarrior only) goes by its category: plan → planned, run → in work,
+ * stuck → "hängt", wait → waits for Joe, ok → approved. "im Test", "im Zug" and "in dev" come with F3 (events), not here.
+ */
+export type AmpelWert =
+  | 'wartet_joe'
+  | 'abgenommen'
+  | 'geparkt'
+  | 'fertig'
+  | 'wartet'
+  | 'in_arbeit'
+  | 'geplant'
+  | 'haengt';
+export interface Ampel {
+  wert: AmpelWert;
+  /** Always shown with the colour. */
+  text: string;
+}
+export interface AmpelEingabe {
+  /** The card's own status; null for a card without a head. */
+  status: StatusWert | null;
+  tags: readonly string[];
+  category: string;
+  /** `card.wartet` is set: the same source as "Für dich". */
+  wartetAufJoe: boolean;
+}
+
+const AMPEL_TEXT: Record<AmpelWert, string> = {
+  wartet_joe: 'wartet auf Joe',
+  abgenommen: 'abgenommen',
+  geparkt: 'geparkt',
+  fertig: 'fertig',
+  wartet: 'wartet',
+  in_arbeit: 'in Arbeit',
+  geplant: 'geplant',
+  haengt: 'hängt',
+};
+
+/** The order of the list "Arbeit jetzt": waits for Joe, in work, stuck, waiting, planned, the rest. */
+export const AMPEL_REIHE: readonly AmpelWert[] = [
+  'wartet_joe',
+  'in_arbeit',
+  'haengt',
+  'wartet',
+  'geplant',
+  'abgenommen',
+  'fertig',
+  'geparkt',
+];
+
+export function arbeitsAmpel(inp: AmpelEingabe): Ampel {
+  const a = (wert: AmpelWert, text = AMPEL_TEXT[wert]): Ampel => ({ wert, text });
+  if (inp.wartetAufJoe) return a('wartet_joe');
+  if (inp.status === null) {
+    switch (inp.category) {
+      case 'run':
+        return a('in_arbeit');
+      case 'stuck':
+        return a('haengt');
+      case 'wait':
+        return a('wartet_joe');
+      case 'ok':
+        return a('abgenommen');
+      default:
+        return a('geplant');
+    }
+  }
+  if (inp.category === 'ok') return a('abgenommen');
+  if (inp.status === 'geparkt') return a('geparkt');
+  if (inp.status === 'fertig') return a('fertig');
+  // Joe stopped the card (a free tag): the same "angehalten" the chip shows, whatever the status still says.
+  if (inp.tags.includes('wartet_joe')) return a('wartet', 'angehalten');
+  if (inp.status === 'wartet') return a('wartet');
+  if (inp.status === 'aktiv') return a('in_arbeit');
+  return a('geplant');
+}

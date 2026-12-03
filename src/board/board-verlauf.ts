@@ -239,6 +239,39 @@ function bearbeitetText(e: BoardEntry): string {
 }
 
 /** The cards at the point: its own (milestone), related in force, and those of an ancestor (§5). */
+/**
+ * The points as the tree sees them, plus the milestones only the project map knows (board.json, Taskwarrior): shaped like points,
+ * so the ancestors and the cards at a point are found for those too. ONE place for the history and for "Arbeit jetzt".
+ */
+export function punkteMitKartenMeilensteinen(
+  punkte: readonly Punkt[],
+  meilensteine: readonly { key: string; name: string; bereich: string | null; quelle: string | null }[]
+): Punkt[] {
+  const out = [...punkte];
+  const da = new Set(out.map((x) => x.key));
+  for (const ms of meilensteine) {
+    if (da.has(ms.key)) continue;
+    da.add(ms.key);
+    out.push({
+      key: ms.key,
+      art: 'meilenstein',
+      name: ms.name,
+      bereich: ms.bereich,
+      eltern: null,
+      ort: null,
+      zustand: null,
+      autor: null,
+      quelle: ms.quelle,
+      ts: null,
+      aus: 'board.json',
+      thema: false,
+      alias: [],
+      joe: [],
+    });
+  }
+  return out;
+}
+
 export function kartenAmPunkt(
   q: Pick<VerlaufQuellen, 'key' | 'punkte' | 'bereiche' | 'beziehungen' | 'karten'>
 ): Map<string, string> {

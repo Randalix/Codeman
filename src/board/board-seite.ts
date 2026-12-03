@@ -43,6 +43,8 @@ export const SEITE_BAUSTEINE = [
   // Road type page (G2c): the cross-section drawn from the profile, and where the type is in the game.
   'zeichnung',
   'imspiel',
+  // F2 (Paket C-1): the cards at a point with their working light and progress line.
+  'arbeit',
 ] as const;
 export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
 
@@ -84,6 +86,7 @@ const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
   // G2c: once per page (a drawing and a list of places)
   'zeichnung',
   'imspiel',
+  'arbeit',
 ]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
@@ -277,6 +280,7 @@ export const SEITE_VORLAGEN: Readonly<Record<string, readonly Record<string, unk
   ],
   level: [
     { baustein: 'kopf', leiste: false },
+    { baustein: 'arbeit' },
     { baustein: 'karte' },
     { baustein: 'bilder', sortiert: 'm' },
     { baustein: 'konzept' },

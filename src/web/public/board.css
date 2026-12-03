@@ -5323,3 +5323,54 @@ span.pb-kz-mchip {
 .pb-entwurf-zeile .pb-note {
   margin: 0 0 4px;
 }
+
+/* ── F2 (Paket C-1): "Arbeit jetzt" and the working light (board-stand-ui.js). The word is always there; colours from the
+      board's variables only, the text stays the ink colour on a soft background. ───────────────────────────────────────── */
+.pb-arbeit-liste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pb-arbeit-zeile {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--pb-rule);
+}
+.pb-arbeit-zeile:last-child {
+  border-bottom: 0;
+}
+.pb-arbeit-kopf {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.pb-arbeit-stand {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+.pb-ampel {
+  color: var(--pb-ink);
+  background: var(--pb-grid);
+  border: 1px solid var(--pb-edge);
+}
+.pb-ampel.wait {
+  background: var(--pb-accent-soft);
+  border-color: var(--pb-accent);
+}
+.pb-ampel.run {
+  background: var(--pb-sheet);
+  border-color: var(--pb-sleep);
+}
+.pb-ampel.ok {
+  background: var(--pb-ok-soft);
+  border-color: var(--pb-ok);
+}
+.pb-ampel.warn {
+  background: var(--pb-warn-soft);
+  border-color: var(--pb-warn);
+}
+@media (max-width: 699px) {
+  .pb-arbeit-titel {
+    min-height: 44px;
+  }
+}

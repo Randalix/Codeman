@@ -96,6 +96,7 @@ import { registerBoardPunktKommentarRoutes } from './board-punkt-kommentar-route
 import { lookDienst } from './board-look-routes.js';
 import { familieDienst, registerBoardFamilieRoutes, type BaumHolder } from './board-familie-routes.js';
 import { strasseDienst } from './board-strasse-dienst.js';
+import { arbeitDienst } from './board-arbeit-dienst.js';
 import { MsLookStore } from '../../board/board-ms-look.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { MsPending } from '../../board/board-ms-pending.js';
@@ -1941,6 +1942,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       look,
       familie,
       strasse,
+      arbeit: arbeitDienst({ service: deps.service, punkte: deps.punkte }),
       take: (key) => limiter.take(key),
       caller,
     });

@@ -25,6 +25,7 @@ describe('template names', () => {
     expect(r.warnungen).toEqual([]);
     expect(r.seite).toEqual([
       { id: 'kopf', baustein: 'kopf', leiste: false },
+      { id: 'arbeit', baustein: 'arbeit' },
       { id: 'karte', baustein: 'karte' },
       { id: 'bilder', baustein: 'bilder', sortiert: 'm' },
       { id: 'konzept', baustein: 'konzept' },
@@ -148,6 +149,7 @@ describe('a project map with `seite: "level"`', () => {
   it('carries the resolved list; the warnings of an unknown name go into seiteWarnungen', () => {
     expect(karte('level').bereiche[0].seite!.map((a) => a.baustein)).toEqual([
       'kopf',
+      'arbeit',
       'karte',
       'bilder',
       'konzept',

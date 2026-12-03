@@ -45,6 +45,7 @@ const BOARD_SEITE_STANDARD = [
  */
 const BOARD_SEITE_LEVEL = [
   { id: 'kopf', baustein: 'kopf', leiste: false },
+  { id: 'arbeit', baustein: 'arbeit' },
   { id: 'karte', baustein: 'karte' },
   { id: 'bilder', baustein: 'bilder', sortiert: 'm' },
   { id: 'konzept', baustein: 'konzept' },
@@ -300,6 +301,13 @@ const BOARD_BAUSTEINE = {
     titel: 'Querschnitt',
     bau(ctx, cfg) {
       return ctx.app._boardZeichnungBau?.(ctx, cfg) ?? null;
+    },
+  },
+  // F2 (Paket C-1): the cards at the point with their working light and progress line (board-stand-ui.js).
+  arbeit: {
+    titel: 'Arbeit jetzt',
+    bau(ctx, cfg) {
+      return ctx.app._boardArbeitBau?.(ctx, cfg) ?? null;
     },
   },
   imspiel: {

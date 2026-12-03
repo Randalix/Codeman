@@ -47,6 +47,7 @@ import type { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import type { LookDienst } from './board-look-routes.js';
 import type { FamilieDienst } from './board-familie-routes.js';
 import type { StrasseDienst } from './board-strasse-dienst.js';
+import type { ArbeitDienst } from './board-arbeit-dienst.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { jargonIn } from '../../board/joe-text.js';
 import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
@@ -72,6 +73,8 @@ export function registerBoardMsRoutes(
     familie?: FamilieDienst;
     /** The road profile of a type (G2c): `strasse` joins the profile answer of a point whose page draws it. */
     strasse?: StrasseDienst;
+    /** F2: the cards at a point with their light: `arbeit` joins the profile answer of a page with the block. */
+    arbeit?: ArbeitDienst;
     take: (key: string) => boolean;
     caller: (req: FastifyRequest) => string | undefined;
   }
@@ -125,6 +128,13 @@ export function registerBoardMsRoutes(
     } catch {
       strasse = null;
     }
+    // "Arbeit jetzt" (F2): only a point whose page has the block; never a reason to fail the answer.
+    let arbeit: Awaited<ReturnType<ArbeitDienst['fuer']>> = null;
+    try {
+      arbeit = (await deps.arbeit?.fuer(projekt, key, s.bereich)) ?? null;
+    } catch {
+      arbeit = null;
+    }
     return {
       success: true,
       data: {
@@ -135,6 +145,7 @@ export function registerBoardMsRoutes(
         ...(look ? { look } : {}),
         ...(familie ? { familie } : {}),
         ...(strasse ? { strasse } : {}),
+        ...(arbeit ? { arbeit } : {}),
       },
     };
   });

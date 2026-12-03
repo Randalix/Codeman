@@ -17,7 +17,7 @@ import { deriveDecisions, gehandeltNach, openDecisions, type BoardEntscheidung }
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
-import { neuesterStand, standAnzeige, type StandAnzeige } from './board-stand.js';
+import { arbeitsAmpel, neuesterStand, standAnzeige, type Ampel, type StandAnzeige } from './board-stand.js';
 import { deriveFlow, pruefStand, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
@@ -100,6 +100,8 @@ export interface BoardCard {
   bildNeu: { kopie: string; mime: string; station: string; ts: string } | null;
   /** F1: the progress line, its age and the chip (board-stand.ts); the list carries the one line only (`zeile`). */
   standAnzeige: StandAnzeige;
+  /** F2: the working light, one value per card (board-stand.ts `arbeitsAmpel`). */
+  ampel: Ampel;
   /** What waits for Joe: the open approval request or the oldest open decision (its question). */
   wartet: {
     art: 'abnahme' | 'entscheidung';
@@ -633,6 +635,12 @@ export class BoardService {
       vorschau,
       bildNeu,
       wartet,
+      ampel: arbeitsAmpel({
+        status: karte?.status ?? null,
+        tags: [...(karte?.tags ?? []), ...(tw?.tags ?? [])],
+        category,
+        wartetAufJoe: !!wartet,
+      }),
       standAnzeige: standAnzeige({
         entries: all,
         status: karte?.status ?? null,
@@ -739,25 +747,27 @@ export class BoardService {
   }
 
   /** What the project tree needs besides the points and relations: the map and every card of the project. */
-  async baumQuelle(key: string): Promise<{ projekt: BoardProject; map: ProjectMap; karten: BaumKarte[] } | null> {
+  async baumQuelle(
+    key: string
+  ): Promise<{ projekt: BoardProject; map: ProjectMap; karten: BaumKarte[]; cards: BoardCard[] } | null> {
     const projekt = this.projects().list.find((p) => p.key === key);
     if (!projekt) return null;
     const map = await this.projectMap(key);
     if (!map) return null;
     const { cards } = await this.allCards();
-    const karten: BaumKarte[] = cards
-      .filter((c) => c.projekt === key)
-      .map((c) => ({
-        task: c.task,
-        title: c.titelJoe?.text ?? c.title,
-        category: c.category,
-        abt: c.abt,
-        erledigt: istErledigt(c),
-        erledigtTw: istErledigtTw(c),
-        meilenstein: map.zuordnung[c.task]?.meilenstein ?? c.meilensteinEintrag?.key ?? null,
-        ...(c.wartet ? { wartet: true } : {}),
-      }));
-    return { projekt, map, karten };
+    const eigene = cards.filter((c) => c.projekt === key);
+    const karten: BaumKarte[] = eigene.map((c) => ({
+      task: c.task,
+      title: c.titelJoe?.text ?? c.title,
+      category: c.category,
+      abt: c.abt,
+      erledigt: istErledigt(c),
+      erledigtTw: istErledigtTw(c),
+      meilenstein: map.zuordnung[c.task]?.meilenstein ?? c.meilensteinEintrag?.key ?? null,
+      ...(c.wartet ? { wartet: true } : {}),
+    }));
+    // The project's cards themselves too (F2 "Arbeit jetzt" reads their light and progress line without a second pass).
+    return { projekt, map, karten, cards: eigene };
   }
 
   /** The project's points (punkte.jsonl), set by the routes: milestones made with `board punkt` have no board.json entry. */

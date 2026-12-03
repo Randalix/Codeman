@@ -15,7 +15,12 @@ import type { BoardProject } from '../../board/board-projects.js';
 import { MS_FELDER_LEVEL } from '../../board/board-ms-info.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { bereichVonPunkt, normRef, type Punkt, type PunktStore } from '../../board/board-punkte.js';
-import { deriveVerlauf, verlaufAbfrage, verlaufSeite } from '../../board/board-verlauf.js';
+import {
+  deriveVerlauf,
+  punkteMitKartenMeilensteinen,
+  verlaufAbfrage,
+  verlaufSeite,
+} from '../../board/board-verlauf.js';
 import type { BoardRouteDeps } from './board-routes.js';
 
 export function registerBoardVerlaufRoute(
@@ -46,28 +51,11 @@ export function registerBoardVerlaufRoute(
     const quelle = await deps.service.baumQuelle(p.key);
     if (!quelle) return fail(reply, 404, ApiErrorCode.NOT_FOUND, 'Dieses Projekt gibt es nicht.');
     // The points as the tree sees them: the project's own, plus milestones only the map knows.
-    const punkte = punkteOf(p);
+    const punkte = punkteMitKartenMeilensteinen(punkteOf(p), [
+      ...quelle.map.bereiche.flatMap((b) => b.meilensteine),
+      ...quelle.map.ohneBereich.meilensteine,
+    ]);
     const da = new Set(punkte.map((x) => x.key));
-    for (const ms of [...quelle.map.bereiche.flatMap((b) => b.meilensteine), ...quelle.map.ohneBereich.meilensteine])
-      if (!da.has(ms.key)) {
-        da.add(ms.key);
-        punkte.push({
-          key: ms.key,
-          art: 'meilenstein',
-          name: ms.name,
-          bereich: ms.bereich,
-          eltern: null,
-          ort: null,
-          zustand: null,
-          autor: null,
-          quelle: ms.quelle,
-          ts: null,
-          aus: 'board.json',
-          thema: false,
-          alias: [],
-          joe: [],
-        });
-      }
     if (!da.has(key)) return fail(reply, 404, ApiErrorCode.NOT_FOUND, `Den Punkt ${key} gibt es nicht.`);
 
     const bereich = bereichVonPunkt(key, punkte);
