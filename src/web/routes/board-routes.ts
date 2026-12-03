@@ -305,7 +305,18 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       reply.code(e.code);
       return e.body;
     }
-    return { success: true, data: d };
+    // C-1b (K4): the area's lead AND the department's lead (each only when it is one running session).
+    const c = d.card;
+    const bereich = deps.service
+      .projects()
+      .list.find((x) => x.key === c.projekt)
+      ?.bereiche.find((b) => c.abt && (b.key === c.abt || b.abteilungen.includes(c.abt)));
+    const bl = bereich ? deps.service.leitungOf(c.projekt, bereich.key) : null;
+    const al = deps.service.abteilungsLeitungOf(c.projekt, c.abt ?? null);
+    const leitung: NonNullable<BoardDetail['leitung']> = [];
+    if (bl) leitung.push({ name: bl.name, art: 'bereich' });
+    if (al && al.id !== bl?.id) leitung.push({ name: al.name, art: 'abteilung' });
+    return { success: true, data: { ...d, leitung } };
   });
 
   app.post('/api/board/:task/eintrag', async (req, reply) => {

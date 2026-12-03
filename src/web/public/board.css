@@ -5406,3 +5406,87 @@ span.pb-kz-mchip {
   border-radius: 4px;
   padding: 0 4px;
 }
+
+/* ── C-1b: Läuft gerade – wer arbeitet woran ── */
+.pb-fuer-lk-kopf {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.pb-lf {
+  display: grid;
+  gap: 10px;
+}
+.pb-lf-kopfzeile {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.pb-lf-kopfzeile h2 {
+  margin: 0;
+}
+.pb-lf-schalter {
+  display: flex;
+  gap: 6px;
+}
+.pb-lf-gruppe {
+  display: grid;
+  gap: 6px;
+}
+.pb-lf-gruppe h3,
+.pb-lf-stationen h3 {
+  margin: 8px 0 2px;
+  font-size: 13px;
+}
+.pb-lf-zeile {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  width: 100%;
+  min-height: 44px;
+  color: var(--pb-ink);
+  background: var(--pb-sheet);
+  border: 1px solid var(--pb-edge);
+  border-radius: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+  font: inherit;
+}
+.pb-lf-zeile.haengt {
+  border-color: var(--pb-warn);
+  background: var(--pb-warn-soft);
+}
+.pb-lf-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pb-lf-haengt {
+  color: var(--pb-ink);
+  background: var(--pb-warn-soft);
+  border: 1px solid var(--pb-warn);
+}
+.pb-lf-meta,
+.pb-lf-wer {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pb-lf-station {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+.pb-lf-knoepfe {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

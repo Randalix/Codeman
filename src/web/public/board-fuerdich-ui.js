@@ -275,9 +275,9 @@ Object.assign(CodemanApp.prototype, {
     };
     z.append(
       count(q.length, 'warten auf dich', 'joe'),
-      count(cards.filter((c) => c.category === 'run').length, 'laufen'),
+      count(this._boardFuerLaeuft(cards).length, 'laufen'),
       count(cards.filter((c) => c.category === 'plan' && !c.plan?.an).length, 'Plan ohne Zuständigen'),
-      count(cards.filter((c) => c.category === 'stuck').length, 'hängt')
+      count(this._boardFuerHaengt(cards).length, 'hängt')
     );
     main.append(z);
     const filter = b.fuerFilter && this._boardFuerFilterMenge() ? b.fuerFilter : null;
@@ -288,6 +288,13 @@ Object.assign(CodemanApp.prototype, {
       chip.append(boardEl('span', null, `nur: ${filter.name} `), boardEl('b', null, '✕'));
       chip.onclick = () => this._boardFuerFilterAus();
       main.append(chip);
+    }
+    // C-1b: a view of "Läuft gerade" (board-laeuft-ui.js) takes the main area; the queue stays where it was.
+    const ansicht = b.fuerAnsicht && this._boardLaeuftAnsichtEl ? this._boardLaeuftAnsichtEl() : null;
+    if (ansicht) {
+      main.append(ansicht);
+      this._boardFuerSide(side, q, cards);
+      return;
     }
     const rueck = this._boardFuerRueck();
     const card = rueck ? cards.find((c) => c.task === rueck.task) : q.find((c) => c.task === b.task);
@@ -316,6 +323,20 @@ Object.assign(CodemanApp.prototype, {
     );
     this._boardFuerSide(side, q, cards);
     if (hadFocus) document.getElementById(hadFocus)?.focus();
+  },
+
+  /** The running cards (L1, K1): by the working light with board-laeuft-ui.js, else by the raw category (a page without it). */
+  _boardFuerLaeuft(cards) {
+    return this._boardLaeuftKarten
+      ? this._boardLaeuftKarten(cards)
+      : cards.filter((c) => c.category === 'run' || c.category === 'stuck');
+  },
+
+  /** The stuck ones among them, the same selection as the list (K1/K2). */
+  _boardFuerHaengt(cards) {
+    return this._boardLaeuftKarten
+      ? this._boardLaeuftKarten(cards).filter(boardHaengt)
+      : cards.filter((c) => c.category === 'stuck');
   },
 
   _boardFuerThumb(c, cls) {
@@ -351,18 +372,29 @@ Object.assign(CodemanApp.prototype, {
       stack.append(btn);
     });
     if (!q.length) stack.append(boardEl('p', 'pb-note', 'Nichts.'));
-    side.append(stack, boardEl('h3', null, 'Läuft gerade'));
+    const laeuft = this._boardFuerLaeuft(cards);
+    const kopf = boardEl('h3', null);
+    if (this._boardLaeuftUebersicht) {
+      const hb = boardEl('button', 'pb-fuer-lk-kopf', `Läuft gerade (${laeuft.length})`);
+      hb.type = 'button';
+      hb.title = 'Übersicht: wer arbeitet woran';
+      hb.onclick = () => this._boardLaeuftUebersicht();
+      kopf.append(hb);
+    } else kopf.textContent = 'Läuft gerade';
+    side.append(stack, kopf);
     const run = boardEl('div', 'pb-fuer-run');
-    for (const c of cards.filter((x) => x.category === 'run' || x.category === 'stuck')) {
-      const btn = boardEl('button', `pb-fuer-lk${c.category === 'stuck' ? ' stuck' : ''}`);
+    for (const c of laeuft) {
+      const stuck = this._boardLaeuftKarten ? boardHaengt(c) : c.category === 'stuck';
+      const btn = boardEl('button', `pb-fuer-lk${stuck ? ' stuck' : ''}`);
       btn.type = 'button';
-      btn.title = 'Im Baum zeigen';
+      btn.title = this._boardLaeuftOeffne ? 'Wer arbeitet woran' : 'Im Baum zeigen';
       btn.append(
         this._boardFuerThumb(c, 'pb-fuer-lk-img'),
         boardEl('span', 'pb-fuer-lk-t', c.titelJoe?.text || c.title),
         this._boardAgentEl(c.owner)
       );
-      btn.onclick = () => this._boardFuerShowInProject(c.task);
+      btn.onclick = () =>
+        this._boardLaeuftOeffne ? this._boardLaeuftOeffne(c.task) : this._boardFuerShowInProject(c.task);
       run.append(btn);
     }
     if (!run.children.length) run.append(boardEl('p', 'pb-note', 'Gerade läuft nichts.'));
@@ -371,6 +403,7 @@ Object.assign(CodemanApp.prototype, {
 
   _boardFuerGo(i) {
     const b = this._board;
+    b.fuerAnsicht = null;
     const q = this._boardFuerQueue();
     if (!q.length) return;
     const k = (i + q.length) % q.length;
@@ -391,6 +424,7 @@ Object.assign(CodemanApp.prototype, {
    */
   _boardFuerShowInProject(task) {
     const b = this._board;
+    b.fuerAnsicht = null;
     // "Alle Projekte": the card may live in another project than the one chosen.
     const card = (b.list?.cards ?? []).find((c) => c.task === task);
     if (card?.projekt && card.projekt !== this._boardProjekt()) this._boardSetProjekt(card.projekt, true);
@@ -452,6 +486,7 @@ Object.assign(CodemanApp.prototype, {
 
   _boardFuerVorige() {
     const b = this._board;
+    b.fuerAnsicht = null;
     const z = b.fuerZurueck || [];
     const pos = b.fuerRueckPos >= 0 ? b.fuerRueckPos : z.length;
     if (pos <= 0) return;
@@ -469,6 +504,7 @@ Object.assign(CodemanApp.prototype, {
   /** "Weiter →": back to the queue. */
   _boardFuerWeiter() {
     const b = this._board;
+    b.fuerAnsicht = null;
     b.fuerRueckPos = -1;
     b.fuerOpen = null;
     // The queue is worked oldest first: continue at its start.
@@ -984,6 +1020,15 @@ Object.assign(CodemanApp.prototype, {
   /** Keys in "Für dich"; true when handled. */
   _boardFuerKeys(ev) {
     const b = this._board;
+    // C-1b: while a "Läuft gerade" view is open Esc closes it (a modal above took Esc before this ran, K5); the queue's keys stay
+    // out, the card they would act on is not on screen.
+    if (b.fuerAnsicht) {
+      if (ev.key === 'Escape' && !this._boardModalEl) {
+        ev.preventDefault?.();
+        return this._boardLaeuftZurueck();
+      }
+      return false;
+    }
     const q = this._boardFuerQueue();
     const rueck = this._boardFuerRueck();
     const c = rueck ? (b.list?.cards ?? []).find((x) => x.task === rueck.task) : q.find((x) => x.task === b.task);

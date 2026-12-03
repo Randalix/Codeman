@@ -160,6 +160,8 @@ function istErledigt(c: BoardCard): boolean {
 
 export interface BoardDetail {
   card: BoardCard;
+  /** C-1b (K4): who leads the card's area and its department (live, unambiguous sessions only); the route fills it. */
+  leitung?: { name: string; art: 'bereich' | 'abteilung' }[];
   flow: Flow;
   kommentare: BoardKommentar[];
   entscheidungen: BoardEntscheidung[];

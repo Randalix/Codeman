@@ -533,6 +533,7 @@ Object.assign(CodemanApp.prototype, {
     // Every opening starts in the tree (board-baum-ui.js); without that module at "Für dich", else the card view.
     b.view = this._boardRenderBaum ? 'baum' : this._boardRenderView ? 'fuer' : 'projekt';
     b.fuerFilter = null;
+    b.fuerAnsicht = null;
     b.fuerAt = 0;
     b.steckbrief = null;
     b.baum = null;
