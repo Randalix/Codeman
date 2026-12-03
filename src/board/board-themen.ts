@@ -18,7 +18,7 @@ import type { BoardService } from './board-service.js';
 import type { PunktStore, Punkt } from './board-punkte.js';
 import { bereichVonPunkt, gilt, normRef, startPunkte } from './board-punkte.js';
 import {
-  MS_FELDER_LEVEL,
+  felderFuer,
   type MsAbschnitt,
   type MsFeldDef,
   type MsInfoEntry,
@@ -191,7 +191,7 @@ export class Themen {
   /** The profile fields of the area a point lies in (the level set without area). */
   private felderDefs(p: BoardProject, punkte: readonly Punkt[], key: string): readonly MsFeldDef[] {
     const b = bereichVonPunkt(key, punkte);
-    return p.bereiche.find((x) => x.key === b)?.steckbriefFelder ?? MS_FELDER_LEVEL;
+    return felderFuer(key, p.bereiche.find((x) => x.key === b)?.steckbriefFelder);
   }
 
   /** The cards of a project with their protocol entries (after a fresh look at Taskwarrior). */

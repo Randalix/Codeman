@@ -18,7 +18,7 @@ import type { BoardBereich, BoardProject } from '../../board/board-projects.js';
 import { KEY_RE } from '../../board/board-projects.js';
 import type { BoardService } from '../../board/board-service.js';
 import type { Ordnung, OrdnungStore } from '../../board/board-ordnung.js';
-import { MS_FELDER_LEVEL, type MsInfoStore } from '../../board/board-ms-info.js';
+import { felderFuer, type MsInfoStore } from '../../board/board-ms-info.js';
 import type { LookStand, MsLookStore } from '../../board/board-ms-look.js';
 import { miniProfilFuer, type StrassenprofileDatei } from '../../board/board-strassenprofile.js';
 import type { StrasseDienst } from './board-strasse-dienst.js';
@@ -95,7 +95,7 @@ export function familieDienst(deps: FamilieDeps): FamilieDienst {
     profile: StrassenprofileDatei | null
   ) => {
     const entries = deps.msInfo.read(p.key, m.key);
-    const defs = b?.steckbriefFelder ?? MS_FELDER_LEVEL;
+    const defs = felderFuer(m.key, b?.steckbriefFelder);
     const hat = (k: string) => defs.some((f) => f.key === k);
     const gemeinsam = hat('gemeinsam') ? feldAktuell(entries, 'gemeinsam') : null;
     const unterschied = hat('unterschied') ? feldAktuell(entries, 'unterschied') : null;

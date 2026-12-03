@@ -12,7 +12,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { ApiErrorCode } from '../../types.js';
 import type { BoardProject } from '../../board/board-projects.js';
-import { MS_FELDER_LEVEL } from '../../board/board-ms-info.js';
+import { felderFuer } from '../../board/board-ms-info.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { bereichVonPunkt, normRef, type Punkt, type PunktStore } from '../../board/board-punkte.js';
 import {
@@ -63,7 +63,7 @@ export function registerBoardVerlaufRoute(
       key,
       punkte,
       bereiche: p.bereiche.map((b) => b.key),
-      felder: p.bereiche.find((b) => b.key === bereich)?.steckbriefFelder ?? MS_FELDER_LEVEL,
+      felder: felderFuer(key, p.bereiche.find((b) => b.key === bereich)?.steckbriefFelder),
       msInfo: deps.msInfo?.read(p.key, key) ?? [],
       konzept: deps.msInfo?.readKonzept(p.key, key) ?? [],
       entscheide: deps.entscheide?.read(p.key) ?? [],

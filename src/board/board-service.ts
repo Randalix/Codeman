@@ -29,7 +29,7 @@ import { bereichVonPunkt, startPunkte, type PunktStore } from './board-punkte.js
 import { OHNE } from './board-paths.js';
 import { deriveKarte, istGeloescht, type KarteZustand } from './board-karte.js';
 import {
-  MS_FELDER_LEVEL,
+  felderFuer,
   deriveSteckbrief,
   type MsFeldDef,
   type MsInfoStore,
@@ -885,7 +885,7 @@ export class BoardService {
     const ms = allMilestones(map).find((m) => m.key === key) ?? (await this.punktMeilenstein(projekt, key));
     if (!ms) return null;
     const bereich = map.bereiche.find((b) => b.key === ms.bereich);
-    return { map, ms, felder: bereich?.steckbriefFelder ?? MS_FELDER_LEVEL };
+    return { map, ms, felder: felderFuer(key, bereich?.steckbriefFelder) };
   }
 
   /** A milestone's profile: its entries, the parts its cards show, the cards that belong here. */

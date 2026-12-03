@@ -22,7 +22,7 @@
 import { isAbsolute } from 'node:path';
 import type { BoardConfig } from './tw-source.js';
 import { UUID_RE } from './board-store.js';
-import { PUNKT_KEY_RE } from './board-punkte.js';
+import { PUNKT_KEY_RE, ZUSTAND_MAX } from './board-punkte.js';
 import { MAX_MS_FELDER, MS_FELDER_LEVEL, type MsFeldDef } from './board-ms-info.js';
 import { seiteOf, type SeitenAbschnitt } from './board-seite.js';
 
@@ -149,6 +149,8 @@ export interface BoardMeilenstein extends BoardQuelle {
    * absent or null: none. A parent the project does not know, or a loop, puts it under its area as before.
    */
   eltern?: string | null;
+  /** The state in a word (C-2, board.json `zustand`, one line of at most `ZUSTAND_MAX`): "abgelöst durch kap-3" dims it in the tree. */
+  zustand?: string | null;
 }
 
 const COLOR_RE = /^#[0-9a-f]{3,8}$/i;
@@ -164,6 +166,15 @@ function elternOf(raw: unknown, key: string): string | null {
     .toLowerCase()
     .replace(/^(punkt|ms):/, '');
   return PUNKT_KEY_RE.test(e) && e !== key ? e : null;
+}
+
+/** A milestone's `zustand` from board.json (K10): one line, at most `ZUSTAND_MAX` characters; anything else is left out with a warning, never cut. */
+function zustandOf(raw: unknown, key: string): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const t = typeof raw === 'string' ? raw.trim() : '';
+  if (t && !/[\n\r\t]/.test(t) && [...t].length <= ZUSTAND_MAX) return t;
+  warnSeite(`(meilenstein ${key})`, [`zustand ist keine Zeile mit höchstens ${ZUSTAND_MAX} Zeichen, fällt weg`]);
+  return null;
 }
 
 const oneLine = (v: unknown, max: number): string | null => {
@@ -286,6 +297,7 @@ export function loadProjectMap(
       teile: [...new Set(strList(m.teile).filter((t) => t.length <= 24 && !/[\n\t|]/.test(t)))].slice(0, 12),
       konzept: oneLine(m.konzept, 200),
       eltern: elternOf(m.eltern, key),
+      zustand: zustandOf(m.zustand, key),
       ...quelleOf(m),
     });
   }

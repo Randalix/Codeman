@@ -172,7 +172,8 @@ describe('board.json: eltern of a milestone', () => {
       expect(elf.data.eintraege.some((e: any) => e.task === t)).toBe(false);
     });
 
-    it('a home in a folder still decides where the tree shows it (the meaning stays lv-6-10)', async () => {
+    // C-2 (C3e, Joe: "Elternpunkt gilt"): this test said the folder wins; now the parent point wins and the home shows as a conflict.
+    it('the parent point wins over a home in a folder; the assignment shows as a conflict (C3e)', async () => {
       await post('/punkt', { key: 'lv-6-10', name: 'Level 6–10', art: 'meilenstein', bereich: 'level' });
       const basis = { v: 1 as const, autor: null, ts: '2026-11-30T10:00:00.000Z' };
       ordnung.append('neon', {
@@ -193,10 +194,15 @@ describe('board.json: eltern of a milestone', () => {
         folgeVon: 'ordner:l6-l10',
         folge: ['punkt:lv-07'],
       });
-      expect(await parentOf('punkt:lv-07')).toBe('ordner:l6-l10');
+      expect(await parentOf('punkt:lv-07')).toBe('punkt:lv-6-10');
       expect(await parentOf('punkt:lv-08')).toBe('punkt:lv-6-10');
-      // Under its meaning a ↗ row stays ("gehört zu lv-6-10", §13).
-      expect(await parentOf('heim:punkt:lv-07')).toBe('punkt:lv-6-10');
+      // No ↗ row any more: the node did not leave its parent.
+      expect(await parentOf('heim:punkt:lv-07')).toBeUndefined();
+      const { data } = await get('/baum');
+      expect(data.ordnungKonflikte).toContainEqual({
+        knoten: 'punkt:lv-07',
+        grund: expect.stringMatching(/Ordner L6–L10.*Elternpunkt Level 6–10/),
+      });
     });
   });
 });

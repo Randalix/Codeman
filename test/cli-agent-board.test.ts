@@ -1498,6 +1498,7 @@ describe('agent board meilenstein-info', () => {
     expect(cmd.options.map((o) => o.long)).toEqual([
       '--projekt',
       '--feld',
+      '--feld-aus-wiki', // C-2
       '--joe',
       '--datei',
       '--teil',
@@ -2076,11 +2077,9 @@ describe('agent board punkt-kommentar (L1b)', () => {
     expect(await agentBoardPunktKommentar(x.d, { aktion: 'gesehen', kid: KID })).toBe(BOARD_EXIT.refused);
   });
 
-  it('hinweis needs exactly one of --m and --bild', async () => {
+  // C-2 (W4): without a place option a hint is a hint on the whole point (anchor `punkt`); at most one place.
+  it('hinweis takes at most one of --m and --bild; none is the whole point', async () => {
     const x = routed({ success: true, data: {} });
-    expect(await agentBoardPunktKommentar(x.d, { aktion: 'hinweis', key: 'lv-07', text: 'Hier Tunnel' })).toBe(
-      BOARD_EXIT.refused
-    );
     expect(await agentBoardPunktKommentar(x.d, { aktion: 'hinweis', key: 'lv-07', text: 'x', m: '5', bild: KID })).toBe(
       BOARD_EXIT.refused
     );

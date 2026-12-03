@@ -52,7 +52,7 @@ import {
 } from './board/joe-text.js';
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
 import { elternGrund, normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
-import { MAX_MS_FELD_HARD } from './board/board-ms-info.js';
+import { MAX_MS_FELD_HARD, MS_MEHRZEILIG } from './board/board-ms-info.js';
 import { commitZeile, pruefZeit } from './board/board-commit.js';
 import { haengtKarte, laeuftGerade } from './board/board-stand.js';
 import { ohnePunkt } from './board/board-ohnepunkt.js';
@@ -945,7 +945,11 @@ interface SteckbriefAntwort {
   key: string;
   name: string;
   bereich: string | null;
-  felder: { key: string; label: string; aktuell: { wert: string; ts: string; autor: string } | null }[];
+  felder: {
+    key: string;
+    label: string;
+    aktuell: { wert: string; ts: string; autor: string; quelle?: string } | null;
+  }[];
   joe: { wert: string; ts: string; autor: string } | null;
   bilder: {
     ts: string;
@@ -963,6 +967,7 @@ interface SteckbriefAntwort {
 async function meilensteinZeigen(deps: AgentDeps, o: BoardMeilensteinInfoOptions): Promise<number> {
   const schreibend = [
     o.felder?.length ? '--feld' : '',
+    o.felderAusWiki?.length ? '--feld-aus-wiki' : '',
     o.joe !== undefined ? '--joe' : '',
     o.dateien?.length ? '--datei' : '',
     o.teile?.length ? '--teil' : '',
@@ -1011,7 +1016,10 @@ async function meilensteinZeigen(deps: AgentDeps, o: BoardMeilensteinInfoOptions
   out(deps, `${d.key} ${d.name}${d.bereich ? ` (Bereich ${d.bereich})` : ''}`);
   const gefuellt = d.felder.filter((f) => f.aktuell);
   for (const f of gefuellt)
-    out(deps, `  ${f.label}: ${f.aktuell!.wert}  (${f.aktuell!.autor}, ${alter(f.aktuell!.ts)})`);
+    out(
+      deps,
+      `  ${f.label}: ${f.aktuell!.wert}  (${f.aktuell!.autor}, ${alter(f.aktuell!.ts)}${f.aktuell!.quelle ? `, ${f.aktuell!.quelle}` : ''})`
+    );
   if (d.joe) out(deps, `  Joes Satz: ${d.joe.wert}  (${d.joe.autor}, ${alter(d.joe.ts)})`);
   if (d.bilder && bilder.length)
     out(deps, `  Bilder (${d.bilder.autor}, ${alter(d.bilder.ts)}): ${bilder.map((b) => b.id).join(', ')}`);
@@ -1034,6 +1042,8 @@ export interface BoardMeilensteinInfoOptions {
   projekt?: string;
   /** `key=wert`; an empty value clears the field. */
   felder?: string[];
+  /** `feld=<seite>#<abschnitt>` or `feld=<Auszug-Id>` (C-2): the field is filled from a wiki extract the point holds (the server takes its stored text). */
+  felderAusWiki?: string[];
   joe?: string;
   dateien?: string[];
   teile?: string[];
@@ -1073,8 +1083,25 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     // Only the hard cap here: the field's own limit (board.json `max`, default 300) is the server's (its 400 is shown).
     if (v.length > MAX_MS_FELD_HARD)
       return failWith(deps, `--feld ${k}: höchstens ${MAX_MS_FELD_HARD} Zeichen`, BOARD_EXIT.refused);
-    if (/[\n\t]/.test(v)) return failWith(deps, `--feld ${k}: eine Zeile`, BOARD_EXIT.refused);
+    // A chapter's `konzept` and `story` are running text; every other field is one line.
+    if (MS_MEHRZEILIG.has(k) ? /\t/.test(v) : /[\n\t]/.test(v))
+      return failWith(deps, `--feld ${k}: eine Zeile`, BOARD_EXIT.refused);
     felder[k] = v;
+  }
+  const ausWiki: Record<string, string> = {};
+  for (const f of o.felderAusWiki ?? []) {
+    const i = f.indexOf('=');
+    const k = i > 0 ? f.slice(0, i).trim() : '';
+    const v = i > 0 ? f.slice(i + 1).trim() : '';
+    if (!MS_FELD_RE.test(k) || !v)
+      return failWith(
+        deps,
+        `--feld-aus-wiki ${f}: so angeben: konzept=<seite>#<abschnitt> (oder die Auszug-Id)`,
+        BOARD_EXIT.refused
+      );
+    if (k in ausWiki || k in felder)
+      return failWith(deps, `--feld-aus-wiki ${k}: das Feld ist schon angegeben`, BOARD_EXIT.refused);
+    ausWiki[k] = v;
   }
   const joe = o.joe?.trim() || undefined;
   if (joe && joe.length > 160) return failWith(deps, '--joe: ein Satz, höchstens 160 Zeichen', BOARD_EXIT.refused);
@@ -1111,7 +1138,7 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   // The board takes at most 10 pictures per entry: refuse before anything is uploaded.
   if (files.length > 10)
     return failWith(deps, `höchstens 10 Bilder oder Videos je Eintrag (jetzt ${files.length})`, BOARD_EXIT.refused);
-  const hatInfo = !!(Object.keys(felder).length || joe || files.length || teile.length);
+  const hatInfo = !!(Object.keys(felder).length || Object.keys(ausWiki).length || joe || files.length || teile.length);
   if (!hatInfo && !konzept)
     return failWith(
       deps,
@@ -1166,6 +1193,7 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
       path: `${base}/info`,
       body: {
         felder,
+        ...(Object.keys(ausWiki).length ? { felderAusWiki: ausWiki } : {}),
         ...(joe ? { joe } : {}),
         refs,
         ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
@@ -1204,7 +1232,7 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     deps.io.out(
       JSON.stringify({
         ...d,
-        felder: Object.keys(felder),
+        felder: [...Object.keys(felder), ...Object.keys(ausWiki)],
         kopien: refs.length,
         ...(words.length ? { uebersteuert: words } : {}),
       })
@@ -1212,7 +1240,9 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
     return BOARD_EXIT.ok;
   }
   const was = [
-    Object.keys(felder).length ? `Felder: ${Object.keys(felder).join(', ')}` : '',
+    Object.keys(felder).length + Object.keys(ausWiki).length
+      ? `Felder: ${[...Object.keys(felder), ...Object.keys(ausWiki)].join(', ')}`
+      : '',
     joe ? 'Satz für Joe' : '',
     refs.length ? `${refs.length} Bild(er)` : '',
     teile.length ? `${teile.length} Teil(e)` : '',
@@ -2040,6 +2070,8 @@ export async function agentBoardPunktKommentar(
     m?: string;
     bild?: string;
     merkmal?: string;
+    /** C-2: a part of the level concept: spieltyp, kapitel or interessant-<8 hex>. */
+    konzept?: string;
     alle?: boolean;
     projekt?: string;
   }
@@ -2088,14 +2120,25 @@ export async function agentBoardPunktKommentar(
   if (o.aktion === 'hinweis') {
     const text = (o.text ?? '').trim();
     if (!text) return failWith(deps, 'hinweis: der Satz fehlt', BOARD_EXIT.refused);
-    if ([o.m, o.bild, o.merkmal].filter((v) => v !== undefined).length !== 1)
+    // At most one place; none = a hint on the whole point (C-2, anchor `punkt`).
+    if ([o.m, o.bild, o.merkmal, o.konzept].filter((v) => v !== undefined).length > 1)
       return failWith(
         deps,
-        'hinweis: genau eines von --m <Meter>, --bild <Bild-Id> oder --merkmal <Feld>',
+        'hinweis: höchstens eines von --m <Meter>, --bild <Bild-Id>, --merkmal <Feld> oder --konzept <Feld>; ohne Option gilt der Hinweis dem ganzen Punkt',
         BOARD_EXIT.refused
       );
     let anker: Record<string, unknown>;
-    if (o.m !== undefined) {
+    if (o.konzept !== undefined) {
+      if (!/^(spieltyp|kapitel|interessant-[0-9a-f]{8})$/.test(o.konzept))
+        return failWith(
+          deps,
+          `--konzept ${o.konzept}: spieltyp, kapitel oder interessant-<8 Hex-Zeichen> (der Teil des Konzepts)`,
+          BOARD_EXIT.refused
+        );
+      anker = { teil: 'konzept', ref: o.konzept };
+    } else if (o.m === undefined && o.bild === undefined && o.merkmal === undefined) {
+      anker = { teil: 'punkt' };
+    } else if (o.m !== undefined) {
       if (!/^\d{1,6}(\.\d+)?$/.test(o.m)) return failWith(deps, `--m ${o.m}: eine Zahl in Metern`, BOARD_EXIT.refused);
       anker = { teil: 'karte', m: Number(o.m) };
     } else if (o.merkmal !== undefined) {
@@ -3706,12 +3749,17 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('meilenstein-info <meilenstein>')
     .description(
-      "Fill a milestone's profile (Steckbrief) that Joe reads on the project map: its fields in everyday words (each --feld key=value; the newest value counts, an empty value clears it), a sentence for Joe, pictures of the current state, parts. Fields are the area's (level: strecke, laenge, ziel, verkehr, polizei, stand)"
+      "Fill a milestone's profile (Steckbrief) that Joe reads on the project map: its fields in everyday words (each --feld key=value; the newest value counts, an empty value clears it), a sentence for Joe, pictures of the current state, parts. Fields are the area's (level: strecke, laenge, ziel, verkehr, polizei, stand); a chapter kap-N has konzept and story (running text, several lines, at most 2000 characters each)"
     )
     .option('--projekt <key>', "Project key (default: the board's standard project)")
     .option(
       '--feld <key=wert>',
       'A field, e.g. strecke="Hafen bis Brücke", one line (repeat); the area sets its limit (default 300, at most 2000)',
+      (v: string, prev: string[] = []) => [...prev, v]
+    )
+    .option(
+      '--feld-aus-wiki <key=verweis>',
+      'A field from a wiki extract the point already holds (`board wiki-auszug`): konzept=<seite>#<abschnitt> or the extract id (repeat). The newest version counts; several hits is an error with the list; the stored text is taken, nothing cut. The source shows under the field. Chapters (kap-N): konzept and story',
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option('--joe <satz>', 'One sentence for Joe, at most 160 characters')
@@ -3748,6 +3796,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           zeige?: boolean;
           projekt?: string;
           feld?: string[];
+          feldAusWiki?: string[];
           joe?: string;
           datei?: string[];
           spieltyp?: string;
@@ -3763,6 +3812,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             meilenstein,
             projekt: opts.projekt,
             felder: opts.feld,
+            felderAusWiki: opts.feldAusWiki,
             joe: opts.joe,
             dateien: opts.datei,
             teile: opts.teil,
@@ -4258,17 +4308,26 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         )
     );
   pk.command('hinweis <punkt-key> <satz...>')
-    .description('A hint on the point page (blue i pin), only for the lead of its area')
+    .description(
+      'A hint on the point page (blue i pin), only for the lead of its area. Without a place option it is a hint on the whole point'
+    )
     .option('--m <meter>', 'Place on the route in metres (level pages)')
     .option('--bild <id>', 'Or the id of one picture of the point')
-    .option('--merkmal <feld>', 'Or the key of one feature (field) of the point')
+    .option(
+      '--merkmal <feld>',
+      'Or the key of one feature (field) of the point (not on level pages: there use --konzept)'
+    )
+    .option(
+      '--konzept <feld>',
+      'Or a part of the level concept: spieltyp, kapitel or interessant-<8 hex> (level pages)'
+    )
     .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
     .option('--json', 'Machine-readable output')
     .action(
       (
         key: string,
         satz: string[],
-        opts: { m?: string; bild?: string; merkmal?: string; projekt?: string; json?: boolean }
+        opts: { m?: string; bild?: string; merkmal?: string; konzept?: string; projekt?: string; json?: boolean }
       ) =>
         run(Boolean(opts.json), (deps) =>
           agentBoardPunktKommentar(deps, { aktion: 'hinweis', key, text: satz.join(' '), ...opts })

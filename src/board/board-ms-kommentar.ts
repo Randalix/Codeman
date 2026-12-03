@@ -24,7 +24,7 @@ import { HID_RE, type KonzeptGueltig } from './board-ms-konzept.js';
 export const KOMMENTAR_TYPEN = ['kommentar', 'aenderung', 'hinweis'] as const;
 export type KommentarTyp = (typeof KOMMENTAR_TYPEN)[number];
 /** The kinds of anchor, in ONE place (L2-5); each kind has its own check function (`ANKER_PRUEFER`). */
-export const ANKER_TEILE = ['karte', 'bild', 'konzept', 'merkmal', 'querschnitt'] as const;
+export const ANKER_TEILE = ['karte', 'bild', 'konzept', 'merkmal', 'querschnitt', 'punkt'] as const;
 export type AnkerTeil = (typeof ANKER_TEILE)[number];
 /** The kinds a point may carry: a level page keeps its three (until G1), a page built from blocks the two its blocks bear. */
 export type KommentarPunktArt = 'level' | 'baukasten';
@@ -496,6 +496,17 @@ function pruefeAnkerQuerschnitt(raw: Record<string, unknown>): AnkerErgebnis {
   return { anker: a };
 }
 
+/**
+ * `punkt` (C-2, W4): a comment on the WHOLE point, without a place, a picture or a field: no `ref`, no `m`, no `xz`, no picture, no
+ * `x`. Every page bears it (it is the anchor of a hint without an option and of "Anweisung an das Kapitel"). An older reader does
+ * not know the kind and drops the line; the line stays in the file.
+ */
+function pruefeAnkerPunkt(raw: Record<string, unknown>): AnkerErgebnis {
+  if ([raw.ref, raw.m, raw.m_bis, raw.xz, raw.bild, raw.x].some((v) => v !== undefined && v !== null))
+    return { fehler: 'anker: ein Kommentar zum ganzen Punkt hat nur teil punkt', status: 400 };
+  return { anker: { teil: 'punkt' } };
+}
+
 /** One check function per kind of anchor; the list of kinds is `ANKER_TEILE` (a new kind: one line there, one here). */
 const ANKER_PRUEFER: Record<AnkerTeil, (raw: Record<string, unknown>, ctx: AnkerKontext) => AnkerErgebnis> = {
   karte: pruefeAnkerKarte,
@@ -503,6 +514,7 @@ const ANKER_PRUEFER: Record<AnkerTeil, (raw: Record<string, unknown>, ctx: Anker
   konzept: (raw, ctx) => pruefeKonzeptAnker(raw, ctx.konzept ?? null),
   merkmal: pruefeAnkerMerkmal,
   querschnitt: pruefeAnkerQuerschnitt,
+  punkt: pruefeAnkerPunkt,
 };
 
 /**
@@ -761,6 +773,7 @@ export function bildNummer(entries: readonly MsInfoEntry[], bild: string): numbe
  */
 export function ankerText(a: KommentarAnker, nr: number | null, konzept?: KonzeptGueltig | null): string {
   if (a.teil === 'karte') return a.m !== undefined ? `Karte m ${a.m}` : 'Karte neben der Strecke';
+  if (a.teil === 'punkt') return 'Ganzer Punkt';
   if (a.teil === 'merkmal') return `Merkmal „${a.refText ?? a.ref ?? ''}“`;
   if (a.teil === 'querschnitt')
     return a.x !== undefined ? `Querschnitt (${Math.round(a.x * 100)} % von links)` : 'Querschnitt';

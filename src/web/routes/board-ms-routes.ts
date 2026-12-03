@@ -39,6 +39,7 @@ import {
   MAX_MS_BYTES,
   normalizeAbschnitte,
   normalizeFelder,
+  felderAusWiki,
   namedKopie,
   type MsFeldDef,
   type MsInfoStore,
@@ -162,6 +163,7 @@ export function registerBoardMsRoutes(
     if ('error' in k) return k.error;
     const body = (req.body ?? {}) as {
       felder?: unknown;
+      felderAusWiki?: unknown;
       joe?: unknown;
       refs?: unknown;
       teile?: unknown;
@@ -171,7 +173,28 @@ export function registerBoardMsRoutes(
     const erlaubt: readonly MsFeldDef[] = k.felder.some((f) => f.key === 'beispiel')
       ? [...k.felder, { key: BEISPIEL_LEVEL_FELD, label: 'Beispiel-Level', max: 64 }]
       : k.felder;
-    const nf = normalizeFelder(body.felder, erlaubt);
+    // C-2: fields filled from a wiki extract the point already holds (`board wiki-auszug`); the server takes the stored text.
+    let felderRoh = body.felder;
+    let quellen: Record<string, string> | undefined;
+    if (body.felderAusWiki !== undefined) {
+      const w = felderAusWiki(ms.readWiki(k.projekt, k.key), body.felderAusWiki, erlaubt);
+      if ('error' in w) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, w.error);
+      }
+      const eigene = body.felder && typeof body.felder === 'object' && !Array.isArray(body.felder) ? body.felder : {};
+      const doppelt = Object.keys(w.felder).find((f) => Object.hasOwn(eigene, f));
+      if (doppelt) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          `${doppelt}: entweder --feld oder --feld-aus-wiki, nicht beides`
+        );
+      }
+      felderRoh = { ...eigene, ...w.felder };
+      quellen = w.quellen;
+    }
+    const nf = normalizeFelder(felderRoh, erlaubt);
     if ('error' in nf) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, nf.error);
@@ -252,6 +275,7 @@ export function registerBoardMsRoutes(
         projekt: k.projekt,
         key: k.key,
         felder: nf.felder,
+        ...(quellen ? { quellen } : {}),
         ...(joe ? { joe } : {}),
         refs,
         ...(body.teile !== undefined ? { teile: body.teile } : {}),

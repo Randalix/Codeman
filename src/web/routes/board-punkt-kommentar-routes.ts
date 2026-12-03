@@ -29,7 +29,7 @@ import { geltendesKonzept } from '../../board/board-ms-konzept.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { KEY_RE } from '../../board/board-projects.js';
 import { PUNKT_KEY_RE } from '../../board/board-punkte.js';
-import { MAX_MS_BYTES, MS_FELDER_LEVEL, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
+import { MAX_MS_BYTES, felderFuer, namedKopie, type MsInfoStore } from '../../board/board-ms-info.js';
 import { LEVEL_PUNKT_RE, seiteFuer } from '../../board/board-seite.js';
 import {
   KOMMENTAR_TYPEN,
@@ -199,7 +199,7 @@ export function registerBoardPunktKommentarRoutes(
       .projects()
       .list.find((x) => x.key === p.projekt)
       ?.bereiche.find((b) => b.key === p.bereich);
-    const felder = bereich?.steckbriefFelder ?? MS_FELDER_LEVEL;
+    const felder = felderFuer(p.key, bereich?.steckbriefFelder);
     const seite = seiteFuer(p.key, bereich?.seite ?? null);
     const hat = (b: string) => seite.some((a) => a.baustein === b);
     const levelNr = LEVEL_PUNKT_RE.test(p.key);
@@ -221,6 +221,8 @@ export function registerBoardPunktKommentarRoutes(
         ...(bloecke.length || gemeinsam ? ['merkmal'] : []),
         // G2c: a comment on the cross-section drawing, only on a page that has one
         ...(hat('zeichnung') ? ['querschnitt'] : []),
+        // C-2 (W4): the whole point, on every page
+        'punkt',
       ] as AnkerTeil[],
       bildMitStelle: hat('karte'),
       merkmale,
@@ -267,7 +269,11 @@ export function registerBoardPunktKommentarRoutes(
           reply,
           400,
           ApiErrorCode.INVALID_INPUT,
-          `anker.teil ${teil}: ${p.key} has no block for it${seite.teile.length ? ` (${seite.teile.join(' or ')})` : ''}`
+          `anker.teil ${teil}: ${p.key} has no block for it${seite.teile.length ? ` (${seite.teile.join(' or ')})` : ''}` +
+            // A level page has no `merkmale` block: its concept parts take the place (C-2c).
+            (teil === 'merkmal' && seite.teile.includes('konzept')
+              ? ' (auf Level-Seiten: --konzept spieltyp, kapitel oder interessant-<hid>)'
+              : '')
         ),
       };
     let laenge: number | null = null;

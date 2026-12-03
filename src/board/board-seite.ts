@@ -17,7 +17,7 @@
  * `#/p/<key>/<section>` all use it. What stands as its own section is not built a second time inside `mehr`.
  */
 
-import type { MsFeldDef } from './board-ms-info.js';
+import { KAPITEL_PUNKT_RE, type MsFeldDef } from './board-ms-info.js';
 
 /** The blocks a page may be made of. `kopf` and `mehr` at most once. */
 export const SEITE_BAUSTEINE = [
@@ -45,6 +45,8 @@ export const SEITE_BAUSTEINE = [
   'imspiel',
   // F2 (Paket C-1): the cards at a point with their working light and progress line.
   'arbeit',
+  // C-2 (C3c): the chapter's "Anweisung an das Kapitel": Joe's input and the instructions so far.
+  'anweisung',
 ] as const;
 export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
 
@@ -87,6 +89,7 @@ const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
   'zeichnung',
   'imspiel',
   'arbeit',
+  'anweisung',
 ]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
@@ -288,6 +291,16 @@ export const SEITE_VORLAGEN: Readonly<Record<string, readonly Record<string, unk
     { baustein: 'eckdaten' },
     { baustein: 'mehr', inhalt: ['karten', 'fragen', 'bezuege', 'verlauf', 'chat', 'rechte'] },
   ],
+  // C-2 (C3a): the chapter page: the notes (concept, story), the instruction field, the work, the levels below, the pictures.
+  kapitel: [
+    { baustein: 'kopf' },
+    { baustein: 'merkmale' },
+    { baustein: 'anweisung' },
+    { baustein: 'arbeit' },
+    { baustein: 'kinder' },
+    { baustein: 'bilder' },
+    { baustein: 'mehr' },
+  ],
 };
 
 /** A level point: `lv-07` (a number, two digits); only this key has a level map and a level concept. */
@@ -301,6 +314,10 @@ const VORLAGE_STANDARD: readonly SeitenAbschnitt[] = (() => {
 })();
 const VORLAGE_LEVEL: readonly SeitenAbschnitt[] = (() => {
   const r = seiteOf('level', []).seite;
+  return r ?? [];
+})();
+const VORLAGE_KAPITEL: readonly SeitenAbschnitt[] = (() => {
+  const r = seiteOf('kapitel', []).seite;
   return r ?? [];
 })();
 
@@ -318,6 +335,8 @@ export function seiteFuer(key: string, seite: readonly SeitenAbschnitt[] | null)
 
 function seiteOhnePflicht(key: string, seite: readonly SeitenAbschnitt[] | null): readonly SeitenAbschnitt[] {
   if (SAMMELPUNKT_RE.test(key)) return VORLAGE_STANDARD;
+  // C-2 (C3a): a chapter `kap-N` always has the chapter page (like a collection point: before the area's own page).
+  if (KAPITEL_PUNKT_RE.test(key)) return VORLAGE_KAPITEL;
   if (seite && seite.length) return seite;
   if (LEVEL_PUNKT_RE.test(key)) return VORLAGE_LEVEL; // TRANSITION (G1): remove only after talking to the owner
   return VORLAGE_STANDARD;

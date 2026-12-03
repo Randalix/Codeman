@@ -117,6 +117,8 @@ export interface BaumKnoten {
   inOrdnern?: number;
   /** A point whose `eltern` does not count (a loop, or the parent lies in another area): why (P1b K3). */
   elternKonflikt?: string;
+  /** A point whose `zustand` begins with "abgelöst" (C-2, C3e): the state as text; the browser dims the node (it stays clickable). */
+  abgeloest?: string;
 }
 
 export interface Baum {
@@ -244,6 +246,7 @@ export function deriveBaum(input: BaumInput): Baum {
         punktArt: p.art,
         artName: punktArtName(p, projekt),
         ...(p.thema ? { thema: true, textStand: input.textStand?.get(p.key) ?? 'luecke' } : {}),
+        ...(p.zustand && /^abgelöst/i.test(p.zustand) ? { abgeloest: p.zustand } : {}),
       })
     );
   }
@@ -561,6 +564,13 @@ function ordnen(
         knoten,
         grund: !f || f.weg ? 'Ordner gibt es nicht (mehr)' : 'Ordner liegt in einem anderen Bereich',
       });
+      continue;
+    }
+    // C-2 (C3e, Joe: "Elternpunkt gilt"): a point whose parent point counts (same area, no loop: the tree already put it under
+    // that parent) stays there, whatever folder it was assigned to; the assignment is shown as a conflict, never dropped quietly.
+    // A parent in another area never got here (the point stands under its own area): the folder rules as before.
+    if (PUNKT_KNOTEN.includes(l.node.art) && l.parent && PUNKT_KNOTEN.includes(l.parent.art)) {
+      konflikte.push({ knoten, grund: `steht im Ordner ${f.name}, gilt aber Elternpunkt ${l.parent.name}` });
       continue;
     }
     const liste = l.parent ? l.parent.kinder : wurzeln;

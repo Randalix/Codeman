@@ -22,7 +22,7 @@ import {
   normalizeEntscheid,
   type EntscheidStore,
 } from '../../board/board-entscheide.js';
-import { MS_FELDER_LEVEL } from '../../board/board-ms-info.js';
+import { felderFuer } from '../../board/board-ms-info.js';
 import { bereichVonPunkt, startPunkte } from '../../board/board-punkte.js';
 import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
 
@@ -66,7 +66,7 @@ export function registerBoardEntscheidRoutes(
       const key = bezugOhneFeld(r).replace(/^[a-z]+:/, '');
       const punkte = deps.punkte ? deps.punkte.punkte(projekt, startPunkte(p)) : startPunkte(p);
       const b = bereichVonPunkt(key, punkte);
-      const defs = p.bereiche.find((x) => x.key === b)?.steckbriefFelder ?? MS_FELDER_LEVEL;
+      const defs = felderFuer(key, p.bereiche.find((x) => x.key === b)?.steckbriefFelder);
       if (!defs.some((d) => d.key === feld)) {
         reply.code(400);
         return createErrorResponse(

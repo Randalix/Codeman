@@ -47,6 +47,8 @@ export interface MsFeldDef {
   label: string;
   /** This field's own limit in characters (board.json `max`): 1-2000, absent = 300. */
   max?: number;
+  /** Running text with line breaks (C-2, K4): the chapter's `konzept` and `story`. Absent = one line. */
+  mehrzeilig?: boolean;
 }
 
 /** The level set: used for an area that names no `steckbrief_felder`, and for milestones without area. */
@@ -58,6 +60,28 @@ export const MS_FELDER_LEVEL: readonly MsFeldDef[] = [
   { key: 'polizei', label: 'Polizei und Heli' },
   { key: 'stand', label: 'Stand' },
 ];
+/** A chapter point: `kap-3` (a number of one or two digits). Its fields are not the area's (C-2, `felderFuer`). */
+export const KAPITEL_PUNKT_RE = /^kap-\d{1,2}$/;
+/** The chapter set (C-2): running text, several lines, at most 2000 characters each. The word "Notiz" is no field name. */
+export const MS_FELDER_KAPITEL: readonly MsFeldDef[] = [
+  { key: 'konzept', label: 'Konzept', max: 2000, mehrzeilig: true },
+  { key: 'story', label: 'Story', max: 2000, mehrzeilig: true },
+];
+/** The keys whose value may hold line breaks (read by `normalizeFelder`, which also reads stored lines). */
+export const MS_MEHRZEILIG: ReadonlySet<string> = new Set(
+  MS_FELDER_KAPITEL.filter((f) => f.mehrzeilig).map((f) => f.key)
+);
+
+/**
+ * THE one place that says which profile fields a point has (C-2, C3b): a chapter `kap-N` has `konzept` and `story`; every other
+ * point the fields of its area (`bereichFelder`, board.json `steckbrief_felder`), else the level set. Writing (`meilenstein-info
+ * --feld`), display (`merkmale`), the comment anchors (`seiteDes`) and `--zeige` all ask this function.
+ */
+export function felderFuer(key: string, bereichFelder: readonly MsFeldDef[] | null | undefined): readonly MsFeldDef[] {
+  if (KAPITEL_PUNKT_RE.test(key)) return MS_FELDER_KAPITEL;
+  return bereichFelder ?? MS_FELDER_LEVEL;
+}
+
 export const MS_FELD_KEY_RE = /^[a-z_]{1,20}$/;
 /** The most fields an area names (`steckbrief_felder`, read by `feldDefs`) AND the most one write sets: ONE number for both. */
 export const MAX_MS_FELDER = 12;
@@ -78,6 +102,8 @@ export interface MsInfoEntry {
   key: string;
   /** Fields this entry sets; '' clears one. */
   felder: Record<string, string>;
+  /** Where a field's text came from (C-2): `aus Wiki <seite>#<abschnitt>`; only for fields set from a stored wiki extract. */
+  quellen?: Record<string, string>;
   joe?: string;
   refs: BoardRef[];
   teile?: BoardTeil[];
@@ -90,6 +116,8 @@ export interface MsInfoInput {
   projekt: string;
   key: string;
   felder?: unknown;
+  /** Field sources (C-2); the READER keeps only well-formed ones and keeps the entry whatever they say. */
+  quellen?: unknown;
   joe?: unknown;
   refs?: unknown;
   teile?: unknown;
@@ -121,7 +149,7 @@ export function normalizeFelder(
       const max = allowed ? (allowed.find((f) => f.key === k)?.max ?? MAX_MS_FELD_CHARS) : MAX_MS_FELD_HARD;
       const why = textProblem(t, Math.min(max, MAX_MS_FELD_HARD), k);
       if (why) return { error: why };
-      if (/[\n\t]/.test(t)) return { error: `${k} must be one line` };
+      if (MS_MEHRZEILIG.has(k) ? /\t/.test(t) : /[\n\t]/.test(t)) return { error: `${k} must be one line` };
     }
     out[k] = t;
   }
@@ -129,6 +157,91 @@ export function normalizeFelder(
 }
 
 /** One stretch of a level (v4b, §8): metres from the start, a kind letter, optionally a name and the topic it is about. */
+const QUELLE_MAX = 200;
+
+/** The sources of an entry's fields: only keys the entry sets, values one line of at most 200 characters; anything else is left out. */
+function normalizeQuellen(raw: unknown, felder: Record<string, string>): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Object.hasOwn(felder, k) || !felder[k] || typeof v !== 'string') continue;
+    const t = v.trim();
+    if (t && t.length <= QUELLE_MAX && !/[\n\r\t]/.test(t)) out[k] = t;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** A wiki extract as the stored entry names it, newest version of each (page, section) only. */
+function neuesteAuszuege(wiki: readonly MsWikiEntry[]): MsWikiEntry[] {
+  const by = new Map<string, MsWikiEntry>();
+  for (const w of wiki) by.set(`${w.pfad}\u0000${w.abschnitt}`, w);
+  return [...by.values()];
+}
+
+const auszugName = (w: Pick<MsWikiEntry, 'pfad' | 'abschnitt'>): string =>
+  `${w.pfad}${w.abschnitt ? `#${w.abschnitt}` : ''}`;
+
+/**
+ * Which stored extract a reference names (C-2, K9): an extract id, or `<seite>#<abschnitt>`, or a page alone when it has exactly ONE
+ * section. The newest version counts. No hit is an error; several hits are an error with the list, never the first one quietly.
+ */
+export function waehleAuszug(wiki: readonly MsWikiEntry[], ref: string): { auszug: MsWikiEntry } | { error: string } {
+  const neu = neuesteAuszuege(wiki);
+  const r = ref.trim();
+  if (UUID_RE.test(r.toLowerCase())) {
+    const id = r.toLowerCase();
+    const alt = wiki.find((w) => w.id === id);
+    const hit = alt && neu.find((w) => w.pfad === alt.pfad && w.abschnitt === alt.abschnitt);
+    return hit ? { auszug: hit } : { error: `kein Wiki-Auszug mit der Id ${r} an diesem Punkt` };
+  }
+  const i = r.indexOf('#');
+  const pfad = i < 0 ? r : r.slice(0, i);
+  const abschnitt = i < 0 ? null : r.slice(i + 1);
+  const treffer = neu.filter((w) => w.pfad === pfad && (abschnitt === null || w.abschnitt === abschnitt));
+  if (!treffer.length)
+    return {
+      error: `kein Wiki-Auszug "${r}" an diesem Punkt${neu.length ? ` (vorhanden: ${neu.map(auszugName).join(', ')})` : ' (der Punkt hat keinen)'}`,
+    };
+  if (treffer.length > 1)
+    return {
+      error: `"${r}" trifft ${treffer.length} Auszüge: ${treffer.map((w) => `${auszugName(w)} (${w.id.slice(0, 8)})`).join(', ')}; nimm <seite>#<abschnitt> oder die Auszug-Id`,
+    };
+  return { auszug: treffer[0] };
+}
+
+/**
+ * Fields filled from stored wiki extracts (C-2): `{ feld: <Verweis> }` → the extract's text, nothing cut: a text longer than the field's
+ * limit is an error that names both lengths. Line breaks stay for a multi-line field; the field's own checks run after this.
+ */
+export function felderAusWiki(
+  wiki: readonly MsWikiEntry[],
+  raw: unknown,
+  erlaubt: readonly MsFeldDef[]
+): { felder: Record<string, string>; quellen: Record<string, string> } | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    return { error: 'felderAusWiki: { feld: seite#abschnitt }' };
+  const felder: Record<string, string> = {};
+  const quellen: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const def = erlaubt.find((f) => f.key === k);
+    if (!def) return { error: `unknown field ${k}: ${erlaubt.map((f) => f.key).join(', ')}` };
+    if (typeof v !== 'string' || !v.trim())
+      return { error: `${k}: der Wiki-Verweis fehlt (<seite>#<abschnitt> oder die Auszug-Id)` };
+    const a = waehleAuszug(wiki, v);
+    if ('error' in a) return { error: `${k}: ${a.error}` };
+    const text = a.auszug.text.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').trim();
+    const max = Math.min(def.max ?? MAX_MS_FELD_CHARS, MAX_MS_FELD_HARD);
+    if (text.length > max)
+      return {
+        error: `${k}: der Auszug ${auszugName(a.auszug)} hat ${text.length} Zeichen, erlaubt sind ${max}; es wird nichts gekürzt`,
+      };
+    felder[k] = text;
+    const q = `aus Wiki ${auszugName(a.auszug)}`;
+    quellen[k] = q.length > QUELLE_MAX ? `${q.slice(0, QUELLE_MAX - 1)}…` : q;
+  }
+  return { felder, quellen };
+}
+
 export interface MsAbschnitt {
   von: number;
   bis: number;
@@ -551,6 +664,8 @@ function buildEntry(input: MsInfoInput, id: string, ts: string): MsInfoEntry | {
     autor: { session: input.autor.session, name: input.autor.name.slice(0, 120) },
   };
   if (joe) e.joe = joe;
+  const q = normalizeQuellen(input.quellen, felder);
+  if (q) e.quellen = q;
   if (teile) e.teile = teile;
   if (input.uebersteuert?.length) e.uebersteuert = input.uebersteuert.slice(0, 8).map((x) => x.slice(0, 80));
   return e;
@@ -604,6 +719,7 @@ function parseMsLine(line: string, projekt: string, key: string): MsInfoEntry | 
       projekt,
       key,
       felder: raw.felder,
+      quellen: raw.quellen,
       joe: raw.joe,
       refs: raw.refs,
       teile: raw.teile,
@@ -622,6 +738,8 @@ export interface MsWert {
   ts: string;
   autor: string;
   uebersteuert: boolean;
+  /** Where the text came from, if it was taken from a wiki extract (C-2): "aus Wiki <seite>#<abschnitt>". */
+  quelle?: string;
 }
 
 /** A part a card shows under a name the milestone lists (board.json `teile`). */
@@ -640,7 +758,14 @@ export interface Steckbrief {
   status: 'fertig' | 'offen';
   konzept: string | null;
   /** Per field of the area: the newest value (null = noch offen) and every value, newest first. */
-  felder: { key: string; label: string; aktuell: MsWert | null; verlauf: MsWert[] }[];
+  felder: {
+    key: string;
+    label: string;
+    max?: number;
+    mehrzeilig?: boolean;
+    aktuell: MsWert | null;
+    verlauf: MsWert[];
+  }[];
   joe: MsWert | null;
   joeVerlauf: MsWert[];
   /** The current pictures: the newest entry that brought pictures or parts. */
@@ -659,19 +784,27 @@ export function deriveSteckbrief(
   defs: readonly MsFeldDef[] = MS_FELDER_LEVEL
 ): Steckbrief {
   const newest = [...entries].reverse();
-  const wert = (e: MsInfoEntry, w: string): MsWert => ({
+  const wert = (e: MsInfoEntry, w: string, quelle?: string): MsWert => ({
     wert: w,
     ts: e.ts,
     autor: e.autor.name,
     uebersteuert: !!e.uebersteuert?.length,
+    ...(quelle ? { quelle } : {}),
   });
   // A value under a key the area no longer lists stays stored but is not shown.
-  const felder = defs.map(({ key, label }) => {
+  const felder = defs.map(({ key, label, max, mehrzeilig }) => {
     const verlauf = newest
       .filter((e) => Object.prototype.hasOwnProperty.call(e.felder, key))
-      .map((e) => wert(e, e.felder[key]));
+      .map((e) => wert(e, e.felder[key], e.quellen?.[key]));
     const top = verlauf[0];
-    return { key, label, aktuell: top && top.wert ? top : null, verlauf };
+    return {
+      key,
+      label,
+      ...(max ? { max } : {}),
+      ...(mehrzeilig ? { mehrzeilig: true } : {}),
+      aktuell: top && top.wert ? top : null,
+      verlauf,
+    };
   });
   const joeVerlauf = newest.filter((e) => e.joe).map((e) => wert(e, e.joe as string));
   // The current pictures: the newest entry that has pictures (an entry with parts only keeps them).

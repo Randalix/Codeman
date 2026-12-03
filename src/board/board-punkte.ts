@@ -39,7 +39,7 @@ import type { KlickWeg } from './board-leitplanke.js';
 export const PUNKT_ARTEN = ['meilenstein', 'unterpunkt', 'stelle', 'punkt'] as const;
 export type PunktArt = (typeof PUNKT_ARTEN)[number];
 export const PUNKT_KEY_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
-const ZUSTAND_MAX = 40;
+export const ZUSTAND_MAX = 40;
 const NAME_MAX = 120;
 const QUELLE_MAX = 500;
 
@@ -396,7 +396,7 @@ export function startPunkte(p: Pick<BoardProject, 'meilensteine'>): Punkt[] {
     bereich: m.bereich,
     eltern: m.eltern ?? null,
     ort: null,
-    zustand: null,
+    zustand: m.zustand ?? null,
     autor: null,
     quelle: m.quelle,
     ts: null,
