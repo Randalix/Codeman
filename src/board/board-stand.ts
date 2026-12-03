@@ -11,7 +11,7 @@
  *
  * `standAnzeige()` is the ONE place that decides what a card shows: the lines, their age and the age chip (W2). The chip hangs
  * on the card's own status `aktiv` (a card without a head, Taskwarrior only: the flow category `run` or `stuck`), NOT on the
- * category, and it stays when the card is `stuck`. Thresholds: under 12 h neutral, from 12 h orange, from 24 h red; "aktiv"
+ * category, and it stays when the card is `stuck`; only a card Joe approved (category `ok`) shows no chip. Thresholds: under 12 h neutral, from 12 h orange, from 24 h red; "aktiv"
  * without any line: "kein Stand" (orange). A card Joe stopped (tag `wartet_joe`, read from the card's own tags AND Taskwarrior's)
  * shows a neutral "angehalten" instead of a chip, status `wartet` a neutral "wartet"; never "wartet auf Joe": that stays with its
  * one source (an open request or decision, the category `wait`). Nothing here changes a category, a queue or a notice.
@@ -107,7 +107,10 @@ export function standAnzeige(inp: StandEingabe): StandAnzeige {
   const hinweis: StandAnzeige['hinweis'] = angehalten ? 'angehalten' : inp.status === 'wartet' ? 'wartet' : null;
   const aktiv = hatKopf ? inp.status === 'aktiv' : inp.category === 'run' || inp.category === 'stuck';
   let alterStufe: StandAnzeige['alterStufe'] = null;
-  if (aktiv && !hinweis) alterStufe = ts ? stufeFuerAlter(Math.max(0, inp.now - Date.parse(ts))) : 'kein';
+  // A card Joe approved (category `ok`) has nothing left to keep fresh: no chip, even while its status still says `aktiv`.
+  // The line itself stays visible.
+  if (aktiv && !hinweis && inp.category !== 'ok')
+    alterStufe = ts ? stufeFuerAlter(Math.max(0, inp.now - Date.parse(ts))) : 'kein';
   return {
     stand: zeile?.felder ?? null,
     notiz: notiz?.text ?? null,

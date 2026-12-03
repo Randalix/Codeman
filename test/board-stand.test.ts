@@ -430,8 +430,19 @@ describe('standAnzeige', () => {
       expect(an({ category: 'stuck', entries: [stand(60)] }).alterStufe).toBe('rot');
       expect(an({ category: 'stuck' }).alterStufe).toBe('kein');
     });
-    it('the chip follows the status, not the category: status aktiv in plan / wait / ok still has one', () => {
-      for (const category of ['plan', 'wait', 'ok']) expect(an({ category }).alterStufe).toBe('kein');
+    it('the chip follows the status, not the category: status aktiv in plan / wait still has one', () => {
+      for (const category of ['plan', 'wait']) expect(an({ category }).alterStufe).toBe('kein');
+    });
+    it('B4: a card Joe approved (category ok) has no chip even while its status says aktiv; the line stays', () => {
+      const a = an({ category: 'ok', entries: [stand(60)] });
+      expect(a.alterStufe).toBeNull();
+      expect(a.stand).toEqual({ laeuft: 'Route A' });
+      expect(an({ category: 'ok' }).alterStufe).toBeNull();
+      // still no chip for the note "angehalten" either way, and an unapproved card keeps its chip
+      expect(an({ category: 'run', entries: [stand(60)] }).alterStufe).toBe('rot');
+    });
+    it('B4: a Taskwarrior card without a head in category ok has none (it was not run/stuck anyway)', () => {
+      expect(an({ status: null, category: 'ok', entries: [stand(60)] }).alterStufe).toBeNull();
     });
     it.each(['neu', 'fertig', 'geparkt'] as const)('status %s: no chip, no note (a line is still given)', (status) => {
       const a = an({ status, entries: [stand(30)] });
