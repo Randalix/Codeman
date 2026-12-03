@@ -1913,6 +1913,47 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
     const d2 = (await h.app.inject({ method: 'GET', url: `/api/board/${T3}` })).json().data;
     expect(d2.card.owner.name).toBe('qa-w1');
   });
+  it('W2: an IMPORTED card without `zustaendig` (head by the import) has no owner either: the first befund is no foreigner and its writer becomes the owner, a second writer is foreign', async () => {
+    const T4 = '7b7b7b7b-4444-4444-8444-000000000004';
+    h.store.append({
+      task: T4,
+      station: 'karte',
+      text: 'Alte Karte',
+      autor: { session: 'tw-import', name: 'Import aus Taskwarrior' },
+      projekt: 'neon',
+      karte: { titel: 'Alte Karte', abt: 'welt', art: 'task' },
+    } as never);
+    const eintrag = (who: string) =>
+      h.app.inject({
+        method: 'POST',
+        url: `/api/board/${T4}/eintrag`,
+        headers: as(who),
+        payload: { station: 'befund', text: 'Test läuft' },
+      });
+    const stand = (who: string) =>
+      h.app.inject({ method: 'POST', url: `/api/board/${T4}/stand`, headers: as(who), payload: { laeuft: 'x' } });
+    // the rights are as before: nobody but the coordination (and leads) writes the progress line of a card without an owner
+    expect((await stand(FREMD)).statusCode).toBe(403);
+    expect((await stand(AGENT)).statusCode).toBe(403);
+    expect((await stand(GF)).statusCode).toBe(200);
+    expect((await eintrag(QA)).statusCode).toBe(200);
+    expect(
+      h.store
+        .read(T4)
+        .filter((e) => e.station === 'befund')
+        .at(-1)
+    ).not.toHaveProperty('fremd');
+    expect(mails(QA)).toEqual([]);
+    expect((await h.app.inject({ method: 'GET', url: `/api/board/${T4}` })).json().data.card.owner.name).toBe('qa-w1');
+    expect((await eintrag(FREMD)).statusCode).toBe(200);
+    expect(
+      h.store
+        .read(T4)
+        .filter((e) => e.station === 'befund')
+        .at(-1)
+    ).toMatchObject({ fremd: 'andere Sitzung' });
+    expect(mails(QA)).toHaveLength(1);
+  });
   it('K1: the mailbox line says that more entries may follow without a new line', async () => {
     await post(QA, 'befund');
     expect(mails(AGENT)[0]).toMatch(

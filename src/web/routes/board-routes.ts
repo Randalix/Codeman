@@ -100,6 +100,7 @@ import { lookDienst } from './board-look-routes.js';
 import { familieDienst, registerBoardFamilieRoutes, type BaumHolder } from './board-familie-routes.js';
 import { strasseDienst } from './board-strasse-dienst.js';
 import { arbeitDienst } from './board-arbeit-dienst.js';
+import { IMPORT_SESSION } from '../../board/board-comments.js';
 import { FREMD_MELDUNG, FREMD_STATIONEN, FremdMelder, fremdLabel } from '../../board/board-fremd.js';
 import { abteilungOf } from '../../board/board-projects.js';
 import { MsLookStore } from '../../board/board-ms-look.js';
@@ -125,7 +126,11 @@ const AGENT_STATION_SET = new Set<string>(AGENT_STATIONS);
 function ownerIdDerKarte(deps: Pick<BoardRouteDeps, 'store'>, card: BoardCard): string | null {
   const entries = deps.store.read(card.task);
   const z = deriveKarte(entries);
-  return z?.zustaendig ? z.zustaendig.session : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
+  const id = z?.zustaendig
+    ? z.zustaendig.session
+    : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
+  // W2 (Code-Review D): the import's author is nobody (as in `lastAgent`): an imported card without `zustaendig` has no owner yet.
+  return id === IMPORT_SESSION ? null : id;
 }
 
 export function istOwnerDerKarte(deps: Pick<BoardRouteDeps, 'store'>, card: BoardCard, from: string): boolean {
