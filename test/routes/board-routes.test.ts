@@ -546,9 +546,121 @@ describe('board routes', () => {
           .filter((e) => e.station === 'nachbessern')
           .at(-1)
       ).toMatchObject({ text: 'P1 nachbessern: zu dunkel', anfrageId: a });
+      // Kleinpaket A: no words of his own, the message says so (the reason comes only from the verdicts)
       expect(mail()).toMatch(
-        /Nachbessern für Task 3f2a91c0 .*\(Prüfpunkte: 1 nachbessern\): P1 nachbessern: zu dunkel/
+        /Nachbessern für Task 3f2a91c0 .*\(Prüfpunkte: 1 nachbessern\): Joe hat keinen eigenen Text geschrieben, der Grund kommt nur aus den Prüfpunkten: P1 nachbessern: zu dunkel/
       );
+    });
+
+    describe("nachbessern: Joe's own words and where the reason comes from (Kleinpaket A)", () => {
+      const letzte = () =>
+        h.store
+          .read(T1)
+          .filter((e) => e.station === 'nachbessern')
+          .at(-1);
+      const mitOffenemPunkt = async () => {
+        await fill();
+        const a = await ask(undefined, undefined, 200, false);
+        await urteil({ anfrage: a, punkt: 'p1', wert: 'nachbessern', text: 'zu dunkel' });
+        agentInbox.resetForTests();
+        return a;
+      };
+      it("with Joe's text and an open point: his words are stored whole as `joe`, the message quotes them and gives the verdicts on a line of their own", async () => {
+        const a = await mitOffenemPunkt();
+        const r = await klick({ art: 'nachbessern', anfrage: a, text: 'Die Ringe sollen größer sein.' });
+        expect(r.statusCode, r.body).toBe(200);
+        expect(letzte()).toMatchObject({ text: 'Die Ringe sollen größer sein.', grundQuelle: 'joe' });
+        const m = mail();
+        expect(m).toMatch(
+          /Nachbessern für Task 3f2a91c0 .*\(Prüfpunkte: 1 nachbessern\): Joe schreibt: „Die Ringe sollen größer sein\.“\nPrüfpunkte dazu: P1 nachbessern: zu dunkel/
+        );
+        expect(m).not.toContain('keinen eigenen Text');
+      });
+      it('with Joe\'s text and every point ok: only his words, no line "Prüfpunkte dazu"', async () => {
+        await fill();
+        agentInbox.resetForTests();
+        const a = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.flow.waitNodeId as string;
+        const r = await klick({ art: 'nachbessern', anfrage: a, text: 'Noch ein Ring links.' });
+        expect(r.statusCode, r.body).toBe(200);
+        expect(letzte()).toMatchObject({ text: 'Noch ein Ring links.', grundQuelle: 'joe' });
+        expect(mail()).toContain('Joe schreibt: „Noch ein Ring links.“');
+        expect(mail()).not.toContain('Prüfpunkte dazu');
+      });
+      it('without text: the reason comes from the verdicts, `pruefpunkte`, and the message says Joe wrote nothing', async () => {
+        const a = await mitOffenemPunkt();
+        const r = await klick({ art: 'nachbessern', anfrage: a });
+        expect(r.statusCode, r.body).toBe(200);
+        expect(letzte()).toMatchObject({ text: 'P1 nachbessern: zu dunkel', grundQuelle: 'pruefpunkte' });
+        expect(mail()).toMatch(
+          /: Joe hat keinen eigenen Text geschrieben, der Grund kommt nur aus den Prüfpunkten: P1 nachbessern: zu dunkel/
+        );
+        expect(mail()).not.toContain('Joe schreibt');
+      });
+      it('text of blanks only counts as no text', async () => {
+        const a = await mitOffenemPunkt();
+        await klick({ art: 'nachbessern', anfrage: a, text: '   \n  ' });
+        expect(letzte()?.grundQuelle).toBe('pruefpunkte');
+      });
+      it('1999 characters plus an open point: stored whole, sent whole; 2001: refused, nothing stored', async () => {
+        const a = await mitOffenemPunkt();
+        const lang = 'ö'.repeat(1999);
+        const r = await klick({ art: 'nachbessern', anfrage: a, text: lang });
+        expect(r.statusCode, r.body).toBe(200);
+        expect(letzte()?.text).toBe(lang);
+        expect(mail()).toContain(`Joe schreibt: „${lang}“`);
+      });
+      it('2001 characters: refused (400), no line is stored', async () => {
+        const a = await mitOffenemPunkt();
+        const r = await klick({ art: 'nachbessern', anfrage: a, text: 'x'.repeat(2001) });
+        expect(r.statusCode).toBe(400);
+        expect(letzte()).toBeUndefined();
+      });
+      it('`nurPruefpunkte` is no input: it neither makes the reason the verdicts nor the other way round', async () => {
+        const a = await mitOffenemPunkt();
+        const r = await klick({ art: 'nachbessern', anfrage: a, text: 'meine Worte', nurPruefpunkte: true });
+        expect(r.statusCode).toBe(200);
+        expect(letzte()).toMatchObject({ text: 'meine Worte', grundQuelle: 'joe' });
+      });
+      it('`nurPruefpunkte: false` without text is still the verdicts', async () => {
+        const a = await mitOffenemPunkt();
+        await klick({ art: 'nachbessern', anfrage: a, nurPruefpunkte: false });
+        expect(letzte()?.grundQuelle).toBe('pruefpunkte');
+      });
+      it('the card carries it: the node says `pruefpunkte`, an older line without the field reads as `joe`', async () => {
+        const a = await mitOffenemPunkt();
+        await klick({ art: 'nachbessern', anfrage: a });
+        const nodes = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.flow.nodes as {
+          title: string;
+          grundQuelle?: string;
+        }[];
+        expect(nodes.filter((n) => n.title === 'Nachbessern').map((n) => n.grundQuelle)).toEqual(['pruefpunkte']);
+        // an older line (no field) in the file
+        h.store.append({
+          task: T1,
+          station: 'nachbessern',
+          text: 'alt',
+          autor: null,
+          klick: { quelle: 'browser-ui' },
+        } as never);
+        const nodes2 = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.flow.nodes as {
+          title: string;
+          grundQuelle?: string;
+        }[];
+        expect(nodes2.filter((n) => n.title === 'Nachbessern').at(-1)?.grundQuelle).toBe('joe');
+      });
+      it('an approval keeps its message and has no `grundQuelle`', async () => {
+        await fill();
+        agentInbox.resetForTests();
+        const a = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data.flow.waitNodeId as string;
+        expect((await klick({ art: 'abnahme', anfrage: a })).statusCode).toBe(200);
+        expect(
+          h.store
+            .read(T1)
+            .filter((e) => e.station === 'abnahme')
+            .at(-1)
+        ).not.toHaveProperty('grundQuelle');
+        expect(mail()).toMatch(/Abgenommen: Task 3f2a91c0/);
+      });
     });
 
     it('a verdict without the UI marking says "nicht Joe (API)"', async () => {

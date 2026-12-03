@@ -128,6 +128,8 @@ interface FlowNodeRow {
   state?: string;
   warn?: string;
   ts?: string;
+  /** A rework: whose words the reason is (absent on an older server = `joe`). */
+  grundQuelle?: 'joe' | 'pruefpunkte';
   autor?: { name: string } | null;
   via?: string;
   refs?: { art: string; pfad?: string; kopie?: unknown }[];
@@ -336,7 +338,11 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
           : last.state === 'ok'
             ? 'ok'
             : 'da';
-    out(deps, `  ${st.padEnd(8)} ${mark.padEnd(11)} ${last.title}${extra}${last.warn ? `  ! ${last.warn}` : ''}`);
+    const nurPruef = last.grundQuelle === 'pruefpunkte' ? ' (nur Prüfpunkte, kein eigener Text)' : '';
+    out(
+      deps,
+      `  ${st.padEnd(8)} ${mark.padEnd(11)} ${last.title}${nurPruef}${extra}${last.warn ? `  ! ${last.warn}` : ''}`
+    );
   }
   // Joe's pictures (a rework click or an answer): the stored copies, readable on this host.
   for (const n of data.flow.nodes) {

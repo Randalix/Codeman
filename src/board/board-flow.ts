@@ -66,6 +66,8 @@ export interface FlowNode {
   wartetAufAnfrage?: boolean;
   /** A decision: the request it answered. */
   anfrageId?: string;
+  /** A rework (`nachbessern`): whose words the reason is; a line without the field counts as `joe` (Kleinpaket A). */
+  grundQuelle?: 'joe' | 'pruefpunkte';
   /** An approval request's check points with Joe's newest verdict each (vertrag-pruefpunkte §2). */
   pruefpunkte?: FlowPruefpunkt[];
 }
@@ -304,6 +306,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         if (e.klick.weg) node.klickWeg = e.klick.weg;
       }
       if (e.anfrageId) node.anfrageId = e.anfrageId;
+      if (e.station === 'nachbessern') node.grundQuelle = e.grundQuelle ?? 'joe';
       nodes.push(node);
       openReq = null;
       if (e.station === 'abnahme') {

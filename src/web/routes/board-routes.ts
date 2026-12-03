@@ -1687,7 +1687,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         `noch nicht alle Prüfpunkte ok (${stand.ok} von ${stand.n}): ${nichtOkText(punkte ?? [])}`
       );
     }
-    if (body.art === 'nachbessern' && !grund) grund = nachbessernAusUrteilen(punkte ?? []);
+    // A rework keeps Joe's own words as the reason and says where it came from (Kleinpaket A): the server decides by `text`
+    // alone (`nurPruefpunkte` of the browser is only a check and is not used). Nothing typed: the verdicts give the reason.
+    const pruefGrund = nachbessernAusUrteilen(punkte ?? []);
+    const grundQuelle: 'joe' | 'pruefpunkte' = grund ? 'joe' : 'pruefpunkte';
+    if (body.art === 'nachbessern' && !grund) grund = pruefGrund;
     if (body.art === 'nachbessern' && !grund) {
       joeBilder.release(bilder.ids);
       reply.code(400);
@@ -1699,6 +1703,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         task: card.task,
         station: body.art,
         text: body.art === 'abnahme' ? `Board-Abnahme (${KONSOLE_HINWEIS})` : grund,
+        ...(body.art === 'nachbessern' ? { grundQuelle } : {}),
         autor: null,
         ort,
         klick: {
@@ -1739,7 +1744,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
         const ereignis = `Ereignis ${entry.id.slice(0, 8)}`;
         const kopf = (art: string) =>
           art === 'nachbessern'
-            ? `Nachbessern für Task ${card.task.slice(0, 8)}${titel} (${ereignis})${standZeile}: ${grund}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`
+            ? `Nachbessern für Task ${card.task.slice(0, 8)}${titel} (${ereignis})${standZeile}: ${nachbessernGrundText(grundQuelle, grund, pruefGrund)}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`
             : `Abgenommen: Task ${card.task.slice(0, 8)}${titel} (${ereignis})${standZeile}${bilder.refs.length ? `\n${bilderZeile(entry.refs)}` : ''}\n`;
         const head = `[Board-Klick] ${kopf(body.art)}`;
         const tail = `${herkunft(entry)}; ${KONSOLE_HINWEIS}. Karte: codeman agent board show ${card.task.slice(0, 8)}`;
@@ -2003,6 +2008,16 @@ export function nachbessernAusUrteilen(punkte: readonly FlowPruefpunkt[]): strin
     });
   if (!punkte.some((p) => p.urteil?.wert === 'nachbessern' || p.urteil?.wert === 'offen')) return '';
   return kurz(teile.join('; '), 2000);
+}
+
+/**
+ * The reason of a rework as the owner reads it: Joe's own words in quotes (and, when check points are not ok, the verdicts on a
+ * line of their own), or the plain statement that he wrote nothing and the reason comes only from the verdicts.
+ */
+export function nachbessernGrundText(quelle: 'joe' | 'pruefpunkte', grund: string, pruefGrund: string): string {
+  if (quelle === 'pruefpunkte')
+    return `Joe hat keinen eigenen Text geschrieben, der Grund kommt nur aus den Prüfpunkten: ${pruefGrund}`;
+  return `Joe schreibt: „${grund}“${pruefGrund ? `\nPrüfpunkte dazu: ${pruefGrund}` : ''}`;
 }
 
 export interface PostResult {

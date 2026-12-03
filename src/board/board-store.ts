@@ -108,6 +108,12 @@ export { MAX_JOE_SATZ_CHARS };
 export const MAX_ASKS_PER_CARD = 200;
 /** Progress lines per card: a pot of their own, so a busy card never blocks its flow (`beleg`, `fix`) or its comments. */
 export const MAX_STAND_PER_CARD = 200;
+/**
+ * Where the reason of Joe's rework (`nachbessern`) comes from: his own words (`joe`), or only from the verdicts on the check
+ * points (`pruefpunkte`, he wrote nothing). A line without it counts as `joe` (older lines). An older reader drops the field.
+ */
+export const GRUND_QUELLEN = ['joe', 'pruefpunkte'] as const;
+export type GrundQuelle = (typeof GRUND_QUELLEN)[number];
 /** One field of a progress line: one line, at most this long. */
 export const MAX_STAND_FELD = 120;
 export const STAND_FELDER = ['fertig', 'laeuft', 'naechstes', 'wartet'] as const;
@@ -255,6 +261,8 @@ export interface BoardEntry {
   wechsel?: { von: string; nach: string };
   /** stand: the progress line's fields (F1); `text` carries them as one line. */
   stand?: StandFelder;
+  /** nachbessern: whose words the reason is (Kleinpaket A); absent = `joe`. */
+  grundQuelle?: GrundQuelle;
   /** karte: the head of a card the board owns (board-karte.ts). */
   karte?: KarteKopf;
   status?: KarteStatus;
@@ -806,6 +814,8 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     entry.wechsel = { von: e.wechsel.von, nach: e.wechsel.nach };
   }
   if (entry.station === 'projekt' && !entry.wechsel) return null;
+  if (entry.station === 'nachbessern' && (GRUND_QUELLEN as readonly unknown[]).includes(e.grundQuelle))
+    entry.grundQuelle = e.grundQuelle as GrundQuelle;
   // A progress line without one filled field (written by hand into the file) is ignored on reading.
   if (entry.station === STAND_STATION) {
     const n = normalizeStand((e as Record<string, unknown>).stand);
@@ -865,6 +875,8 @@ export interface AppendInput {
   projekt?: string;
   /** stand only: the progress line's fields (F1). */
   stand?: unknown;
+  /** nachbessern only: whose words the reason is. */
+  grundQuelle?: GrundQuelle;
   /** The card's own state (board-karte.ts); each only with its station. */
   karte?: unknown;
   status?: unknown;
@@ -1348,6 +1360,12 @@ export class BoardStore {
       autor: input.autor,
     };
     if (stand) entry.stand = stand;
+    if (input.grundQuelle !== undefined) {
+      if (input.station !== 'nachbessern') throw new BoardInputError('grundQuelle only with nachbessern');
+      if (!(GRUND_QUELLEN as readonly unknown[]).includes(input.grundQuelle))
+        throw new BoardInputError(`grundQuelle: ${GRUND_QUELLEN.join(' or ')}`);
+      entry.grundQuelle = input.grundQuelle;
+    }
     if (input.ort !== undefined) entry.ort = input.ort;
     if (input.titel !== undefined) entry.titel = input.titel;
     if (input.joe !== undefined) entry.joe = input.joe;
