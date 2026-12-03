@@ -433,6 +433,25 @@ describe('S2: ruhend, slot, heute', () => {
       expect(e).toHaveLength(1);
       expect(e[0]).toMatchObject({ art: 'joe', ergebnis: 'offen' });
     });
+    it('W1 (Ergänzung): a card that comes in only through an anfrage, or only through a beleg/befund/notiz today, is in Heute too', async () => {
+      clock = MORGENS - 48 * H;
+      arbeit(T1);
+      arbeit(T2);
+      clock = MORGENS;
+      store.append({
+        task: T1,
+        station: 'anfrage',
+        text: 'Passt?',
+        anfrage: { frage: 'Passt?', aenderung: 'x' },
+        autor: autor(OWNER),
+      } as never);
+      store.append({ task: T2, station: 'notiz', text: 'auf Gerät Pixel: Build 7', autor: autor(OWNER) } as never);
+      const e = (await app.inject({ method: 'GET', url: '/api/board/heute' })).json().data.eintraege as {
+        art: string;
+        task: string;
+      }[];
+      expect(e.map((x) => `${x.task === T1 ? 'T1' : 'T2'}:${x.art}`).sort()).toEqual(['T1:joe', 'T2:geraet']);
+    });
     it('W2: create and move at once: one line, without times; an earlier foreign befund mail does not swallow it', async () => {
       store.append({ task: T1, station: 'befund', text: 'x', fremd: 'QA', autor: autor(QALEAD) } as never);
       await app.inject({
