@@ -602,3 +602,75 @@ describe('the card in ntask shape (zeige) carries the line', () => {
     expect(v.annotations.some((a) => a.description.includes('Route A'))).toBe(false);
   });
 });
+
+describe("the card's newest picture or video (F4: bildNeu)", () => {
+  let dir: string;
+  let clock: number;
+  let store: BoardStore;
+  let service: BoardService;
+  const K = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'board-stand-bild-'));
+    clock = Date.parse('2026-12-03T10:00:00Z');
+    store = new BoardStore(dir, { now: () => new Date(clock) });
+    const tw = new TwSource({
+      loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
+      exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, ergebnis: [] }), stderr: '' }),
+      ttlMs: 0,
+    } as never);
+    service = new BoardService(
+      store,
+      tw,
+      () => [],
+      () => clock,
+      () => loadProjects({ projekte: { neon: { name: 'N', abteilungen: ['welt'] } } } as never)
+    );
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const mit = (station: string, kopie: { n: number; mime: string } | null, autor: typeof A | null = A) =>
+    store.append({
+      task: T,
+      station: station as never,
+      text: 'x',
+      autor,
+      refs: kopie
+        ? [{ art: 'datei', host: 'albus', pfad: `/x/${kopie.n}`, kopie: { id: K(kopie.n), mime: kopie.mime, size: 3 } }]
+        : [],
+      ...(station === 'abnahme' ? { klick: { quelle: 'browser-ui' } } : {}),
+    });
+  const card = () => service.card(T, null, store.read(T));
+
+  it('no copy at all: null', () => {
+    mit('ursache', null);
+    expect(card().bildNeu).toBeNull();
+  });
+  it('the newest entry with a copy wins (beleg, then a newer abnahme), with the entry and its time', () => {
+    mit('beleg', { n: 1, mime: 'image/png' });
+    clock += H;
+    const neu = mit('abnahme', { n: 2, mime: 'image/jpeg' }, null);
+    clock += H;
+    mit('notiz', null);
+    expect(card().bildNeu).toEqual({ kopie: K(2), mime: 'image/jpeg', station: 'abnahme', ts: neu.entry.ts });
+  });
+  it('a newer video beats an older image (by the time of the entry), and the other way round', () => {
+    mit('beleg', { n: 1, mime: 'image/png' });
+    clock += H;
+    mit('fix', { n: 2, mime: 'video/mp4' });
+    expect(card().bildNeu).toMatchObject({ kopie: K(2), mime: 'video/mp4' });
+    clock += H;
+    mit('beleg', { n: 3, mime: 'image/webp' });
+    expect(card().bildNeu).toMatchObject({ kopie: K(3), mime: 'image/webp' });
+  });
+  it('a newer entry whose file has no board copy does not count', () => {
+    mit('beleg', { n: 1, mime: 'image/png' });
+    clock += H;
+    store.append({
+      task: T,
+      station: 'notiz',
+      text: 'x',
+      autor: A,
+      refs: [{ art: 'datei', host: 'albus', pfad: '/x/t.txt' }],
+    } as never);
+    expect(card().bildNeu).toMatchObject({ kopie: K(1) });
+  });
+});

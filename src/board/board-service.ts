@@ -96,6 +96,8 @@ export interface BoardCard {
   depends: string[];
   /** The newest picture the board keeps for this card (a video when there is no picture): the thumbnail. */
   vorschau: { kopie: string; mime: string; station?: string; ts?: string } | null;
+  /** F4: the card's own newest picture or video (a board copy of one of ITS entries, by entry time); never a point's picture. */
+  bildNeu: { kopie: string; mime: string; station: string; ts: string } | null;
   /** F1: the progress line, its age and the chip (board-stand.ts); the list carries the one line only (`zeile`). */
   standAnzeige: StandAnzeige;
   /** What waits for Joe: the open approval request or the oldest open decision (its question). */
@@ -545,6 +547,17 @@ export class BoardService {
           vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime, station: all[i].station, ts: all[i].ts };
       }
     }
+    // F4: the newest picture or video among the card's own entries (beleg, abnahme, anything with a board copy).
+    let bildNeu: BoardCard['bildNeu'] = null;
+    for (let i = all.length - 1; i >= 0 && !bildNeu; i--) {
+      for (const ref of all[i].refs ?? []) {
+        const mime = ref.art === 'datei' ? ref.kopie?.mime : undefined;
+        if (ref.art === 'datei' && ref.kopie && mime && (mime.startsWith('image/') || mime.startsWith('video/'))) {
+          bildNeu = { kopie: ref.kopie.id, mime, station: all[i].station, ts: all[i].ts };
+          break;
+        }
+      }
+    }
     const karte = deriveKarte(all);
     const category: Category =
       openDecided > 0 && flow.category !== 'plan' && flow.category !== 'ok'
@@ -618,6 +631,7 @@ export class BoardService {
       meilensteinEintrag: latestMilestoneEntry(all),
       depends: tw?.depends ?? [],
       vorschau,
+      bildNeu,
       wartet,
       standAnzeige: standAnzeige({
         entries: all,

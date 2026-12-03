@@ -472,6 +472,9 @@ Object.assign(CodemanApp.prototype, {
       if (c?.lastActivity) meta.append(boardEl('small', 'pb-mono', `zuletzt ${boardTime(c.lastActivity, true)}`));
       meta.append(boardEl('small', 'pb-mono', task.slice(0, 8)));
       row.append(meta);
+      // F1 (board-stand-ui.js): the one line of the card's progress with its age chip, the same as in the list.
+      const standZeile = c ? this._boardStandListeEl?.(c) : null;
+      if (standZeile) row.append(standZeile);
       sec.append(row);
     }
     return karten.length;

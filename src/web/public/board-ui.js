@@ -1078,6 +1078,9 @@ Object.assign(CodemanApp.prototype, {
       const waits = boardReworkWaits(c);
       if (waits) meta.append(boardEl('span', 'pb-pill warn', waits));
       btn.append(dots, meta);
+      // F1: the one line of the progress with its age chip (board-stand-ui.js); the category pill above stays as it is.
+      const standZeile = this._boardStandListeEl?.(c);
+      if (standZeile) btn.append(standZeile);
       btn.onclick = () => {
         b.task = c.task;
         b.nid = null;
@@ -1177,6 +1180,11 @@ Object.assign(CodemanApp.prototype, {
     }
     // The card's own text (`board bearbeiten --text`, BK db786f62): on top, older versions in the history.
     if (c.karte?.text) h.append(boardEl('p', 'pb-karte-text', c.karte.text));
+    // F4 and F1 (board-stand-ui.js): the card's newest picture on top, then the block "Stand".
+    const kartenBild = this._boardKartenBildEl?.(c);
+    if (kartenBild) h.append(kartenBild);
+    const standBlock = this._boardStandBlockEl?.(c);
+    if (standBlock) h.append(standBlock);
     const acts = boardEl('div', 'pb-actions');
     // Nothing is answered on the card: what waits for Joe is one line that opens "Für dich" at this card.
     const zeile = this._boardWartetKarteEl?.(c.task);
