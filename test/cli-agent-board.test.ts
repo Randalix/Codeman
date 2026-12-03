@@ -655,6 +655,7 @@ describe('agent board commands', () => {
       'meilenstein',
       'meilensteine',
       'stand',
+      'helfer', // S1
       'titel',
       'neu',
       'bearbeiten',

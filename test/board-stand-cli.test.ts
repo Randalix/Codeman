@@ -173,7 +173,15 @@ describe('the verb is registered, in German', () => {
     const agent = new Command();
     registerBoardCommands(agent, async () => {});
     const stand = agent.commands.find((c) => c.name() === 'board')!.commands.find((c) => c.name() === 'stand')!;
-    expect(stand.options.map((o) => o.long)).toEqual(['--fertig', '--laeuft', '--naechstes', '--wartet', '--json']);
+    expect(stand.options.map((o) => o.long)).toEqual([
+      '--fertig',
+      '--laeuft',
+      '--naechstes',
+      '--wartet',
+      '--karte',
+      '--bild',
+      '--json',
+    ]); // S1: the short form's two options
     expect(stand.description()).toContain('Stand einer Karte');
     expect(stand.description()).toContain('Ohne Option zeigt der Befehl den aktuellen Stand');
   });
