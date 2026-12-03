@@ -271,6 +271,7 @@ function mehrInhalt(raw: unknown, oben: ReadonlySet<string>, warn: (t: string) =
 export const SEITE_VORLAGEN: Readonly<Record<string, readonly Record<string, unknown>[]>> = {
   standard: [
     { baustein: 'kopf' },
+    { baustein: 'arbeit' },
     { baustein: 'jetzt' },
     { baustein: 'bilder' },
     { baustein: 'merkmale' },
@@ -312,10 +313,28 @@ const VORLAGE_LEVEL: readonly SeitenAbschnitt[] = (() => {
  * the owner (a test holds exactly this line).
  */
 export function seiteFuer(key: string, seite: readonly SeitenAbschnitt[] | null): readonly SeitenAbschnitt[] {
+  return mitArbeit(seiteOhnePflicht(key, seite));
+}
+
+function seiteOhnePflicht(key: string, seite: readonly SeitenAbschnitt[] | null): readonly SeitenAbschnitt[] {
   if (SAMMELPUNKT_RE.test(key)) return VORLAGE_STANDARD;
   if (seite && seite.length) return seite;
   if (LEVEL_PUNKT_RE.test(key)) return VORLAGE_LEVEL; // TRANSITION (G1): remove only after talking to the owner
   return VORLAGE_STANDARD;
+}
+
+/**
+ * D (K2): THE one place that puts "Arbeit jetzt" on every point page: a page without the block gets it directly under `kopf` (at
+ * the top when there is no `kopf`), like a required line; board.json is never written. The browser has its twin
+ * (`boardMitArbeit`); a test holds them together.
+ */
+export function mitArbeit(seite: readonly SeitenAbschnitt[]): readonly SeitenAbschnitt[] {
+  if (seite.some((a) => a.baustein === 'arbeit')) return seite;
+  const ids = new Set(seite.map((a) => a.id));
+  let id = 'arbeit';
+  for (let i = 2; ids.has(id); i++) id = `arbeit-${i}`;
+  const nach = seite.findIndex((a) => a.baustein === 'kopf') + 1;
+  return [...seite.slice(0, nach), { id, baustein: 'arbeit' }, ...seite.slice(nach)];
 }
 
 /** Whether a page has the block `familie` (G2b). */

@@ -100,6 +100,8 @@ import { lookDienst } from './board-look-routes.js';
 import { familieDienst, registerBoardFamilieRoutes, type BaumHolder } from './board-familie-routes.js';
 import { strasseDienst } from './board-strasse-dienst.js';
 import { arbeitDienst } from './board-arbeit-dienst.js';
+import { FREMD_MELDUNG, FREMD_STATIONEN, FremdMelder, fremdLabel } from '../../board/board-fremd.js';
+import { abteilungOf } from '../../board/board-projects.js';
 import { MsLookStore } from '../../board/board-ms-look.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { MsPending } from '../../board/board-ms-pending.js';
@@ -119,14 +121,18 @@ const AGENT_STATION_SET = new Set<string>(AGENT_STATIONS);
  * while it has none), the lead of its department, or a coordinator of its project. ONE rule for both routes: only the rule is
  * shared, each route answers in its own way (the milestone route with 409 and a log line, the progress route with 403).
  */
-export function darfAufKarte(deps: Pick<BoardRouteDeps, 'store' | 'service'>, card: BoardCard, from: string): boolean {
+export function istOwnerDerKarte(deps: Pick<BoardRouteDeps, 'store'>, card: BoardCard, from: string): boolean {
   if (card.owner?.session?.id === from) return true;
   const entries = deps.store.read(card.task);
   const z = deriveKarte(entries);
   const owner = z?.zustaendig
     ? z.zustaendig.session
     : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
-  if (owner === from) return true;
+  return owner === from;
+}
+
+export function darfAufKarte(deps: Pick<BoardRouteDeps, 'store' | 'service'>, card: BoardCard, from: string): boolean {
+  if (istOwnerDerKarte(deps, card, from)) return true;
   if (deps.service.istKoordinator(card.projekt, from)) return true;
   // The same rule as moving and deleting a card: an area's lead, or the department's own lead.
   return deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from);
@@ -163,6 +169,8 @@ export interface BoardRouteDeps {
   levelkarten?: () => string | undefined | null;
   /** Tests: the wait and clock of the level comment bundle (board-punkt-kommentar-mailer.ts). */
   punktMailer?: { debounceMs?: number; now?: () => number };
+  /** Tests: the window (ms) in which several foreign entries of one session on one card give one mailbox line. */
+  fremdFensterMs?: number;
 }
 
 /** Whether a session is one of a project's coordinators (the rights; mail still goes to `koordinator`). */
@@ -215,7 +223,17 @@ export function clickOrigin(req: FastifyRequest): 'browser-ui' | 'api' {
   return ui === '1' && sameOrigin ? 'browser-ui' : 'api';
 }
 
-export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & EventPort, deps: BoardRouteDeps): void {
+export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & EventPort, deps: BoardRouteDeps): void {
+  // D (W2): every `board:updated` drops the service's short cache of built cards, whichever route sends it. The wrapper keeps
+  // everything else of the context (prototype chain), only `broadcast` is ours.
+  const ctx: SessionPort & EventPort = Object.create(ctx0, {
+    broadcast: {
+      value: (event: string, data: unknown) => {
+        if (event === BOARD_UPDATED_EVENT) deps.service.forget();
+        return ctx0.broadcast(event as never, data as never);
+      },
+    },
+  });
   const limiter = deps.limiter ?? new BoardRateLimiter();
   const limiterNeu = deps.limiterNeu ?? new BoardRateLimiter(10, 60 * 60_000);
   // Verdicts have their own pot: three play tests of 8 points would eat the 30 board clicks (Review K2).
@@ -319,6 +337,24 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     return { success: true, data: { ...d, leitung } };
   });
 
+  // D5': the mailbox line to the owner (else the lead of the card's area or department) about a foreign entry; one line per writer
+  // and card inside the window, `notiz` never tells anyone.
+  const fremdMelder = new FremdMelder(deps.fremdFensterMs);
+  const meldeFremd = (card: BoardCard, entry: BoardEntry, label: string, name: string): void => {
+    const owner = card.owner?.session?.id ?? null;
+    const bereich = deps.service
+      .projects()
+      .list.find((x) => x.key === card.projekt)
+      ?.bereiche.find((b) => card.abt && (b.key === card.abt || b.abteilungen.includes(card.abt)));
+    const lead =
+      (bereich ? deps.service.leitungOf(card.projekt, bereich.key) : null) ??
+      deps.service.abteilungsLeitungOf(card.projekt, card.abt ?? null);
+    const text = `[Board] ${label}: ${name} hat auf deiner Karte „${(card.titelJoe?.text ?? card.title).slice(0, 80)}“ (${card.task.slice(0, 8)}) einen Eintrag ${entry.station} gemacht. Ansehen: codeman agent board show ${card.task.slice(0, 8)}`;
+    for (const to of [owner, lead?.id ?? null]) {
+      if (to && postTo(to, text, deps).ok) return;
+    }
+  };
+
   app.post('/api/board/:task/eintrag', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
     const body = (req.body ?? {}) as {
@@ -392,10 +428,29 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     }
     const session = ctx.sessions.get(from);
     const remote = session?.remote;
+    // D5': an entry of a session that is not the card's owner carries who it came from. NO lock: it is written all the same.
+    let fremd: string | undefined;
+    let fremdKarte: BoardCard | null = null;
+    if (FREMD_STATIONEN.has(body.station)) {
+      const det = await deps.service.detail(r.task);
+      if ('card' in det) {
+        const card = det.card;
+        if (
+          !istOwnerDerKarte(deps, card, from) &&
+          !deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from)
+        ) {
+          const p = deps.service.projects().list.find((x) => x.key === card.projekt);
+          const abt = p ? abteilungOf(p, { id: from, name: session?.name ?? '' }) : null;
+          fremd = fremdLabel(deps.service.istKoordinator(card.projekt, from) ? 'koordination' : 'andere', abt);
+          fremdKarte = card;
+        }
+      }
+    }
     try {
       const { entry, nr } = deps.store.append({
         task: r.task,
         station: body.station as AgentStation,
+        ...(fremd ? { fremd } : {}),
         text: body.text as string, // validated by the store
         refs: body.refs as unknown[] | undefined,
         titel: body.titel as string | undefined,
@@ -409,6 +464,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       });
       for (const id of named) pendingKopien.delete(id);
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: r.task });
+      if (fremd && fremdKarte && FREMD_MELDUNG.has(entry.station) && fremdMelder.nimm(from, r.task))
+        meldeFremd(fremdKarte, entry, fremd, session?.name ?? from.slice(0, 8));
       return {
         success: true,
         data: {
@@ -1976,7 +2033,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       look,
       familie,
       strasse,
-      arbeit: arbeitDienst({ service: deps.service, punkte: deps.punkte }),
+      arbeit: arbeitDienst({ service: deps.service, punkte: deps.punkte, store: deps.store }),
       take: (key) => limiter.take(key),
       caller,
     });

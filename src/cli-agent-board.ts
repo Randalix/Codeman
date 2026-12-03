@@ -54,6 +54,8 @@ import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-e
 import { elternGrund, normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
 import { MAX_MS_FELD_HARD } from './board/board-ms-info.js';
 import { commitZeile, pruefZeit } from './board/board-commit.js';
+import { haengtKarte, laeuftGerade } from './board/board-stand.js';
+import { ohnePunkt } from './board/board-ohnepunkt.js';
 import type { AnfrageCommit } from './board/board-store.js';
 import { commitStand, type CommitStand, type GitRunner } from './board-git.js';
 import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
@@ -81,6 +83,10 @@ interface CardRow {
   /** The card's own state when the board owns it: its status (what `aktiv` and the chip hang on). */
   karte?: { status: string } | null;
   standAnzeige?: StandAnzeigeRow;
+  /** C-1: the working light (absent on an older server: the raw category is shown then). */
+  ampel?: { wert: string; text: string };
+  /** The card's newest `meilenstein` entry (the map's assignment may name another). */
+  meilensteinEintrag?: { key: string } | null;
 }
 
 /** What the server's `standAnzeige` gives (board-stand.ts); the list carries `zeile` only. */
@@ -133,6 +139,8 @@ interface FlowNodeRow {
   ts?: string;
   /** A rework: whose words the reason is (absent on an older server = `joe`). */
   grundQuelle?: 'joe' | 'pruefpunkte';
+  /** D5': written by a session that is not the card's owner ("QA", "Koordination", a department). */
+  fremd?: string;
   autor?: { name: string } | null;
   via?: string;
   refs?: { art: string; pfad?: string; kopie?: unknown }[];
@@ -196,6 +204,23 @@ const CATEGORY_WORD: Record<CardRow['category'], string> = {
   ok: 'abgenommen',
 };
 
+/** The word of a card's state: the working light when the server has it (D4: a parked card is `geparkt`, not `in-arbeit`), else the raw category. */
+const AMPEL_WORT: Record<string, string> = {
+  wartet_joe: 'wartet-auf-joe',
+  abgenommen: 'abgenommen',
+  geparkt: 'geparkt',
+  fertig: 'fertig',
+  wartet: 'wartet',
+  in_arbeit: 'in-arbeit',
+  geplant: 'geplant',
+  haengt: 'haengt',
+};
+export const zustandWort = (c: Pick<CardRow, 'ampel' | 'category'>): string =>
+  (c.ampel && AMPEL_WORT[c.ampel.wert]) || CATEGORY_WORD[c.category];
+
+/** `--haengt`: the one rule of "Läuft gerade" (haengtKarte); without a light (older server) the raw category. */
+const istHaengt = (c: CardRow): boolean => (c.ampel ? haengtKarte(c.ampel, c.category) : c.category === 'stuck');
+
 function out(deps: AgentDeps, line: string): void {
   deps.io.out(line);
 }
@@ -228,9 +253,77 @@ function ageOf(iso: string | null, now: number): string {
   return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
 }
 
+/** The running or stuck cards of `cards` that hang at no point: the project maps and relations come from the existing GETs. */
+async function ohnePunktAus(deps: AgentDeps, cards: CardRow[]): Promise<CardRow[] | { error: string; code: number }> {
+  const lauf = cards.filter((c) =>
+    c.ampel ? laeuftGerade(c.ampel, c.category) : c.category === 'run' || c.category === 'stuck'
+  );
+  const lose: CardRow[] = [];
+  for (const projekt of [...new Set(lauf.map((c) => c.projekt).filter((x): x is string => !!x))]) {
+    const base = `/api/board/projekt/${encodeURIComponent(projekt)}`;
+    const [karte, bez] = await Promise.all([
+      deps.request(deps.ctx, { method: 'GET', path: `${base}/karte` }),
+      deps.request(deps.ctx, { method: 'GET', path: `${base}/beziehungen` }),
+    ]);
+    if (!karte.json?.success) return { error: describeFailure(karte), code: codeFor(karte.status) };
+    if (!bez.json?.success) return { error: describeFailure(bez), code: codeFor(bez.status) };
+    const zuordnung = ((karte.json.data as { zuordnung?: Record<string, { meilenstein?: string | null }> }).zuordnung ??
+      {}) as Record<string, { meilenstein?: string | null }>;
+    const beziehungen = (bez.json.data as { beziehungen?: Beziehung[] }).beziehungen ?? [];
+    const meine = lauf.filter((c) => c.projekt === projekt);
+    const ohne = ohnePunkt(meine, zuordnung, beziehungen);
+    lose.push(...meine.filter((c) => ohne.has(c.task)));
+  }
+  return lose;
+}
+
+/** `ls --ohne-meilenstein`: running or stuck cards that hang at no point, grouped by department, with the owner. Links nothing. */
+async function lsOhnePunkt(deps: AgentDeps, cards: CardRow[], tw: unknown): Promise<number> {
+  const lose = await ohnePunktAus(deps, cards);
+  if (!Array.isArray(lose)) return failWith(deps, lose.error, lose.code);
+  const gruppen = new Map<string, CardRow[]>();
+  for (const c of lose)
+    gruppen.set(c.abt ?? '(ohne Abteilung)', [...(gruppen.get(c.abt ?? '(ohne Abteilung)') ?? []), c]);
+  const summary = Object.fromEntries(
+    [...gruppen].sort(([a], [b]) => a.localeCompare(b)).map(([a, l]) => [a, l.length])
+  );
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ tw, ohnePunkt: lose, summary }, null, 2));
+    return BOARD_EXIT.ok;
+  }
+  if (!lose.length) {
+    out(deps, palette.muted('(keine laufende Karte ohne Punkt)'));
+    return BOARD_EXIT.ok;
+  }
+  const now = jetzt(deps);
+  out(deps, `ohne Punkt: ${lose.length} (verknüpfen: codeman agent board meilenstein <task> <punkt>)`);
+  for (const [abt, l] of [...gruppen].sort(([a], [b]) => a.localeCompare(b))) {
+    out(deps, `${abt} (${l.length})`);
+    for (const c of l)
+      out(
+        deps,
+        `  ${c.task.slice(0, 8)}  ${zustandWort(c).padEnd(12)} ${ageOf(c.lastActivity, now).padStart(4)}  ${(c.owner?.name ?? '-').padEnd(14)} ${c.titelJoe?.text ?? c.title}`
+      );
+  }
+  return BOARD_EXIT.ok;
+}
+
+/** `show`: for a running or stuck card at no point, the way to link it (nothing is linked here). Null otherwise or when unknown. */
+async function ohnePunktZeile(deps: AgentDeps, c: CardRow): Promise<string | null> {
+  if (!(c.ampel ? laeuftGerade(c.ampel, c.category) : false) || c.meilensteinEintrag || !c.projekt) return null;
+  try {
+    const r = await ohnePunktAus(deps, [c]);
+    if (Array.isArray(r) && r.length)
+      return `  hängt an keinem Punkt – codeman agent board meilenstein ${c.task.slice(0, 8)} <punkt>`;
+  } catch {
+    /* a failed lookup shows nothing */
+  }
+  return null;
+}
+
 export async function agentBoardLs(
   deps: AgentDeps,
-  options: { abt?: string; haengt?: boolean; projekt?: string } = {}
+  options: { abt?: string; haengt?: boolean; projekt?: string; ohneMeilenstein?: boolean } = {}
 ): Promise<number> {
   const res = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
@@ -238,7 +331,8 @@ export async function agentBoardLs(
   let cards = data.cards;
   if (options.projekt) cards = cards.filter((c) => c.projekt === options.projekt);
   if (options.abt) cards = cards.filter((c) => c.abt === options.abt);
-  if (options.haengt) cards = cards.filter((c) => c.category === 'stuck');
+  if (options.haengt) cards = cards.filter(istHaengt);
+  if (options.ohneMeilenstein) return lsOhnePunkt(deps, cards, data.tw);
   if (deps.json) {
     deps.io.out(JSON.stringify({ tw: data.tw, cards }, null, 2));
     return BOARD_EXIT.ok;
@@ -253,7 +347,7 @@ export async function agentBoardLs(
   for (const c of cards) {
     out(
       deps,
-      `${c.task.slice(0, 8)}  ${stationMarks(c.dots)}  ${CATEGORY_WORD[c.category].padEnd(14)} ${ageOf(c.lastActivity, now).padStart(4)}  ${(c.owner?.name ?? '-').padEnd(14)} ${c.titelJoe?.text ?? c.title}`
+      `${c.task.slice(0, 8)}  ${stationMarks(c.dots)}  ${zustandWort(c).padEnd(14)} ${ageOf(c.lastActivity, now).padStart(4)}  ${(c.owner?.name ?? '-').padEnd(14)} ${c.titelJoe?.text ?? c.title}`
     );
   }
   return BOARD_EXIT.ok;
@@ -317,8 +411,10 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
   const offen = (data.kommentare ?? []).filter((k) => k.status !== 'erledigt' && !k.notiz);
   out(
     deps,
-    `${c.task.slice(0, 8)} ${c.titelJoe ? `${c.titelJoe.text} (TW: ${c.title})` : c.title} [${CATEGORY_WORD[c.category]}]${c.owner ? ` owner ${c.owner.name}` : ''}`
+    `${c.task.slice(0, 8)} ${c.titelJoe ? `${c.titelJoe.text} (TW: ${c.title})` : c.title} [${zustandWort(c)}]${c.owner ? ` owner ${c.owner.name}` : ''}`
   );
+  const lose = await ohnePunktZeile(deps, c);
+  if (lose) out(deps, lose);
   if (c.entscheidungenOffen) out(deps, `  ${c.entscheidungenOffen} Entscheidung(en) warten auf Joe`);
   for (const l of standLines(c, jetzt(deps))) out(deps, l);
   if (options.kurz) {
@@ -347,7 +443,7 @@ export async function agentBoardShow(deps: AgentDeps, task: string, options: { k
     const nurPruef = last.grundQuelle === 'pruefpunkte' ? ' (nur Prüfpunkte, kein eigener Text)' : '';
     out(
       deps,
-      `  ${st.padEnd(8)} ${mark.padEnd(11)} ${last.title}${nurPruef}${extra}${last.warn ? `  ! ${last.warn}` : ''}`
+      `  ${st.padEnd(8)} ${mark.padEnd(11)} ${last.fremd ? `${last.fremd}: ` : ''}${last.title}${nurPruef}${extra}${last.warn ? `  ! ${last.warn}` : ''}`
     );
   }
   // Joe's pictures (a rework click or an answer): the stored copies, readable on this host.
@@ -3120,25 +3216,39 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     )
     .option('--abt <abt>', 'Only this department (welt, fahrzeuge, …)')
     .option('--projekt <key>', 'Only this project (neon, landingpage, …)')
-    .option('--haengt', 'Only tasks without a new entry for 48 h')
-    .option('--json', 'Machine-readable output')
+    .option('--haengt', 'Only stuck tasks (the light "haengt", or active with no new entry for 48 h)')
+    .option(
+      '--ohne-meilenstein',
+      'Running or stuck tasks that hang at no point (no milestone, no relation to a point), grouped by department; links nothing'
+    )
+    .option('--json', 'Machine-readable output (cards carry `category` and `ampel`)')
     // `ls` is the default, so an unknown verb (`board abnahme …`) would land here: refuse it.
     .argument('[unknown...]')
-    .action((unknown: string[], opts: { abt?: string; haengt?: boolean; projekt?: string; json?: boolean }) => {
-      if (unknown.length) {
-        const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
-        console.error(
-          palette.err(
-            `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, neu, start, stop, warten, fertig, parken, braucht, tag, liste, zeige, projekt, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
-          )
+    .action(
+      (
+        unknown: string[],
+        opts: { abt?: string; haengt?: boolean; projekt?: string; ohneMeilenstein?: boolean; json?: boolean }
+      ) => {
+        if (unknown.length) {
+          const approval = ['abnehmen', 'nachbessern', 'freigabe', 'approve'].includes(unknown[0]);
+          console.error(
+            palette.err(
+              `${GLYPH.fail} unknown board verb "${unknown[0]}"${approval ? ": approval and rework are Joe's clicks in the browser, never a CLI verb" : ' (ls, show, ursache, befund, fix, beleg, notiz, titel, abnahme, entscheidung, meilenstein, neu, start, stop, warten, fertig, parken, braucht, tag, liste, zeige, projekt, annehmen, anmerkungen, antwort, erledigt, kommentar)'}`
+            )
+          );
+          process.exitCode = BOARD_EXIT.refused;
+          return;
+        }
+        return run(Boolean(opts.json), (deps) =>
+          agentBoardLs(deps, {
+            abt: opts.abt,
+            haengt: opts.haengt,
+            projekt: opts.projekt,
+            ohneMeilenstein: opts.ohneMeilenstein,
+          })
         );
-        process.exitCode = BOARD_EXIT.refused;
-        return;
       }
-      return run(Boolean(opts.json), (deps) =>
-        agentBoardLs(deps, { abt: opts.abt, haengt: opts.haengt, projekt: opts.projekt })
-      );
-    });
+    );
 
   board
     .command('show <task>')

@@ -5490,3 +5490,45 @@ span.pb-kz-mchip {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* ── D: Arbeit jetzt mit Details ── */
+.pb-arbeit-herkunft {
+  margin: 2px 0;
+}
+.pb-arbeit-auf {
+  margin-top: 4px;
+  min-height: 32px;
+}
+.pb-arbeit-details {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--pb-edge);
+}
+.pb-arbeit-befund h4 {
+  margin: 0 0 2px;
+  font-size: 12px;
+  color: var(--pb-ink-2);
+}
+.pb-arbeit-befund-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--pb-ink);
+  font-size: 12.5px;
+}
+.pb-merkmal-leer {
+  color: var(--pb-ink-2);
+  font-style: italic;
+}
+.pb-merkmale-zu {
+  margin: 4px 0;
+}
+
+/* ── D5': Eintrag einer fremden Sitzung ── */
+.pb-fremd {
+  color: var(--pb-ink);
+  background: var(--pb-grid);
+  border: 1px solid var(--pb-edge);
+}

@@ -31,6 +31,7 @@ const BOARD_SEITE_MEHR_STANDARD = ['steckbrief', 'karten', 'fragen', 'bezuege', 
 /** The standard page (an area without a valid `seite`). Mirrors STANDARD_SEITE of src/board/board-seite.ts. */
 const BOARD_SEITE_STANDARD = [
   { id: 'kopf', baustein: 'kopf' },
+  { id: 'arbeit', baustein: 'arbeit' },
   { id: 'jetzt', baustein: 'jetzt' },
   { id: 'bilder', baustein: 'bilder' },
   { id: 'merkmale', baustein: 'merkmale' },
@@ -73,10 +74,20 @@ const BOARD_SEITE_SAMMEL_RE = /^lv-\d{1,2}-\d{1,2}$/;
  * to the owner), a level point `lv-NN` the level page; else the standard page.
  */
 function boardSeiteFuer(key, seite) {
-  if (BOARD_SEITE_SAMMEL_RE.test(key)) return BOARD_SEITE_STANDARD;
-  if (Array.isArray(seite) && seite.length) return seite;
-  if (BOARD_SEITE_LEVEL_RE.test(key)) return BOARD_SEITE_LEVEL; // TRANSITION (G1)
-  return BOARD_SEITE_STANDARD;
+  if (BOARD_SEITE_SAMMEL_RE.test(key)) return boardMitArbeit(BOARD_SEITE_STANDARD);
+  if (Array.isArray(seite) && seite.length) return boardMitArbeit(seite);
+  if (BOARD_SEITE_LEVEL_RE.test(key)) return boardMitArbeit(BOARD_SEITE_LEVEL); // TRANSITION (G1)
+  return boardMitArbeit(BOARD_SEITE_STANDARD);
+}
+
+/** D (K2): the twin of `mitArbeit` (board-seite.ts): a page without "Arbeit jetzt" gets it directly under `kopf`, else at the top. */
+function boardMitArbeit(seite) {
+  if (seite.some((a) => a?.baustein === 'arbeit')) return seite;
+  const ids = new Set(seite.map((a) => a?.id));
+  let id = 'arbeit';
+  for (let i = 2; ids.has(id); i++) id = `arbeit-${i}`;
+  const nach = seite.findIndex((a) => a?.baustein === 'kopf') + 1;
+  return [...seite.slice(0, nach), { id, baustein: 'arbeit' }, ...seite.slice(nach)];
 }
 
 /** An old section as a block: the existing `_boardPunkt_<name>(sec, n)` fills the section, its return value is the number. */
@@ -371,8 +382,10 @@ const BOARD_BAUSTEINE = {
       // The area's fields in its order, or the subset the block names, in the block's order.
       const alle = d.felder || [];
       const felder = cfg.felder ? cfg.felder.map((k) => alle.find((f) => f.key === k)).filter(Boolean) : alle;
-      const gefuellt = felder.filter((f) => f.aktuell);
-      const leer = felder.filter((f) => !f.aktuell);
+      // D2: a field whose value is empty is "not described yet", never an empty row.
+      const hatWert = (f) => !!f.aktuell && String(f.aktuell.wert ?? '').trim() !== '';
+      const gefuellt = felder.filter(hatWert);
+      const leer = felder.filter((f) => !hatWert(f));
       if (gefuellt.length) {
         const dl = boardEl('dl', 'pb-sb-felder pb-seite-felder');
         for (const f of gefuellt) {
@@ -402,7 +415,27 @@ const BOARD_BAUSTEINE = {
         sec.append(dl);
       }
       // Fields nobody has described yet: ONE line, never one row each.
-      if (leer.length) sec.append(this.leerZeile(ctx, leer));
+      if (leer.length) {
+        const zeile = this.leerZeile(ctx, leer);
+        // D2: a point with work ("Arbeit jetzt" above has cards) folds the empty ones into one line that opens.
+        if (d.arbeit?.karten?.length) {
+          zeile.hidden = true;
+          const zu = boardEl('p', 'pb-note pb-merkmale-zu');
+          const knopf = boardEl(
+            'button',
+            'pb-link',
+            `${leer.length} ${leer.length === 1 ? 'Merkmal' : 'Merkmale'} noch nicht beschrieben`
+          );
+          knopf.type = 'button';
+          knopf.setAttribute('aria-expanded', 'false');
+          knopf.onclick = () => {
+            zeile.hidden = !zeile.hidden;
+            knopf.setAttribute('aria-expanded', String(!zeile.hidden));
+          };
+          zu.append(knopf);
+          sec.append(zu, zeile);
+        } else sec.append(zeile);
+      }
       for (const f of felder) ctx.gezeigt.felder.add(f.key);
       if (!felder.length) return null;
       return sec;

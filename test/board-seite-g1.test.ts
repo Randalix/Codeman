@@ -113,8 +113,9 @@ describe('seiteFuer: which page a point gets', () => {
   const level = seiteOf('level', FELDER).seite!;
   const standard = seiteOf('standard', FELDER).seite!;
   it('the area’s valid list wins', () => {
-    expect(seiteFuer('st-1', eigene)).toBe(eigene);
-    expect(seiteFuer('lv-07', eigene)).toBe(eigene);
+    // D: a list without "Arbeit jetzt" gets it under `kopf` (mitArbeit); a list that has it stays the same object.
+    expect(seiteFuer('st-1', eigene).filter((a) => a.baustein !== 'arbeit')).toEqual(eigene);
+    expect(seiteFuer('lv-07', eigene).filter((a) => a.baustein !== 'arbeit')).toEqual(eigene);
   });
   it('TRANSITION: a level point without a list gets the template level (this line is held by this test)', () => {
     expect(seiteFuer('lv-07', null)).toEqual(level);

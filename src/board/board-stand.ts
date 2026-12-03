@@ -206,11 +206,11 @@ export function arbeitsAmpel(inp: AmpelEingabe): Ampel {
  * card head have it) OR an active card ("in Arbeit") whose flow category is `stuck` (quiet for days). The browser keeps a twin
  * (board-laeuft-ui.js `boardHaengt`); test/board-laeuft.test.ts holds both to the same table.
  */
-export function haengtKarte(ampel: Pick<Ampel, 'wert'>, category: string): boolean {
+export function haengtKarte(ampel: { wert: string }, category: string): boolean {
   return ampel.wert === 'haengt' || (ampel.wert === 'in_arbeit' && category === 'stuck');
 }
 
 /** "Läuft gerade": the cards that are in work or stuck by the light, never by the raw category (C-1b, L1). */
-export function laeuftGerade(ampel: Pick<Ampel, 'wert'>, category: string): boolean {
+export function laeuftGerade(ampel: { wert: string }, category: string): boolean {
   return ampel.wert === 'in_arbeit' || haengtKarte(ampel, category);
 }

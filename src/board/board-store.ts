@@ -19,6 +19,7 @@
  * and never proof. An entry here is never Joe's word.
  */
 
+import { fremdOk } from './board-fremd.js';
 import {
   appendFileSync,
   existsSync,
@@ -219,6 +220,8 @@ export interface BoardEntry {
   ort?: string;
   /** Optional problem title, used only while Taskwarrior does not know the task. */
   titel?: string;
+  /** D5': the entry of a session that is not the card's owner ("QA", "Koordination", a department); never from a request body. */
+  fremd?: string;
   /** One sentence for Joe in everyday words (`--joe`): what this step means for him. */
   joe?: string;
   /** Technical words the plain-words check found in `joe`, sent anyway (`--trotzdem`). */
@@ -811,6 +814,7 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   const entry: BoardEntry = { v: 1, id: e.id, ts: e.ts, task, station: e.station, text: e.text, refs, autor };
   if (typeof e.ort === 'string') entry.ort = e.ort;
   if (typeof e.titel === 'string') entry.titel = e.titel;
+  if (fremdOk(e.fremd)) entry.fremd = e.fremd;
   if (typeof e.joe === 'string' && e.joe.length <= MAX_JOE_SATZ_CHARS) entry.joe = e.joe;
   // The override mark belongs to a sentence: without one (dropped or never there) it goes too.
   if (entry.joe && Array.isArray(e.joeUebersteuert)) {
@@ -904,6 +908,8 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
 }
 
 export interface AppendInput {
+  /** D5': set by the route from the resolved session only. */
+  fremd?: string;
   task: string;
   station: BoardStation;
   text: string;
@@ -1428,6 +1434,7 @@ export class BoardStore {
     }
     if (input.ort !== undefined) entry.ort = input.ort;
     if (input.titel !== undefined) entry.titel = input.titel;
+    if (input.fremd !== undefined && fremdOk(input.fremd)) entry.fremd = input.fremd;
     if (input.joe !== undefined) entry.joe = input.joe;
     if (entry.joe && input.joeUebersteuert?.length)
       entry.joeUebersteuert = input.joeUebersteuert.slice(0, 8).map((x) => x.slice(0, 80));

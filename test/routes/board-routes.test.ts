@@ -1768,3 +1768,131 @@ describe('board decisions: Joe changes an answer (aendert)', () => {
     ]);
   });
 });
+
+describe("board entries of other sessions are marked (Paket D5', no new lock)", () => {
+  let h: Harness;
+  const QA = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const LEITUNG = 'cccccccc-3333-4333-8333-333333333333';
+  const GF = 'dddddddd-4444-4444-8444-444444444444';
+  const FREMD = 'ffffffff-7777-4777-8777-777777777777';
+  const as = (id: string) => ({ 'x-codeman-parent-session': id });
+  const post = (who: string, station: string, text = 'Tests grün: 12/12') =>
+    h.app.inject({ method: 'POST', url: '/api/board/3f2a/eintrag', headers: as(who), payload: { station, text } });
+  const entries = () => h.store.read(T1);
+  const mails = (id: string) => agentInbox.unseen(id).map((m) => m.text);
+  beforeEach(async () => {
+    agentInbox.resetForTests();
+    h = await createHarness(undefined, () =>
+      loadProjects({
+        projekte: {
+          neon: {
+            tw_projekt: 'neon',
+            bereiche: [
+              { key: 'welt', name: 'Welt', abteilungen: ['welt'], leitung: 'welt-chef' },
+              { key: 'qa', name: 'QA', abteilungen: ['qa'] },
+              { key: 'release', name: 'Release' },
+            ],
+            koordinator: 'gf',
+          },
+        },
+      })
+    );
+    const base = h.ctx.sessions.get(AGENT) as unknown as Record<string, unknown>;
+    for (const [id, name] of [
+      [QA, 'qa-w1'],
+      [LEITUNG, 'welt-chef'],
+      [GF, 'gf'],
+      [FREMD, 'blumen-w9'],
+    ])
+      h.ctx.sessions.set(id, { ...base, id, name } as never);
+  });
+  afterEach(async () => {
+    await h.app.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  it('the owner writes: no mark, no mail', async () => {
+    expect((await post(AGENT, 'befund')).statusCode).toBe(200);
+    expect(entries().at(-1)).not.toHaveProperty('fremd');
+    expect(mails(AGENT)).toEqual([]);
+  });
+  it('QA writes a befund on a foreign card: 200, marked "QA", the owner gets one line', async () => {
+    const r = await post(QA, 'befund');
+    expect(r.statusCode).toBe(200);
+    expect(entries().at(-1)).toMatchObject({ station: 'befund', fremd: 'QA' });
+    const m = mails(AGENT);
+    expect(m).toHaveLength(1);
+    expect(m[0]).toContain('QA: qa-w1');
+    expect(m[0]).toContain('befund');
+    expect(m[0]).toContain('codeman agent board show 3f2a91c0');
+  });
+  it('every station of the five is marked; the line only for ursache, befund, fix, beleg (K4)', async () => {
+    for (const st of ['ursache', 'befund', 'fix', 'beleg', 'notiz']) {
+      agentInbox.resetForTests();
+      h.ctx.sessions.set(`${st}-0000-4000-8000-000000000000`, {
+        ...(h.ctx.sessions.get(AGENT) as object),
+        id: `${st}-0000-4000-8000-000000000000`,
+        name: 'qa-w1',
+      } as never);
+      const r = await post(`${st}-0000-4000-8000-000000000000`, st);
+      expect(r.statusCode, st).toBe(200);
+      expect(entries().at(-1), st).toMatchObject({ station: st, fremd: 'QA' });
+      expect(mails(AGENT).length, st).toBe(st === 'notiz' ? 0 : 1);
+    }
+  });
+  it('K4: two quick entries of one session on one card give ONE line; another session or card does its own', async () => {
+    await post(QA, 'befund', 'eins');
+    await post(QA, 'fix', 'zwei');
+    expect(mails(AGENT)).toHaveLength(1);
+    expect(entries().filter((e) => e.fremd)).toHaveLength(2);
+    await post(FREMD, 'beleg', 'drei');
+    expect(mails(AGENT)).toHaveLength(2);
+  });
+  it('K5: the lead of the card\'s department is NOT foreign (no mark, no mail); a coordinator is ("Koordination")', async () => {
+    expect((await post(LEITUNG, 'fix')).statusCode).toBe(200);
+    expect(entries().at(-1)).not.toHaveProperty('fremd');
+    expect(mails(AGENT)).toEqual([]);
+    expect((await post(GF, 'befund')).statusCode).toBe(200);
+    expect(entries().at(-1)).toMatchObject({ fremd: 'Koordination' });
+    expect(mails(AGENT)[0]).toContain('Koordination: gf');
+  });
+  it('a session of no department is marked "andere Sitzung"', async () => {
+    expect((await post(FREMD, 'befund')).statusCode).toBe(200);
+    expect(entries().at(-1)).toMatchObject({ fremd: 'andere Sitzung' });
+  });
+  it('the mark comes from the resolved session, never from the body', async () => {
+    const r = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/eintrag',
+      headers: as(QA),
+      payload: { station: 'befund', text: 'x', fremd: 'Owner', autor: { session: AGENT } },
+    });
+    expect(r.statusCode).toBe(200);
+    expect(entries().at(-1)).toMatchObject({ fremd: 'QA' });
+    const o = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/eintrag',
+      headers: as(AGENT),
+      payload: { station: 'befund', text: 'y', fremd: 'QA' },
+    });
+    expect(o.statusCode).toBe(200);
+    expect(entries().at(-1)).not.toHaveProperty('fremd');
+  });
+  it('no new lock: every foreign write that went through before still does (all five stations, other rights unchanged)', async () => {
+    for (const st of ['ursache', 'befund', 'fix', 'beleg', 'notiz'])
+      expect((await post(FREMD, st)).statusCode, st).toBe(200);
+    // the existing locks stay: a foreign session still cannot set the status or write the progress line
+    const stand = await h.app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/stand',
+      headers: as(FREMD),
+      payload: { laeuft: 'x' },
+    });
+    expect(stand.statusCode).toBe(403);
+  });
+  it('the entry shows on the flow node and in the card detail', async () => {
+    await post(QA, 'befund');
+    const d = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+    expect(d.flow.nodes.find((n: { station: string }) => n.station === 'befund')).toMatchObject({ fremd: 'QA' });
+  });
+});

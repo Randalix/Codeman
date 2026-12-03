@@ -272,13 +272,13 @@ export function punkteMitKartenMeilensteinen(
   return out;
 }
 
-export function kartenAmPunkt(
-  q: Pick<VerlaufQuellen, 'key' | 'punkte' | 'bereiche' | 'beziehungen' | 'karten'>
-): Map<string, string> {
-  const ahnen = vorfahren(q.key, q.punkte, q.bereiche);
-  const out = new Map<string, string>();
+/** The points each card hangs at: its milestone and the points a valid relation names (both directions). Pure; one rule for the history and the work block. */
+export function punkteDerKarten(
+  beziehungen: readonly Beziehung[],
+  karten: readonly { task: string; meilenstein: string | null }[]
+): Map<string, Set<string>> {
   const bezogen = new Map<string, Set<string>>();
-  for (const b of q.beziehungen) {
+  for (const b of beziehungen) {
     if (!gilt(b)) continue;
     for (const [a, z] of [
       [b.von, b.nach],
@@ -290,16 +290,83 @@ export function kartenAmPunkt(
       bezogen.set(a.slice(6), set);
     }
   }
+  const out = new Map<string, Set<string>>();
+  for (const k of karten)
+    out.set(k.task, new Set<string>([...(k.meilenstein ? [k.meilenstein] : []), ...(bezogen.get(k.task) ?? [])]));
+  return out;
+}
+
+export function kartenAmPunkt(
+  q: Pick<VerlaufQuellen, 'key' | 'punkte' | 'bereiche' | 'beziehungen' | 'karten'>
+): Map<string, string> {
+  const ahnen = vorfahren(q.key, q.punkte, q.bereiche);
+  const out = new Map<string, string>();
+  const an = punkteDerKarten(q.beziehungen, q.karten);
   for (const k of q.karten) {
-    const an = new Set<string>([...(k.meilenstein ? [k.meilenstein] : []), ...(bezogen.get(k.task) ?? [])]);
-    if (an.has(q.key)) {
+    const punkte = an.get(k.task) ?? new Set<string>();
+    if (punkte.has(q.key)) {
       out.set(k.task, `karte:${k.task}`);
       continue;
     }
-    const s = ahnen.find((a) => an.has(a));
+    const s = ahnen.find((a) => punkte.has(a));
     if (s) out.set(k.task, `sammel:${s}`);
   }
   return out;
+}
+
+/** How deep and how many sub-points "Arbeit jetzt" collects (D, K3): the walk stops there and says so. */
+export const NACHFAHREN_TIEFE = 4;
+export const NACHFAHREN_MAX = 60;
+
+export interface Nachfahre {
+  key: string;
+  name: string;
+  /** From the point's child down to this one: the names ("an lv-04 › Verkehr"). */
+  pfad: string[];
+}
+
+/**
+ * The point's descendants by meaning (point `eltern`, NOT folders), nearest first, by the tree's own rule (`elternGrund`: a
+ * parent that does not count there, a loop, or another area ends the branch). Bounded while collecting (depth NACHFAHREN_TIEFE,
+ * NACHFAHREN_MAX points): `abgeschnitten` says a bound was hit. Pure.
+ */
+export function nachfahren(
+  key: string,
+  punkte: readonly Punkt[],
+  bereiche?: readonly string[]
+): { liste: Nachfahre[]; abgeschnitten: boolean } {
+  const byKey = new Map(punkte.map((p) => [p.key, p]));
+  const echt = bereiche ? new Set(bereiche) : undefined;
+  const kinder = new Map<string, Punkt[]>();
+  for (const p of punkte) {
+    if (!p.eltern || p.key === key || elternGrund(p, byKey, echt)) continue;
+    const l = kinder.get(p.eltern) ?? [];
+    l.push(p);
+    kinder.set(p.eltern, l);
+  }
+  const liste: Nachfahre[] = [];
+  const gesehen = new Set([key]);
+  let abgeschnitten = false;
+  let rand: { key: string; pfad: string[] }[] = [{ key, pfad: [] }];
+  for (let tiefe = 1; rand.length && !abgeschnitten; tiefe++) {
+    const naechste: { key: string; pfad: string[] }[] = [];
+    for (const von of rand) {
+      for (const k of [...(kinder.get(von.key) ?? [])].sort((a, b) => a.key.localeCompare(b.key))) {
+        if (gesehen.has(k.key)) continue;
+        if (tiefe > NACHFAHREN_TIEFE || liste.length >= NACHFAHREN_MAX) {
+          abgeschnitten = true;
+          break;
+        }
+        gesehen.add(k.key);
+        const pfad = [...von.pfad, k.name];
+        liste.push({ key: k.key, name: k.name, pfad });
+        naechste.push({ key: k.key, pfad });
+      }
+      if (abgeschnitten) break;
+    }
+    rand = naechste;
+  }
+  return { liste, abgeschnitten };
 }
 
 /** The whole history of a point, unfiltered, newest first (ts, then id), plus the hints. */

@@ -655,6 +655,34 @@ export class BoardService {
 
   /** Every card (finished imported ones included), with the snapshot it was built from. */
   private async allCards(): Promise<{ snap: TwSnapshot; cards: BoardCard[] }> {
+    // D (W2): every point page and every level profile builds all cards; a short cache with one shared build keeps that cheap.
+    // Off (0) unless the wiring turns it on: a test that writes to the store and asks again must see its write.
+    if (this.kartenCacheMs <= 0) return this.bauKarten();
+    const jetzt = Date.now();
+    if (this.kartenCache && jetzt - this.kartenCache.at < this.kartenCacheMs) return this.kartenCache.bau;
+    const bau = this.bauKarten();
+    const eintrag = { at: jetzt, bau };
+    this.kartenCache = eintrag;
+    // A failed build is not kept, and a build started before a `forget()` does not come back as the cache.
+    bau.catch(() => {
+      if (this.kartenCache === eintrag) this.kartenCache = null;
+    });
+    return bau;
+  }
+
+  /** How long (ms) the built cards are reused; 0 = never (the default). The wiring sets a few seconds. */
+  kartenCacheMs = 0;
+  private kartenCache: { at: number; bau: Promise<{ snap: TwSnapshot; cards: BoardCard[] }> } | null = null;
+  /** How often the cards were really built (tests). */
+  kartenBauten = 0;
+
+  /** Drops the cached cards: called on every `board:updated`. */
+  forget(): void {
+    this.kartenCache = null;
+  }
+
+  private async bauKarten(): Promise<{ snap: TwSnapshot; cards: BoardCard[] }> {
+    this.kartenBauten++;
     const snap = await this.tw.get();
     const cards: BoardCard[] = [];
     const links = this.links(snap);
@@ -912,8 +940,8 @@ export function twSummary(snap: TwSnapshot): BoardList['tw'] {
 function lastAgent(entries: readonly BoardEntry[]): { name: string; session: string } | undefined {
   for (let i = entries.length - 1; i >= 0; i--) {
     const a = entries[i].autor;
-    // The import wrote those lines; it is nobody's owner.
-    if (a && a.session !== IMPORT_SESSION) return a;
+    // The import wrote those lines; it is nobody's owner. Neither is a session that wrote on a card that is not its own (D5').
+    if (a && a.session !== IMPORT_SESSION && !entries[i].fremd) return a;
   }
   return undefined;
 }

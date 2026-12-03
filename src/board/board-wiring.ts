@@ -46,6 +46,8 @@ export function createBoard(sessions: () => Iterable<Session>): {
   const store = new BoardStore();
   const views = () => [...sessions()].map(sessionView);
   const service = new BoardService(store, new TwSource(), views);
+  // D (W2): the built cards are reused for a few seconds (every point page and level profile builds them all); `board:updated` drops them.
+  service.kartenCacheMs = 4000;
   const msInfo = new MsInfoStore();
   service.msInfo = msInfo;
   const entscheide = new EntscheidStore();

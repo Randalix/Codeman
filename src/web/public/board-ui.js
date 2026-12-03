@@ -1245,6 +1245,8 @@ Object.assign(CodemanApp.prototype, {
       if (!shown) btn.append(boardEl('span', 'pb-sch-ohne', 'kein Bild'));
       const stl = boardEl('span', 'pb-st');
       stl.append(boardEl('span', null, n.anfrage ? 'Abnahme-Anfrage' : BOARD_ST_LABEL[n.station]));
+      // D5': an entry of a session that is not the card's owner says who wrote it.
+      if (n.fremd) stl.append(boardEl('span', 'pb-pill pb-fremd', n.fremd));
       if (n.ts) stl.append(boardEl('span', 'pb-mono', boardTime(n.ts, false)));
       btn.append(stl);
       // The agent's sentence for Joe (`--joe`); without one the shortened title, marked as such.

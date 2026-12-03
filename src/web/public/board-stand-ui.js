@@ -205,7 +205,100 @@ function boardCommitEl(c) {
   return p;
 }
 
+/** The finding text of a row shows this much before "mehr" (characters / lines). */
+const BOARD_BEFUND_ZEICHEN = 400;
+const BOARD_BEFUND_ZEILEN = 6;
+
+/** D: "an lv-04 › Verkehr" for a card of a sub-point. */
+function boardArbeitHerkunft(k) {
+  if (k.unter?.pfad?.length) return `an ${k.unter.pfad.join(' › ')}`;
+  if (k.ueber?.startsWith('sammel:')) return `über Sammelpunkt ${k.ueber.slice(7)}`;
+  return '';
+}
+
 Object.assign(CodemanApp.prototype, {
+  /**
+   * One row of "Arbeit jetzt" (D): title, light, who, where it hangs, the one line; "Details" opens the Stand box, the newest
+   * finding or test in plain text (`pre-wrap`, cut with "mehr"), the commit line and the card's newest picture. Reading only: no
+   * button of Joe's. Everything through textContent.
+   */
+  _boardArbeitZeile(ctx, k) {
+    const li = boardEl('li', 'pb-arbeit-zeile');
+    li.dataset.task = k.task;
+    const kopf = boardEl('div', 'pb-arbeit-kopf');
+    const titel = boardEl('button', 'pb-link pb-arbeit-titel', k.titel);
+    titel.type = 'button';
+    titel.onclick = () => ctx.app._boardPunktZurKarte?.(k.task);
+    kopf.append(titel, boardAmpelEl(k.ampel));
+    if (k.owner && ctx.app._boardAgentEl) kopf.append(ctx.app._boardAgentEl(k.owner));
+    li.append(kopf);
+    const herkunft = boardArbeitHerkunft(k);
+    if (herkunft) li.append(boardEl('p', 'pb-note pb-arbeit-herkunft', herkunft));
+    if (k.zeile || k.ts) {
+      const stand = boardEl('p', 'pb-note pb-arbeit-stand');
+      if (k.zeile) stand.append(k.zeile);
+      if (k.quelle === 'notiz') stand.append(' ', boardEl('span', 'pb-pill pb-stand-notiz', 'aus Notiz'));
+      if (k.ts)
+        stand.append(k.zeile ? ' · ' : '', `${k.quelle ? 'Stand ' : 'Letzte Änderung '}${boardStandAlter(k.ts)}`);
+      li.append(stand);
+    }
+    if (!(k.standAnzeige || k.befund || k.commit || k.bild)) return li;
+    const knopf = boardEl('button', 'pb-link pb-arbeit-auf', 'Details');
+    knopf.type = 'button';
+    knopf.setAttribute('aria-expanded', 'false');
+    const body = boardEl('div', 'pb-arbeit-details');
+    body.hidden = true;
+    knopf.onclick = () => {
+      const auf = body.hidden;
+      body.hidden = !auf;
+      knopf.setAttribute('aria-expanded', String(auf));
+      if (auf && !body.dataset.gebaut) {
+        body.dataset.gebaut = '1';
+        this._boardArbeitDetails(body, k);
+      }
+    };
+    li.append(knopf, body);
+    return li;
+  },
+
+  _boardArbeitDetails(body, k) {
+    const box = k.standAnzeige ? this._boardStandBlockEl?.({ standAnzeige: k.standAnzeige }) : null;
+    body.append(box ?? boardEl('p', 'pb-note pb-arbeit-kein-stand', 'kein Stand'));
+    if (k.befund) {
+      const sec = boardEl('section', 'pb-arbeit-befund');
+      const name =
+        BOARD_STAND_STATION[k.befund.station] ?? { befund: 'Befund', fix: 'Fix' }[k.befund.station] ?? k.befund.station;
+      // D5': an entry of a session that is not the card's owner says who it came from ("QA: Befund · vor 2 h").
+      sec.append(
+        boardEl('h4', null, `${k.befund.fremd ? `${k.befund.fremd}: ` : ''}${name} · ${boardStandAlter(k.befund.ts)}`)
+      );
+      const voll = String(k.befund.text);
+      const zeilen = voll.split('\n');
+      const kurz = zeilen.length > BOARD_BEFUND_ZEILEN || voll.length > BOARD_BEFUND_ZEICHEN;
+      const text = boardEl('p', 'pb-arbeit-befund-text');
+      text.textContent = kurz
+        ? `${zeilen.slice(0, BOARD_BEFUND_ZEILEN).join('\n').slice(0, BOARD_BEFUND_ZEICHEN)} …`
+        : voll;
+      sec.append(text);
+      if (kurz || k.befund.gekuerzt) {
+        const mehr = boardEl('button', 'pb-link', 'mehr');
+        mehr.type = 'button';
+        mehr.onclick = () => {
+          text.textContent = voll;
+          mehr.remove();
+          if (k.befund.gekuerzt)
+            sec.append(boardEl('p', 'pb-note', 'Der Text ist hier gekürzt, die Karte hat ihn ganz.'));
+        };
+        sec.append(mehr);
+      }
+      body.append(sec);
+    } else
+      body.append(boardEl('p', 'pb-note pb-arbeit-kein-befund', 'Noch kein Befund, Fix oder Beleg auf der Karte.'));
+    if (k.commit && typeof boardCommitEl === 'function') body.append(boardCommitEl(k.commit));
+    const bild = k.bild ? this._boardKartenBildEl?.({ task: k.task, bildNeu: k.bild }) : null;
+    if (bild) body.append(bild);
+  },
+
   /**
    * The block `arbeit` ("Arbeit jetzt", F2): the cards at the point from the profile answer's `arbeit` (the server sorted and
    * cut them: waits for Joe first, "+ n weitere" says what was left out). Per row: the title (opens the card), the light, the
@@ -222,26 +315,17 @@ Object.assign(CodemanApp.prototype, {
       return sec;
     }
     const ul = boardEl('ul', 'pb-arbeit-liste');
-    for (const k of a.karten) {
-      const li = boardEl('li', 'pb-arbeit-zeile');
-      li.dataset.task = k.task;
-      const kopf = boardEl('div', 'pb-arbeit-kopf');
-      const titel = boardEl('button', 'pb-link pb-arbeit-titel', k.titel);
-      titel.type = 'button';
-      titel.onclick = () => ctx.app._boardPunktZurKarte?.(k.task);
-      kopf.append(titel, boardAmpelEl(k.ampel));
-      li.append(kopf);
-      if (k.zeile || k.ts) {
-        const stand = boardEl('p', 'pb-note pb-arbeit-stand');
-        if (k.zeile) stand.append(k.zeile);
-        if (k.quelle === 'notiz') stand.append(' ', boardEl('span', 'pb-pill pb-stand-notiz', 'aus Notiz'));
-        if (k.ts)
-          stand.append(k.zeile ? ' · ' : '', `${k.quelle ? 'Stand ' : 'Letzte Änderung '}${boardStandAlter(k.ts)}`);
-        li.append(stand);
-      }
-      ul.append(li);
-    }
+    for (const k of a.karten) ul.append(this._boardArbeitZeile(ctx, k));
     sec.append(ul);
+    // D (K3): the walk over the sub-points hit its bound.
+    if (a.unterAbgeschnitten)
+      sec.append(
+        boardEl(
+          'p',
+          'pb-note pb-arbeit-unter-grenze',
+          'Unterpunkte nicht vollständig (zu viele): die Liste kann Karten tieferer Punkte auslassen.'
+        )
+      );
     if (a.weitere > 0) {
       const mehr = boardEl('p', 'pb-note pb-arbeit-weitere');
       const link = boardEl('button', 'pb-link', `+ ${a.weitere} weitere`);

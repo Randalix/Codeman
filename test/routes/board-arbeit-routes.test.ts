@@ -160,14 +160,14 @@ describe('arbeit at a point (routes)', () => {
     return r.json().data.arbeit as { karten: any[]; weitere: number } | undefined;
   };
 
-  it('a point with the block carries the field; the standard page does not', async () => {
+  it('every point page carries the field (D1: the standard page too)', async () => {
     karte('Route A', 'lv-07', { status: 'aktiv' });
     karte('Typ', 'st-x', { status: 'aktiv' });
     expect(await arbeit('lv-07')).toBeDefined();
-    expect(await arbeit('st-x')).toBeUndefined();
+    expect(await arbeit('st-x')).toBeDefined();
   });
   it('a point without cards: an empty list', async () => {
-    expect(await arbeit('lv-08')).toEqual({ karten: [], weitere: 0 });
+    expect(await arbeit('lv-08')).toEqual({ karten: [], weitere: 0, unterAbgeschnitten: false });
   });
   it('each row: title, light, the one line of the progress, its age and the way the card is here', async () => {
     const t = karte('Route A', 'lv-07', { status: 'aktiv', stand: 'Kurven glätten', alt: 3 });

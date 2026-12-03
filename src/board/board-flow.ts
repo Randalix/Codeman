@@ -51,6 +51,8 @@ export interface FlowNode {
   anhaenge?: BoardAnhang[];
   /** An agent's approval request (abnahme column). */
   anfrage?: BoardAnfrage;
+  /** D5': the entry came from a session that is not the card's owner ("QA", "Koordination", a department). */
+  fremd?: string;
   /** The agent's one sentence for Joe (`--joe`); without it the picture strip shows the title, marked. */
   joe?: string;
   joeUebersteuert?: string[];
@@ -347,6 +349,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
     };
     if (text) node.text = text;
     if (e.joe) node.joe = e.joe;
+    if (e.fremd) node.fremd = e.fremd;
     if (e.joeUebersteuert?.length) node.joeUebersteuert = e.joeUebersteuert;
     if ((station === 'beleg' || station === 'fix') && openReq) {
       node.neuSeitAnfrage = true;

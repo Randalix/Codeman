@@ -177,8 +177,9 @@ describe('the block in the page builder and in the template `level`', () => {
     expect(browser).toEqual(server);
     expect(server.slice(0, 2)).toEqual(['kopf', 'arbeit']);
   });
-  it('the standard page does not carry it', () => {
-    expect(seiteOf('standard', []).seite!.some((a) => a.baustein === 'arbeit')).toBe(false);
+  it('D1: the standard page carries it too, right under `kopf` and before `jetzt`', () => {
+    const b = seiteOf('standard', []).seite!.map((a) => a.baustein as string);
+    expect(b.slice(0, 3)).toEqual(['kopf', 'arbeit', 'jetzt']);
   });
 });
 
