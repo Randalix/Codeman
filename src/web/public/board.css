@@ -4809,6 +4809,11 @@ span.pb-kz-mchip {
 .pb-ps-zeile > .pb-thema-schalter {
   margin-inline-start: auto;
 }
+/* The level page's head carries its own switch (G1 C): while that page is open the board head's switch stays out, at any width
+   (B7; it stood twice on a desktop). Every other page keeps the board head's switch. */
+.pb-root:has(.pb-ps-zeile > .pb-thema-schalter) .pb-top-btns > .pb-thema-schalter {
+  display: none;
+}
 @media (max-width: 699px) {
   .pb-thema-knopf {
     min-height: 44px;
