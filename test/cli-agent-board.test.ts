@@ -1501,6 +1501,7 @@ describe('agent board meilenstein-info', () => {
       '--kapitel',
       '--interessant',
       '--trotzdem',
+      '--zeige',
       '--json',
     ]);
   });

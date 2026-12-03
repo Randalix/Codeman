@@ -760,8 +760,97 @@ async function vorschau(
   return fehler.length ? 1 : BOARD_EXIT.ok;
 }
 
+/** The milestone profile as `--zeige` prints it (the answer of the GET route the browser's view uses). */
+interface SteckbriefAntwort {
+  projekt: string;
+  key: string;
+  name: string;
+  bereich: string | null;
+  felder: { key: string; label: string; aktuell: { wert: string; ts: string; autor: string } | null }[];
+  joe: { wert: string; ts: string; autor: string } | null;
+  bilder: {
+    ts: string;
+    autor: string;
+    refs: { art: string; kopie?: { id: string; mime: string } }[];
+    teile: { name: string; zustand: string; text?: string; bild?: string; m?: number; m_bis?: number }[];
+  } | null;
+}
+
+/**
+ * `board meilenstein-info <key> --zeige`: reads the profile (Steckbrief) as it stands and writes nothing. The newest value of
+ * each field with the area's label (empty ones left out), Joe's sentence, the current pictures (copy ids with time and
+ * author) and the parts. The same data as the browser's view (GET …/meilenstein/<key>), no new route.
+ */
+async function meilensteinZeigen(deps: AgentDeps, o: BoardMeilensteinInfoOptions): Promise<number> {
+  const schreibend = [
+    o.felder?.length ? '--feld' : '',
+    o.joe !== undefined ? '--joe' : '',
+    o.dateien?.length ? '--datei' : '',
+    o.teile?.length ? '--teil' : '',
+    o.spieltyp !== undefined ? '--spieltyp' : '',
+    o.kapitel !== undefined ? '--kapitel' : '',
+    o.interessant?.length ? '--interessant' : '',
+    o.trotzdem ? '--trotzdem' : '',
+  ].filter(Boolean);
+  if (schreibend.length)
+    return failWith(deps, `--zeige liest nur: nicht zusammen mit ${schreibend.join(', ')}`, BOARD_EXIT.refused);
+  const key = o.meilenstein.trim();
+  let projekt = o.projekt?.trim();
+  if (!projekt) {
+    const l = await deps.request(deps.ctx, { method: 'GET', path: '/api/board' });
+    projekt = (l.json?.data as { standard?: string } | undefined)?.standard;
+    if (!l.json?.success || !projekt) return failWith(deps, describeFailure(l), codeFor(l.status));
+  }
+  if (!MS_KEY_RE.test(projekt))
+    return failWith(deps, `--projekt ${projekt}: ein Projektschlüssel wie neon`, BOARD_EXIT.refused);
+  const res = await deps.request(deps.ctx, {
+    method: 'GET',
+    path: `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(key)}`,
+  });
+  if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
+  const d = res.json.data as SteckbriefAntwort;
+  const nu = jetzt(deps);
+  const bilder = (d.bilder?.refs ?? []).flatMap((r) => (r.art === 'datei' && r.kopie ? [r.kopie] : []));
+  if (deps.json) {
+    deps.io.out(
+      JSON.stringify({
+        projekt: d.projekt,
+        key: d.key,
+        name: d.name,
+        bereich: d.bereich,
+        felder: d.felder.filter((f) => f.aktuell).map((f) => ({ key: f.key, label: f.label, ...f.aktuell })),
+        joe: d.joe,
+        bilder: d.bilder
+          ? { ts: d.bilder.ts, autor: d.bilder.autor, kopien: bilder.map((b) => ({ id: b.id, mime: b.mime })) }
+          : null,
+        teile: d.bilder?.teile ?? [],
+      })
+    );
+    return BOARD_EXIT.ok;
+  }
+  const alter = (ts: string) => `vor ${ageOf(ts, nu)}`;
+  out(deps, `${d.key} ${d.name}${d.bereich ? ` (Bereich ${d.bereich})` : ''}`);
+  const gefuellt = d.felder.filter((f) => f.aktuell);
+  for (const f of gefuellt)
+    out(deps, `  ${f.label}: ${f.aktuell!.wert}  (${f.aktuell!.autor}, ${alter(f.aktuell!.ts)})`);
+  if (d.joe) out(deps, `  Joes Satz: ${d.joe.wert}  (${d.joe.autor}, ${alter(d.joe.ts)})`);
+  if (d.bilder && bilder.length)
+    out(deps, `  Bilder (${d.bilder.autor}, ${alter(d.bilder.ts)}): ${bilder.map((b) => b.id).join(', ')}`);
+  for (const t of d.bilder?.teile ?? []) {
+    const stelle = t.m != null ? ` · m ${t.m}${t.m_bis != null ? `–${t.m_bis}` : ''}` : '';
+    out(
+      deps,
+      `  Teil ${t.name}: ${t.zustand}${t.text ? ` – ${t.text}` : ''}${stelle}${t.bild ? ` · Bild ${t.bild}` : ''}`
+    );
+  }
+  if (!gefuellt.length && !d.joe && !bilder.length && !d.bilder?.teile.length) out(deps, '  noch nichts eingetragen');
+  return BOARD_EXIT.ok;
+}
+
 export interface BoardMeilensteinInfoOptions {
   meilenstein: string;
+  /** `--zeige`: read the profile as it stands, write nothing (not together with the write options). */
+  zeige?: boolean;
   /** Project key; default: the board's standard project. */
   projekt?: string;
   /** `key=wert`; an empty value clears the field. */
@@ -793,6 +882,7 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   const key = o.meilenstein.trim();
   if (!MS_KEY_RE.test(key))
     return failWith(deps, `Meilenstein ${key}: so wie auf der Karte, z.B. lv-06`, BOARD_EXIT.refused);
+  if (o.zeige) return meilensteinZeigen(deps, o);
   const felder: Record<string, string> = {};
   for (const f of o.felder ?? []) {
     const i = f.indexOf('=');
@@ -3059,11 +3149,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
+    .option(
+      '--zeige',
+      "Only read: print the profile as it stands (newest value of each field with its label, Joe's sentence, picture ids, parts); writes nothing, not together with the write options"
+    )
     .option('--json', 'Machine-readable output')
     .action(
       (
         meilenstein: string,
         opts: {
+          zeige?: boolean;
           projekt?: string;
           feld?: string[];
           joe?: string;
@@ -3088,6 +3183,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             kapitel: opts.kapitel,
             interessant: opts.interessant,
             trotzdem: opts.trotzdem,
+            zeige: opts.zeige,
           })
         )
     );
