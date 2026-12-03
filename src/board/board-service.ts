@@ -17,6 +17,7 @@ import { deriveDecisions, gehandeltNach, openDecisions, type BoardEntscheidung }
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { NO_FLOW_STATION_SET, UUID_RE } from './board-store.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
+import { neuesterStand, standAnzeige, type StandAnzeige } from './board-stand.js';
 import { deriveFlow, pruefStand, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
@@ -94,7 +95,9 @@ export interface BoardCard {
   /** Taskwarrior `depends` ("braucht"); empty until the wrapper delivers it. */
   depends: string[];
   /** The newest picture the board keeps for this card (a video when there is no picture): the thumbnail. */
-  vorschau: { kopie: string; mime: string } | null;
+  vorschau: { kopie: string; mime: string; station?: string; ts?: string } | null;
+  /** F1: the progress line, its age and the chip (board-stand.ts); the list carries the one line only (`zeile`). */
+  standAnzeige: StandAnzeige;
   /** What waits for Joe: the open approval request or the oldest open decision (its question). */
   wartet: {
     art: 'abnahme' | 'entscheidung';
@@ -508,7 +511,11 @@ export class BoardService {
         ...(traeger > 1 ? { mehrdeutig: traeger } : {}),
       };
     }
-    const lastActivity = maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null);
+    // A progress line is no flow node (so no owner, no Melder), but it is activity: the card is not stuck while its lead keeps writing it.
+    const lastActivity = maxIso(
+      maxIso(flow.lastActivity, tw?.modified ? twDateToIso(tw.modified) : null),
+      neuesterStand(all)?.ts ?? null
+    );
     const openList = openDecisions(deriveDecisions(all));
     const openDecided = openList.length;
     const waitNode = flow.waitNodeId ? flow.nodes.find((n) => n.id === flow.waitNodeId) : undefined;
@@ -531,13 +538,22 @@ export class BoardService {
       for (const ref of all[i].refs ?? []) {
         if (ref.art !== 'datei' || !ref.kopie) continue;
         if (ref.kopie.mime.startsWith('image/')) {
-          vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime };
+          vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime, station: all[i].station, ts: all[i].ts };
           break;
         }
-        if (!vorschau && ref.kopie.mime.startsWith('video/')) vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime };
+        if (!vorschau && ref.kopie.mime.startsWith('video/'))
+          vorschau = { kopie: ref.kopie.id, mime: ref.kopie.mime, station: all[i].station, ts: all[i].ts };
       }
     }
     const karte = deriveKarte(all);
+    const category: Category =
+      openDecided > 0 && flow.category !== 'plan' && flow.category !== 'ok'
+        ? 'wait'
+        : flow.category === 'run' || flow.category === 'stuck'
+          ? lastActivity && this.now() - Date.parse(lastActivity) > STUCK_MS
+            ? 'stuck'
+            : 'run'
+          : flow.category;
     const ps = this.projects();
     // Taskwarrior decides when it knows the task; a plan carries its own project.
     const fromTw = tw ? projectOfTw(ps, tw.project) : null;
@@ -586,12 +602,9 @@ export class BoardService {
       // A problem without a new entry (nor a Taskwarrior change) for 48 h is stuck, entries or not.
       // An open decision waits for Joe like an open approval (a draft stays a plan, an approved
       // card stays approved and shows the "Entscheidung" pill only).
-      category:
-        openDecided > 0 && flow.category !== 'plan' && flow.category !== 'ok'
-          ? 'wait'
-          : flow.category === 'run' && lastActivity && this.now() - Date.parse(lastActivity) > STUCK_MS
-            ? 'stuck'
-            : flow.category,
+      // The open decision comes FIRST (a card with one waits, whatever its age); only then run/stuck is decided anew with the
+      // merged activity (a progress line counts), since deriveFlow knows only the flow's own time.
+      category: category,
       dots: flow.dots,
       lastActivity,
       entries: list.length,
@@ -606,6 +619,13 @@ export class BoardService {
       depends: tw?.depends ?? [],
       vorschau,
       wartet,
+      standAnzeige: standAnzeige({
+        entries: all,
+        status: karte?.status ?? null,
+        tags: [...(karte?.tags ?? []), ...(tw?.tags ?? [])],
+        category,
+        now: this.now(),
+      }),
     };
   }
 
@@ -628,7 +648,8 @@ export class BoardService {
     // Finished imported Taskwarrior cards are history: counted per project, loaded when opened.
     for (const c of all) {
       if (istErledigtTw(c)) erledigtTw[c.projekt] = (erledigtTw[c.projekt] ?? 0) + 1;
-      else cards.push(c);
+      // The list carries the one line of the progress (`zeile`), the card's own view loads all the fields.
+      else cards.push({ ...c, standAnzeige: { ...c.standAnzeige, stand: null, notiz: null } });
     }
     cards.sort(
       (a, b) =>

@@ -53,6 +53,8 @@ import {
   NO_FLOW_STATION_SET,
   MAX_PRUEFPUNKTE,
   normalizePruefpunkte,
+  normalizeStand,
+  standSatz,
   normalizeUrteil,
   normalizeTeile,
   sniffOk,
@@ -107,6 +109,24 @@ import type { MsInfoStore } from '../../board/board-ms-info.js';
 
 export const BOARD_UPDATED_EVENT = 'board:updated';
 const AGENT_STATION_SET = new Set<string>(AGENT_STATIONS);
+
+/**
+ * Who may set a card's milestone and write its progress line (BK 2cff1807, F1): the card's owner (its session, or its creator
+ * while it has none), the lead of its department, or a coordinator of its project. ONE rule for both routes: only the rule is
+ * shared, each route answers in its own way (the milestone route with 409 and a log line, the progress route with 403).
+ */
+export function darfAufKarte(deps: Pick<BoardRouteDeps, 'store' | 'service'>, card: BoardCard, from: string): boolean {
+  if (card.owner?.session?.id === from) return true;
+  const entries = deps.store.read(card.task);
+  const z = deriveKarte(entries);
+  const owner = z?.zustaendig
+    ? z.zustaendig.session
+    : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
+  if (owner === from) return true;
+  if (deps.service.istKoordinator(card.projekt, from)) return true;
+  // The same rule as moving and deleting a card: an area's lead, or the department's own lead.
+  return deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from);
+}
 
 export interface BoardRouteDeps {
   store: BoardStore;
@@ -1076,19 +1096,6 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
   // A card's milestone and "folgt aus" cards (`board meilenstein`): the provisional source until
   // Taskwarrior delivers milestones (tag meilenstein + depends). Any session; the newest counts.
   // Joe from the board too (the map's "+ Aufgabe": the draft shows in its column at once), as Board.
-  /** Owner (the card's session, or its creator while it has none), lead of its department, or coordinator. */
-  const darfMeilenstein = (card: BoardCard, from: string): boolean => {
-    if (card.owner?.session?.id === from) return true;
-    const entries = deps.store.read(card.task);
-    const z = deriveKarte(entries);
-    const owner = z?.zustaendig
-      ? z.zustaendig.session
-      : (entries.find((e) => e.station === 'karte')?.autor?.session ?? null);
-    if (owner === from) return true;
-    if (deps.service.istKoordinator(card.projekt, from)) return true;
-    // The same rule as moving and deleting a card: an area's lead, or the department's own lead.
-    return deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from);
-  };
   app.post('/api/board/:task/meilenstein', async (req, reply) => {
     const { task: typed } = req.params as { task: string };
     const from = caller(req);
@@ -1121,7 +1128,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
     const projekt = deps.service.projects().list.find((p) => p.key === card.projekt);
     // Who sets a card's milestone (Joe, BK 2cff1807): its owner, the lead of its department, the
     // coordinator, or the board. Anyone else gets 409 and the attempt goes to the server log.
-    if (from && !darfMeilenstein(card, from)) {
+    if (from && !darfAufKarte(deps, card, from)) {
       vermerkeMeilensteinAbgelehnt(card, from, body);
       console.warn(
         `[board] meilenstein verweigert: ${ctx.sessions.get(from)?.name ?? from.slice(0, 8)} (${from.slice(0, 8)}) auf Karte ${card.task.slice(0, 8)} (${card.projekt}, Abteilung ${card.abt ?? '–'}): ${JSON.stringify({ meilenstein: body.meilenstein, folgt: body.folgt })}`
@@ -1207,6 +1214,90 @@ export function registerBoardRoutes(app: FastifyInstance, ctx: SessionPort & Eve
       });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
       return { success: true, data: { id: entry.id, task: card.task, meilenstein: entry.meilenstein } };
+    } catch (err) {
+      return storeError(err, reply);
+    }
+  });
+
+  // A card's progress line (`board stand`, F1): what is done, what runs, what comes next, what is waited for. Only a Codeman
+  // session writes it (the browser has no way; Joe writes comments), and only who may also set the card's milestone: its owner,
+  // the lead of its department, the project's coordinator (`darfAufKarte`). Technical words are a hint in the answer, never a
+  // refusal: the lead reads it again. A finished imported card (read only) and a deleted one take none.
+  app.post('/api/board/:task/stand', async (req, reply) => {
+    const { task: typed } = req.params as { task: string };
+    const from = caller(req);
+    if (!from) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        'a progress line comes from a Codeman session (codeman agent board stand)'
+      );
+    }
+    const felder = normalizeStand(req.body);
+    if ('error' in felder) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, felder.error);
+    }
+    const r = await deps.service.resolveForWrite(typed);
+    const det = 'task' in r ? await deps.service.detail(r.task) : r;
+    if (!('card' in det)) {
+      const e = resolveError(det as Exclude<ResolveResult, { task: string }>);
+      reply.code(e.code);
+      return e.body;
+    }
+    const card = det.card;
+    if (!darfAufKarte(deps, card, from)) {
+      reply.code(403);
+      return createErrorResponse(
+        ApiErrorCode.FORBIDDEN,
+        `the progress of this card: its owner (${card.owner?.name ?? 'none'}), the lead of ${card.abt ?? 'its department'} or the coordinator of ${card.projekt} (${deps.service.koordinatorOf(card.projekt)?.name ?? 'none in board.json'})`
+      );
+    }
+    if (card.karte?.geloescht) {
+      reply.code(409);
+      return createErrorResponse(ApiErrorCode.CONFLICT, 'this card is deleted: it takes no progress line');
+    }
+    if (card.karte?.kopf.nurLesen) {
+      reply.code(409);
+      return createErrorResponse(
+        ApiErrorCode.CONFLICT,
+        'this card is finished and read only: it takes no progress line'
+      );
+    }
+    if (!limiter.take(from)) {
+      reply.code(429);
+      return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
+    }
+    const woerter = jargonIn(Object.values(felder).join(' '));
+    const session = ctx.sessions.get(from);
+    try {
+      const { entry } = deps.store.append({
+        task: card.task,
+        station: 'stand',
+        text: standSatz(felder),
+        stand: felder,
+        autor: {
+          session: from,
+          name: session?.name ?? from.slice(0, 8),
+          ...(session?.remote?.hostId ? { host: session.remote.hostId } : {}),
+        },
+      });
+      ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
+      return {
+        success: true,
+        data: {
+          id: entry.id,
+          task: card.task,
+          ts: entry.ts,
+          stand: entry.stand,
+          ...(woerter.length
+            ? {
+                hinweis: `Fachbegriffe im Stand: ${woerter.join(', ')}. Joe liest ihn direkt: besser in Alltagssprache.`,
+                uebersteuert: woerter,
+              }
+            : {}),
+        },
+      };
     } catch (err) {
       return storeError(err, reply);
     }

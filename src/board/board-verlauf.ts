@@ -207,6 +207,8 @@ export function vorfahren(key: string, punkte: readonly Punkt[], bereiche?: read
 }
 
 const KARTEN_STATIONEN = new Set([
+  // F1: the progress line stands in the history as one line ("Läuft: … · Als Nächstes: …", the entry's text)
+  'stand',
   'plan',
   'zuweisung',
   'meilenstein',
