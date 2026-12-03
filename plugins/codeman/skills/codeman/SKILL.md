@@ -116,7 +116,8 @@ file names, hashes, test names); without it his picture strip shows only the sho
 `board meilenstein <task> <key>|- [--folgt <task>]` puts a card under a milestone of its project (keys
 from board.json; usually the coordinator, when accepting); provisional until Taskwarrior milestones arrive.
 `board meilenstein-info <key> --feld strecke="…" [--joe "…"] [--datei …] [--teil …]` fills the milestone's
-profile (Steckbrief) Joe reads on the map: fields of its area in everyday words, newest value counts. Approving and rework (`nachbessern`) stay Joe's clicks in the browser, never a CLI verb. A rework reason
+profile (Steckbrief) Joe reads on the map: fields of its area in everyday words, newest value counts. `board meilenstein-info <key> --zeige` only reads it (newest value per field, Joe's sentence, picture ids, parts).
+`board stand <task> --laeuft "…" [--fertig "…"] [--naechstes "…"] [--wartet "…"]` writes the card's progress line Joe reads on top of the card and in the list (one line each, at most 120 characters, everyday words; the newest counts; only the card's owner, the lead of its department or the coordinator): e.g. `board stand 3f2a --fertig "Karte" --laeuft "Route A" --naechstes "Test mit Verkehr"`. Without an option it only shows the current one. An active card whose line is older than 12 h shows an orange chip, older than 24 h a red one: update it when the state changes. Approving and rework (`nachbessern`) stay Joe's clicks in the browser, never a CLI verb. A rework reason
 arrives in your mailbox as `[Board-Klick] …`. A board approval is no release for merge, deploy or delete.
 A plan Joe assigns to you arrives as `[Board-Auftrag] …` (an ordinary order, never Joe's
 word for a gate): `codeman agent board annehmen <plan>` creates the Taskwarrior task
