@@ -108,6 +108,9 @@ import type { WegStore } from '../../board/board-wege.js';
 import type { OrdnungStore } from '../../board/board-ordnung.js';
 import { deriveKarte, istGeloescht } from '../../board/board-karte.js';
 import { bildStandText, commitZeile, keinCodeStand, pruefZeit } from '../../board/board-commit.js';
+import { StandDienst, bilderEinerWahl } from './board-stand-dienst.js';
+import { StandStore } from '../../board/board-stand-store.js';
+import { registerBoardSpielstandRoutes } from './board-spielstand-routes.js';
 import { pruefeBildStaende, pruefeOptionBilder } from '../../board/board-bild-stand-pruefung.js';
 import { standPflichtAn } from '../../board/board-stand-pflicht.js';
 import { loadBoardConfig } from '../../board/tw-source.js';
@@ -259,6 +262,14 @@ export interface BoardRouteDeps {
   punktMailer?: { debounceMs?: number; now?: () => number };
   /** Tests: the window (ms) in which several foreign entries of one session on one card give one mailbox line. */
   fremdFensterMs?: number;
+  /** S3/S4: the timer (every 15 minutes) runs unless a test says `false`. */
+  standTimer?: boolean;
+  /** S3/S4 tests: the clock of the service (default `Date.now`). */
+  standNow?: () => number;
+  /** S3/S4 tests: filled with the service the routes made, so a test can run its timer and wait for it. */
+  standOut?: { dienst?: StandDienst; stand?: StandStore };
+  /** Set by `registerBoardRoutes` for the routes it registers (the look route marks Joe's approval of a candidate). */
+  standDienst?: StandDienst;
 }
 
 /** Whether a session is one of a project's coordinators (the rights; mail still goes to `koordinator`). */
@@ -421,6 +432,26 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     const hits = [...ctx.sessions.values()].filter((s) => s.id === raw || (raw.length >= 8 && s.id.startsWith(raw)));
     return hits.length === 1 ? resolveParentSessionId(ctx, req, undefined, hits[0].owner) : undefined;
   };
+
+  // S3/S4 (Stand-Sperren): the line for Joe's picks, the platform's state of the game and one timer. A click only STARTS the work (never waits, never fails).
+  const standStore = new StandStore(deps.store.rootDir);
+  const standDienst = new StandDienst({
+    store: deps.store,
+    service: deps.service,
+    stand: standStore,
+    post: (to, text) => {
+      const r = postTo(to, text, deps);
+      return { ok: r.ok, ...(r.reason ? { reason: r.reason } : {}) };
+    },
+    ...(deps.standNow ? { now: deps.standNow } : {}),
+    ...(deps.msInfo ? { kopiePfad: (p: string, k: string, i: string) => deps.msInfo!.kopiePath(p, k, i) } : {}),
+  });
+  if (deps.standOut) {
+    deps.standOut.dienst = standDienst;
+    deps.standOut.stand = standStore;
+  }
+  if (deps.standTimer !== false) standDienst.start();
+  app.addHook('onClose', async () => standDienst.stop());
 
   app.get('/api/board', async (): Promise<ApiResponse<BoardList>> => {
     return { success: true, data: await deps.service.list() };
@@ -1422,6 +1453,24 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
           } else cc.push({ rolle, an: s.id, grund: 'hat sie schon' });
         }
       }
+      // S3: Joe's pick marks for good: one line per picture with a state, started now and not waited for (the click is never refused or delayed).
+      void standDienst.klick({
+        scope: 'task',
+        karte: card.task,
+        projekt: card.projekt,
+        ereignis: entry.id,
+        typ: 'entschieden',
+        klickTs: entry.ts,
+        wahl: option ? option.key : null,
+        ...(aendert !== undefined ? { ersetzt: aendert } : {}),
+        bilder: bilderEinerWahl({
+          typ: 'entschieden',
+          refs: d.refs,
+          wahl: option ? option.key : null,
+          optionen: d.optionen,
+          ...(d.ohneOption ? { ohneOption: d.ohneOption } : {}),
+        }),
+      });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
       return {
         success: true,
@@ -2600,6 +2649,17 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
           }
         }
       }
+      // S3: Joe approves the request as a whole: every picture of it with a state is marked (not for a rework: that is no choice).
+      if (body.art === 'abnahme' && offeneAnfrage)
+        void standDienst.klick({
+          scope: 'task',
+          karte: card.task,
+          projekt: card.projekt,
+          ereignis: entry.id,
+          typ: 'abnahme',
+          klickTs: entry.ts,
+          bilder: bilderEinerWahl({ typ: 'abnahme', refs: offeneAnfrage.refs ?? [] }),
+        });
       ctx.broadcast(BOARD_UPDATED_EVENT, { task: card.task });
       const flow = deriveFlow(deps.service.entriesFor(card.task));
       return {
@@ -2746,12 +2806,18 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
   });
   registerBoardLevelkarteRoutes(app, { levelkarten: deps.levelkarten });
   let baumHolder: BaumHolder | undefined;
+  let punktLeitung: ((projekt: string, key: string, session: string) => Promise<boolean>) | undefined;
   if (deps.msInfo) {
     const msInfo = deps.msInfo;
     const kommentare = new MsKommentarStore((p, k) => msInfo.dateiPfad(p, k));
     // The look stage of a point (G2a): one store and one check, asked by the profile answer and by the look routes.
     const looks = new MsLookStore((p, k) => msInfo.dateiPfad(p, k));
     const look = lookDienst({ service: deps.service, punkte: deps.punkte, looks });
+    standDienst.setLooks(looks);
+    punktLeitung = async (projekt, key, session) => {
+      const r = await look.lookAn(projekt, key);
+      return 'punkt' in r && deps.service.istLeitung(projekt, r.punkt.bereich, session);
+    };
     // Families and the picture board (G2b) read the tree the points' routes build: they fill the holder.
     baumHolder = { baumVon: null };
     // The road profile of a type (G2c): one reader with its cache for the server's life.
@@ -2784,6 +2850,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     });
     registerBoardPunktKommentarRoutes(app, ctx, {
       ...deps,
+      standDienst,
       msInfo,
       kommentare,
       pending,
@@ -2793,6 +2860,14 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       caller,
     });
   }
+  registerBoardSpielstandRoutes(app, ctx, {
+    ...deps,
+    dienst: standDienst,
+    stand: standStore,
+    take: (key) => limiter.take(key),
+    caller,
+    ...(punktLeitung ? { punktLeitung } : {}),
+  });
   if (deps.entscheide)
     registerBoardEntscheidRoutes(app, ctx, {
       ...deps,

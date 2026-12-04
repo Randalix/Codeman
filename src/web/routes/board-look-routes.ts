@@ -370,6 +370,20 @@ export function registerBoardLookRoutes(
       }
       gemeldet = an.length;
     }
+    // S3: Joe approves the candidate as a whole (Joe's choice d03a652f a): every picture of it with a state is marked, each with its own state. A picture
+    // without one gets no line (it is a case for the list of checks). Started now, never waited for: the click is never refused or delayed.
+    if (stufe === 'abgenommen' && z.joe)
+      void deps.standDienst?.klick({
+        scope: 'look',
+        karte: p.key,
+        projekt: p.projekt,
+        ereignis: z.id,
+        typ: 'abnahme',
+        klickTs: z.ts,
+        bilder: bilderVon(z)
+          .filter((b) => !!b.stand)
+          .map((b) => ({ kopie: b.bild, stand: b.stand!, gewaehlt: true })),
+      });
     ctx.broadcast(BOARD_UPDATED_EVENT, { meilenstein: `${p.projekt}/${p.key}` });
     const stand = looks.stand(p.projekt, p.key);
     return {

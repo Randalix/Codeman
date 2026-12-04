@@ -326,6 +326,32 @@ export class BoardService {
     return { eingetragen: e, session: e ? matchRolle(e, this.sessions()) : null };
   }
 
+  /**
+   * Where a mailbox line for an entered lead or role goes (S3/S4, K8/K9), resolved NOW: the session the entry names (also one that is gone: the post is
+   * kept in its mailbox and in the archive), else the entry itself when it is a full session id; otherwise there is no address and the reason says why.
+   */
+  adresseFuer(eingetragen: string | null | undefined): { an: string } | { grund: string } {
+    if (!eingetragen) return { grund: 'nichts eingetragen' };
+    const s = matchRolle(eingetragen, this.sessions());
+    if (s) return { an: s.id };
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(eingetragen.trim()))
+      return { an: eingetragen.trim().toLowerCase() };
+    return {
+      grund: rolleMehrdeutig(eingetragen, this.sessions()) ? 'Name nicht eindeutig' : 'keine Sitzung mit diesem Namen',
+    };
+  }
+
+  /** The address of a department's lead in a project (`abteilungs_leitung`), resolved now. */
+  leitungAdresse(projekt: string, abt: string): { an: string } | { grund: string } {
+    const l = this.projects().list.find((x) => x.key === projekt)?.abteilungsLeitung;
+    return this.adresseFuer(l && Object.hasOwn(l, abt) ? l[abt] : null);
+  }
+
+  /** The address of a role of board.json (`rollen`), resolved now. */
+  rolleAdresse(rolle: Rolle): { an: string } | { grund: string } {
+    return this.adresseFuer(this.projects().rollen?.[rolle] ?? null);
+  }
+
   /** Whether board.json names a lead for this department (running or not). */
   abteilungsLeitungEingetragen(projekt: string, abt: string | null): boolean {
     const l = abt ? this.projects().list.find((x) => x.key === projekt)?.abteilungsLeitung : null;

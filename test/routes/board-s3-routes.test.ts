@@ -1,0 +1,774 @@
+/**
+ * @fileoverview S3 (Stand-Sperren, plan S3/S4 + Nachträge 1-4), the click path on cards: Joe's `entschieden` and `abnahme` mark each picture WITH a state with one mailbox
+ * line `[Board-Stand] {json}` to the lead of the department `plattform` (resolved at every use, also a session that is gone), `gewaehlt` true / false / null (W1, K15,
+ * ohneOption), the hash of the stored copy, "geändert" with `ersetzt`, never twice for one pick, never a refused or delayed click, and a record (`stand-gesendet`) when
+ * nothing could be sent. Fake clock, fake board.json; no git, no real waiting.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Fastify, { type FastifyInstance } from 'fastify';
+import fastifyMultipart from '@fastify/multipart';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { multipartFile } from '../../src/cli-agent-board.js';
+import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
+import { BoardStore } from '../../src/board/board-store.js';
+import { BoardService } from '../../src/board/board-service.js';
+import { loadProjects } from '../../src/board/board-projects.js';
+import { TwSource, type BoardConfig } from '../../src/board/tw-source.js';
+import { sessionView } from '../../src/board/board-wiring.js';
+import { agentInbox } from '../../src/web/agent-inbox.js';
+import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
+import { httpStatusForErrorCode, type ApiErrorCode } from '../../src/types.js';
+import { STAND_BK_MS, STAND_OFFEN_MS, STAND_WIEDERHOLUNG_MS, wahlenVon } from '../../src/board/board-stand-meldung.js';
+import { taskScope, type StandStore } from '../../src/board/board-stand-store.js';
+import { StandDienst } from '../../src/web/routes/board-stand-dienst.js';
+import { createMockRouteContext, createMockSession, type MockRouteContext } from '../mocks/index.js';
+
+const AGENT = 'aaaaaaaa-1111-4111-8111-111111111111';
+const PLAT = 'bbbbbbbb-2222-4222-8222-222222222222';
+const GF = 'cccccccc-3333-4333-8333-333333333333';
+const BK = 'dddddddd-4444-4444-8444-444444444444';
+const T1 = '3f2a91c0-1111-4111-8111-000000000001';
+const H40 = (c: string) => c.repeat(40);
+const asAgent = { 'x-codeman-parent-session': AGENT };
+const asUi = { 'x-codeman-board-ui': '1', 'sec-fetch-site': 'same-origin', 'user-agent': 'TestBrowser/1' };
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const bytes = (n: string) => Buffer.concat([PNG, Buffer.from(n)]);
+const sha = (n: string) => createHash('sha256').update(bytes(n)).digest('hex');
+
+describe("S3: Joe's click marks for good (cards)", () => {
+  let app: FastifyInstance;
+  let ctx: MockRouteContext;
+  let dir: string;
+  let store: BoardStore;
+  let dienst: StandDienst;
+  let stand: StandStore;
+  let service: BoardService;
+  const cfg: { c: BoardConfig } = { c: {} as BoardConfig };
+  const clock = { t: Date.parse('2026-12-04T10:00:00Z') };
+  const schalter = { an: true };
+
+  const sitzungen = (...ids: [string, string][]) => {
+    for (const [id, n] of ids) {
+      const s = (ctx.sessions.get(id) ?? createMockSession(id)) as unknown as { name: string };
+      s.name = n;
+      ctx.sessions.set(id, s as never);
+    }
+  };
+
+  beforeEach(async () => {
+    agentInbox.resetForTests();
+    clock.t = Date.parse('2026-12-04T10:00:00Z');
+    schalter.an = true;
+    cfg.c = {
+      projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-w1' } } },
+      rollen: { gf: 'gf-w3', bk: 'bk-w1' },
+    } as never;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(clock.t);
+    dir = mkdtempSync(join(tmpdir(), 'board-s3-'));
+    app = Fastify({ logger: false });
+    await app.register(fastifyMultipart);
+    ctx = createMockRouteContext({ sessionId: AGENT });
+    sitzungen([AGENT, 'welt-w2'], [PLAT, 'plattform-w1'], [GF, 'gf-w3'], [BK, 'bk-w1']);
+    store = new BoardStore(dir);
+    const tw = new TwSource({
+      loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
+      exec: async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          ergebnis: [
+            { uuid: T1, description: 'Kegel-Ringe', project: 'neon.welt', tags: ['problem'], owner: 'welt-w2' },
+          ],
+        }),
+        stderr: '',
+      }),
+    } as never);
+    service = new BoardService(
+      store,
+      tw,
+      () => [...ctx.sessions.values()].map((x) => sessionView(x as never)),
+      Date.now,
+      () => loadProjects(cfg.c)
+    );
+    const out: { dienst?: StandDienst; stand?: StandStore } = {};
+    registerBoardRoutes(app, ctx as never, {
+      store,
+      service,
+      standPflicht: () => schalter.an,
+      standTimer: false,
+      standOut: out,
+      koordinator: () => ({ id: GF, name: 'gf-w3', status: 'idle', suspended: false }),
+    });
+    dienst = out.dienst!;
+    stand = out.stand!;
+    app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
+      const p = payload as { success?: unknown; errorCode?: unknown } | null;
+      if (p && p.success === false && reply.statusCode === 200 && typeof p.errorCode === 'string')
+        reply.code(httpStatusForErrorCode(p.errorCode as ApiErrorCode));
+      done(null, payload);
+    });
+    installRouteErrorHandler(app);
+    await app.ready();
+  });
+  afterEach(async () => {
+    vi.useRealTimers();
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const hoch = async (n: string) => {
+    const m = multipartFile(`${n}.png`, 'image/png', bytes(n));
+    const up = await app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/kopie',
+      payload: m.body,
+      headers: { ...asAgent, 'content-type': m.contentType },
+    });
+    return { kopie: up.json().data.kopie as { id: string }, name: n };
+  };
+  const sidecar = (n: string, o: Record<string, unknown> = {}) => ({
+    sha: H40('a'),
+    head_sha: H40('a'),
+    branch: 'feat/x',
+    repo: 'neon',
+    dirty: false,
+    bild_sha256: sha(n),
+    quelle: 'sidecar',
+    devRef: null,
+    inDev: null,
+    geprueftAm: '2026-12-04T09:00:00.000Z',
+    extra: { werkzeug: 'capture.sh', dev_boot: 'z1' },
+    ...o,
+  });
+  const gitStand = (s = H40('b')) => ({
+    sha: s,
+    branch: 'feat/x',
+    repo: 'neon',
+    devRef: 'origin/dev',
+    inDev: true,
+    geprueftAm: '2026-12-04T09:30:00.000Z',
+    dirty: null,
+    quelle: 'git',
+  });
+  const ref = (p: { kopie: { id: string }; name: string }, own: Record<string, unknown> = {}) => ({
+    art: 'datei',
+    host: 'albus',
+    pfad: `/x/${p.name}.png`,
+    kopie: p.kopie,
+    ...own,
+  });
+  const OPT = [
+    { key: 'a', text: 'Blau' },
+    { key: 'b', text: 'Rot' },
+  ];
+  const entscheidung = async (refs: unknown[], extra: Record<string, unknown> = {}) => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/entscheidung',
+      headers: asAgent,
+      payload: { frage: 'Welche Farbe?', optionen: OPT, refs, ...extra },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    return r.json().data.id as string;
+  };
+  const antwort = (id: string, body: Record<string, unknown>) =>
+    app.inject({ method: 'POST', url: `/api/board/entscheidung/${id}/antwort`, headers: asUi, payload: body });
+  const zeilen = (an = PLAT) =>
+    agentInbox
+      .read(an, { receiver: false })
+      .messages.map((m) => m.text)
+      .filter((t) => t.startsWith('[Board-Stand] '));
+  const payloads = (an = PLAT) =>
+    zeilen(an).map((t) => JSON.parse(t.slice('[Board-Stand] '.length)) as Record<string, any>);
+  const picks = () => wahlenVon(stand.read(taskScope(T1)));
+  const anfrage = async (refs: unknown[], pics: { kopie: { id: string } }[]) => {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/anfrage',
+      headers: asAgent,
+      payload: {
+        aenderung: 'Kegel ohne Ringe',
+        frage: 'Sind die Ringe weg?',
+        refs,
+        pruefpunkte: [{ text: 'Sind die Ringe weg?', bilder: pics.map((x) => x.kopie.id) }],
+      },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    return r.json().data.id as string;
+  };
+  const abnehmen = async (id: string) => {
+    store.append({
+      task: T1,
+      station: 'urteil',
+      text: 'p1',
+      ref: id,
+      urteil: { punkt: 'p1', wert: 'ok' },
+      klick: { quelle: 'browser-ui' },
+    } as never);
+    return app.inject({
+      method: 'POST',
+      url: '/api/board/3f2a/klick',
+      headers: asUi,
+      payload: { art: 'abnahme', anfrage: id, ort: 'Board' },
+    });
+  };
+
+  describe('entschieden', () => {
+    it('one picture with a sidecar state: ONE line to the lead plattform, valid one-line JSON with exactly the agreed fields; the hash is that of the stored copy', async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      const r = await antwort(id, { option: 'a' });
+      expect(r.statusCode, r.body).toBe(200);
+      await dienst.idle();
+      const z = zeilen();
+      expect(z).toHaveLength(1);
+      expect(z[0]).not.toContain('\n');
+      const p = payloads()[0];
+      expect(Object.keys(p)).toEqual([
+        'karte',
+        'ereignis',
+        'typ',
+        'kopie',
+        'sha',
+        'repo',
+        'sidecar',
+        'wahl',
+        'gewaehlt',
+      ]);
+      expect(p.karte).toBe(T1);
+      expect(p.ereignis).toBe(r.json().data.id);
+      expect(p.typ).toBe('entschieden');
+      expect(p.kopie.id).toBe(a.kopie.id);
+      expect(p.kopie.sha256).toBe(sha('a'));
+      expect(p.kopie.pfad).toBe(store.anhangPath(T1, a.kopie.id));
+      expect(p.sha).toBe(H40('a'));
+      expect(p.repo).toBe('neon');
+      expect(p.sidecar).toMatchObject({
+        sha: H40('a'),
+        quelle: 'sidecar',
+        extra: { werkzeug: 'capture.sh', dev_boot: 'z1' },
+      });
+      expect(p.wahl).toBe('a');
+      expect(p.gewaehlt).toBe(true);
+      expect(p.ersetzt).toBeUndefined();
+    });
+    it('a state from git (--sha) has `sidecar: null`; the line still carries sha and repo', async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: gitStand() })]);
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      expect(payloads()[0]).toMatchObject({ sha: H40('b'), repo: 'neon', sidecar: null });
+      expect(payloads()[0].quelle).toBeUndefined();
+    });
+    it('two pictures with two states: two lines; `gewaehlt` is true for the option Joe took and false for the other (W1)', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await entscheidung(
+        [ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b', { sha: H40('c') }) })],
+        {
+          optionen: [
+            { key: 'a', text: 'Blau', bilder: [a.kopie.id] },
+            { key: 'b', text: 'Rot', bilder: [b.kopie.id] },
+          ],
+        }
+      );
+      await antwort(id, { option: 'b' });
+      await dienst.idle();
+      const p = payloads();
+      expect(p).toHaveLength(2);
+      const byKopie = Object.fromEntries(p.map((x) => [x.kopie.id, x]));
+      expect(byKopie[a.kopie.id].gewaehlt).toBe(false);
+      expect(byKopie[b.kopie.id].gewaehlt).toBe(true);
+      expect(byKopie[b.kopie.id].sha).toBe(H40('c'));
+      expect(byKopie[a.kopie.id].wahl).toBe('b');
+    });
+    it('K15: Joe takes "Anderes": every picture is `gewaehlt: false`, no pick can ever be repeated', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b') })], {
+        optionen: [
+          { key: 'a', text: 'Blau', bilder: [a.kopie.id] },
+          { key: 'b', text: 'Rot', bilder: [b.kopie.id] },
+        ],
+      });
+      await antwort(id, { text: 'Ganz anders' });
+      await dienst.idle();
+      expect(payloads().map((x) => x.gewaehlt)).toEqual([false, false]);
+      expect(payloads()[0].wahl).toBeNull();
+    });
+    it('a picture the agent put under "no option" (ohneOption) is `gewaehlt: false`, not null', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+        ohneOption: [b.kopie.id],
+      });
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      const by = Object.fromEntries(payloads().map((x) => [x.kopie.id, x.gewaehlt]));
+      expect(by[a.kopie.id]).toBe(true);
+      expect(by[b.kopie.id]).toBe(false);
+    });
+    it('no mapping at all (one picture, the old way): `gewaehlt: null`: the line goes out to list it, the board does not guess', async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })]);
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      expect(payloads()[0].gewaehlt).toBeNull();
+    });
+    it('a picture without a state makes no line (a case for the list of checks); a picture "without code" neither', async () => {
+      schalter.an = false;
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const c = await hoch('c');
+      const id = await entscheidung(
+        [ref(a), ref(b, { ohneStand: { grund: 'Konzept' } }), ref(c, { stand: sidecar('c') })],
+        {
+          optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id, b.kopie.id, c.kopie.id] }, OPT[1]],
+        }
+      );
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      expect(payloads().map((x) => x.kopie.id)).toEqual([c.kopie.id]);
+    });
+    it('a decision with no picture, and an agent entry with a picture and a state: no line', async () => {
+      const id = await entscheidung([]);
+      expect((await antwort(id, { option: 'a' })).statusCode).toBe(200);
+      const a = await hoch('a');
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/eintrag',
+        headers: asAgent,
+        payload: { station: 'beleg', text: 'fertig', refs: [ref(a, { stand: sidecar('a') })] },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+      expect(picks()).toHaveLength(0);
+    });
+    it('"geändert": a NEW line with the new event and `ersetzt` = the earlier event; the earlier pick stays in the record, and is over (K3)', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await entscheidung(
+        [ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b', { sha: H40('c') }) })],
+        {
+          optionen: [
+            { key: 'a', text: 'Blau', bilder: [a.kopie.id] },
+            { key: 'b', text: 'Rot', bilder: [b.kopie.id] },
+          ],
+        }
+      );
+      const erste = await antwort(id, { option: 'a' });
+      await dienst.idle();
+      const zweite = await antwort(id, { option: 'b', aendert: erste.json().data.id });
+      expect(zweite.statusCode, zweite.body).toBe(200);
+      await dienst.idle();
+      const p = payloads();
+      expect(p).toHaveLength(4);
+      const neu = p.filter((x) => x.ereignis === zweite.json().data.id);
+      expect(neu).toHaveLength(2);
+      for (const x of neu) expect(x.ersetzt).toBe(erste.json().data.id);
+      expect(neu.find((x) => x.kopie.id === b.kopie.id)!.gewaehlt).toBe(true);
+      expect(p.filter((x) => x.ereignis === erste.json().data.id).every((x) => x.ersetzt === undefined)).toBe(true);
+      const alt = dienst
+        .wahlenMitZustand(taskScope(T1))
+        .find((x) => x.wahl.ereignis === erste.json().data.id && x.wahl.kopie === a.kopie.id)!;
+      expect(alt.anzeige?.zustand).toBe('abgeloest');
+    });
+    it('a second call for the same event, or reading it again, sends nothing more', async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      const r = await antwort(id, { option: 'a' });
+      await dienst.idle();
+      expect((await antwort(id, { option: 'a' })).statusCode).toBe(409);
+      await dienst.klick({
+        scope: 'task',
+        karte: T1,
+        projekt: 'neon',
+        ereignis: r.json().data.id,
+        typ: 'entschieden',
+        klickTs: new Date().toISOString(),
+        wahl: 'a',
+        bilder: [{ kopie: a.kopie.id, stand: sidecar('a') as never, gewaehlt: true }],
+      });
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(1);
+      expect(stand.read(taskScope(T1)).filter((z) => z.art === 'stand-gesendet')).toHaveLength(1);
+    });
+  });
+
+  describe('abnahme', () => {
+    it('Joe approves the request as a whole: every picture with a state gets a line, `gewaehlt: true`, `typ: abnahme`, no `wahl`', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await anfrage(
+        [ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b', { sha: H40('d') }) })],
+        [a, b]
+      );
+      const r = await abnehmen(id);
+      expect(r.statusCode, r.body).toBe(200);
+      await dienst.idle();
+      const p = payloads();
+      expect(p).toHaveLength(2);
+      for (const x of p) {
+        expect(x.typ).toBe('abnahme');
+        expect(x.gewaehlt).toBe(true);
+        expect(x.wahl).toBeUndefined();
+        expect(x.ereignis).toBe(r.json().data.id);
+        expect(x.karte).toBe(T1);
+      }
+      expect(p.map((x) => x.sha).sort()).toEqual([H40('a'), H40('d')]);
+    });
+    it('a rework (`nachbessern`) is no choice and makes no line', async () => {
+      const a = await hoch('a');
+      const id = await anfrage([ref(a, { stand: sidecar('a') })], [a]);
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/klick',
+        headers: asUi,
+        payload: { art: 'nachbessern', anfrage: id, text: 'nochmal', ort: 'Board' },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+    });
+    it('a request without a state on its picture (old, the switch off) is approved all the same and makes no line', async () => {
+      schalter.an = false;
+      const a = await hoch('a');
+      const id = await anfrage([ref(a)], [a]);
+      expect((await abnehmen(id)).statusCode).toBe(200);
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+    });
+  });
+
+  describe('nobody to tell, a mailbox that refuses, a click that must not fail', () => {
+    const wahlMitBild = async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      return { a, id };
+    };
+    it('nothing entered for plattform: the click works, a warning is logged, the pick is recorded with the reason (`ok: false`), no mail', async () => {
+      cfg.c = { projekte: { neon: { name: 'Neon' } }, rollen: { gf: 'gf-w3' } } as never;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { id } = await wahlMitBild();
+      expect((await antwort(id, { option: 'a' })).statusCode).toBe(200);
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+      const g = picks()[0].ersteSendung;
+      expect(g.ok).toBe(false);
+      expect(g.grund).toMatch(/kein Empfänger/);
+      expect(picks()[0].payload.gewaehlt).toBe(true);
+      expect(warn.mock.calls.map((c) => c.join(' ')).join('\n')).toMatch(/Stand-Meldung/);
+      warn.mockRestore();
+    });
+    it('a name that matches no session: no address, same record', async () => {
+      cfg.c = { projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'gibt-es-nicht' } } } } as never;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { id } = await wahlMitBild();
+      expect((await antwort(id, { option: 'a' })).statusCode).toBe(200);
+      await dienst.idle();
+      expect(picks()[0].ersteSendung.ok).toBe(false);
+      warn.mockRestore();
+    });
+    it('K8: a full id of a session that is gone is posted to all the same; the line is in its mailbox and the archive hears the post', async () => {
+      const WEG = '99999999-9999-4999-8999-999999999999';
+      cfg.c = { projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: WEG } } } } as never;
+      const archiv: string[] = [];
+      agentInbox.onPost((e) => archiv.push(e.text));
+      const { id } = await wahlMitBild();
+      expect((await antwort(id, { option: 'a' })).statusCode).toBe(200);
+      await dienst.idle();
+      expect(zeilen(WEG)).toHaveLength(1);
+      expect(archiv.filter((t) => t.startsWith('[Board-Stand] '))).toHaveLength(1);
+      expect(picks()[0].ersteSendung).toMatchObject({ ok: true, an: WEG });
+    });
+    it('a full mailbox: the click works, the pick is recorded with the reason (`ok: false`)', async () => {
+      for (let i = 0; i < 200; i++) agentInbox.post(PLAT, null, `voll ${i}`);
+      const { id } = await wahlMitBild();
+      expect((await antwort(id, { option: 'a' })).statusCode).toBe(200);
+      await dienst.idle();
+      expect(picks()[0].ersteSendung.ok).toBe(false);
+      expect(picks()[0].ersteSendung.grund).toMatch(/Postfach/);
+    });
+    it('the record cannot be written (the folder is a file): the click still gets its 200, nothing is thrown, nothing is lost for the click itself', async () => {
+      writeFileSync(join(dir, 'stand'), 'kein Ordner');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { id } = await wahlMitBild();
+      const r = await antwort(id, { option: 'a' });
+      expect(r.statusCode, r.body).toBe(200);
+      await dienst.idle();
+      expect(store.read(T1).some((e) => e.station === 'entschieden')).toBe(true);
+      warn.mockRestore();
+    });
+    it('a copy that cannot be read (file gone): no line with an empty hash; the pick is recorded with the reason', async () => {
+      const { a, id } = await wahlMitBild();
+      rmSync(store.anhangPath(T1, a.kopie.id), { force: true });
+      expect((await antwort(id, { option: 'a' })).statusCode).toBe(200);
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+      expect(picks()[0].ersteSendung).toMatchObject({ ok: false, grund: expect.stringMatching(/sha256/) });
+    });
+    it('K9: the lead is resolved at every click: after board.json names another session the next click goes to the new one', async () => {
+      const NEU = 'eeeeeeee-5555-4555-8555-555555555555';
+      sitzungen([NEU, 'plattform-neu']);
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id1 = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      await antwort(id1, { option: 'a' });
+      await dienst.idle();
+      cfg.c = { projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-neu' } } } } as never;
+      const id2 = await entscheidung([ref(b, { stand: sidecar('b') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [b.kopie.id] }, OPT[1]],
+      });
+      await antwort(id2, { option: 'a' });
+      await dienst.idle();
+      expect(zeilen(PLAT)).toHaveLength(1);
+      expect(zeilen(NEU)).toHaveLength(1);
+    });
+  });
+
+  it('no git runs in the click path: the click answers while the line is still being made (nothing awaited)', async () => {
+    const a = await hoch('a');
+    const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+      optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+    });
+    mkdirSync(join(dir, 'x'), { recursive: true });
+    const r = await antwort(id, { option: 'a' });
+    expect(r.statusCode).toBe(200);
+    // The answer is there; the line follows (the test waits for it explicitly).
+    await dienst.idle();
+    expect(zeilen()).toHaveLength(1);
+  });
+
+  describe('W2: at least once, confirmed (the timer, a fake clock)', () => {
+    const vor = (ms: number) => vi.setSystemTime(Date.parse('2026-12-04T10:00:00Z') + ms);
+    const bk = () =>
+      agentInbox
+        .read(BK, { receiver: false })
+        .messages.map((m) => m.text)
+        .filter((t) => t.startsWith('[Board-Stand Markierung fehlt]'));
+    const bestaetigen = (w: { ereignis: string; kopie: string }) =>
+      stand.append(taskScope(T1), {
+        art: 'spielstand',
+        ereignis: w.ereignis,
+        kopie: w.kopie,
+        status: 'markiert',
+        tag: 'joe/entschieden/3f2a91c0-00000000-00000000',
+        autor: { session: PLAT, name: 'plattform-w1' },
+      });
+    /** One click on a picture Joe chose; returns the pick. */
+    const gewaehlt = async (n = 'a') => {
+      const a = await hoch(n);
+      const id = await entscheidung([ref(a, { stand: sidecar(n) })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      return { a, w: picks().find((x) => x.kopie === a.kopie.id)! };
+    };
+
+    it('without `markiert` the line is sent again after 30 minutes (not after 29), each send is recorded', async () => {
+      await gewaehlt();
+      expect(zeilen()).toHaveLength(1);
+      vor(STAND_WIEDERHOLUNG_MS - 60_000);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(1);
+      vor(STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(2);
+      expect(payloads()[1]).toEqual(payloads()[0]);
+      expect(picks()[0].versendet).toBe(2);
+      // and again 30 minutes after the second send, not before
+      vor(STAND_WIEDERHOLUNG_MS + 60_000);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(2);
+      vor(2 * STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(3);
+    });
+    it('after `markiert` nothing is sent again, and no line goes to the role bk', async () => {
+      const { w } = await gewaehlt();
+      bestaetigen(w);
+      vor(STAND_BK_MS + 3_600_000);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(1);
+      expect(bk()).toHaveLength(0);
+    });
+    it('a restart between two sends: no double inside the 30 minutes, no gap after them (the record is the memory)', async () => {
+      await gewaehlt();
+      vor(STAND_WIEDERHOLUNG_MS - 60_000);
+      const neu = new StandDienst({
+        store,
+        service,
+        stand,
+        post: (to, text) => {
+          const r = agentInbox.post(to, null, text);
+          return { ok: r.ok };
+        },
+      });
+      await neu.tick();
+      expect(zeilen()).toHaveLength(1);
+      vor(STAND_WIEDERHOLUNG_MS + 1000);
+      await neu.tick();
+      expect(zeilen()).toHaveLength(2);
+      await neu.tick();
+      expect(zeilen()).toHaveLength(2);
+    });
+    it('after 24 hours without `markiert` exactly ONE line to the role bk, also after a restart and many passes', async () => {
+      await gewaehlt();
+      vor(STAND_BK_MS - 60_000);
+      await dienst.tick();
+      expect(bk()).toHaveLength(0);
+      vor(STAND_BK_MS + 60_000);
+      await dienst.tick();
+      await dienst.tick();
+      expect(bk()).toHaveLength(1);
+      expect(bk()[0]).toContain(picks()[0].kopie.slice(0, 8));
+      vor(STAND_BK_MS + 5 * STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      await new StandDienst({
+        store,
+        service,
+        stand,
+        post: (to, t) => ({ ok: agentInbox.post(to, null, t).ok }),
+      }).tick();
+      expect(bk()).toHaveLength(1);
+      expect(
+        stand.read(taskScope(T1)).filter((z) => z.art === 'spielstand-gemeldet' && z.was === 'markierung24')
+      ).toHaveLength(1);
+    });
+    it('`false` and `null` go out ONCE and are never repeated, never reported to bk', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b') })], {
+        optionen: [
+          { key: 'a', text: 'Blau', bilder: [a.kopie.id] },
+          { key: 'b', text: 'Rot', bilder: [b.kopie.id] },
+        ],
+      });
+      await antwort(id, { option: 'a' });
+      const c = await hoch('c');
+      const id2 = await entscheidung([ref(c, { stand: sidecar('c') })]);
+      await antwort(id2, { option: 'a' });
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(3);
+      vor(STAND_BK_MS * 3);
+      await dienst.tick();
+      const nachher = payloads();
+      // only the chosen picture (true) was repeated
+      expect(nachher.filter((x) => x.gewaehlt === false)).toHaveLength(1);
+      expect(nachher.filter((x) => x.gewaehlt === null)).toHaveLength(1);
+      expect(bk()).toHaveLength(1);
+      expect(bk()[0]).toContain(a.kopie.id.slice(0, 8));
+    });
+    it('K9: the lead changes between two sends: the repeat goes to the NEW one (resolved again every time)', async () => {
+      const NEU = 'eeeeeeee-5555-4555-8555-555555555555';
+      sitzungen([NEU, 'plattform-neu']);
+      await gewaehlt();
+      cfg.c = {
+        projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-neu' } } },
+        rollen: { gf: 'gf-w3', bk: 'bk-w1' },
+      } as never;
+      vor(STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      expect(zeilen(PLAT)).toHaveLength(1);
+      expect(zeilen(NEU)).toHaveLength(1);
+    });
+    it('a mailbox that was full at the click: the timer sends it later (a refused post is recorded and repeated)', async () => {
+      for (let i = 0; i < 200; i++) agentInbox.post(PLAT, null, `voll ${i}`);
+      await gewaehlt();
+      expect(zeilen()).toHaveLength(0);
+      expect(picks()[0].versendet).toBe(0);
+      agentInbox.resetForTests();
+      vor(STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(1);
+      expect(picks()[0].versendet).toBe(1);
+    });
+    it('without an address nothing is repeated and nothing is recorded; once an address is there the repeat goes out', async () => {
+      cfg.c = { projekte: { neon: { name: 'Neon' } }, rollen: { gf: 'gf-w3', bk: 'bk-w1' } } as never;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await gewaehlt();
+      const vorher = stand.read(taskScope(T1)).length;
+      vor(STAND_WIEDERHOLUNG_MS * 2);
+      await dienst.tick();
+      expect(stand.read(taskScope(T1)).length).toBe(vorher);
+      cfg.c = {
+        projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-w1' } } },
+        rollen: { gf: 'gf-w3', bk: 'bk-w1' },
+      } as never;
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(1);
+      warn.mockRestore();
+    });
+    it('the role bk missing: nothing is recorded as told, the next pass tries again (a warning in the log)', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      cfg.c = { projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-w1' } } } } as never;
+      await gewaehlt();
+      vor(STAND_BK_MS + 60_000);
+      await dienst.tick();
+      expect(bk()).toHaveLength(0);
+      expect(stand.read(taskScope(T1)).some((z) => z.art === 'spielstand-gemeldet')).toBe(false);
+      cfg.c = {
+        projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-w1' } } },
+        rollen: { bk: 'bk-w1' },
+      } as never;
+      await dienst.tick();
+      expect(bk()).toHaveLength(1);
+      warn.mockRestore();
+    });
+    it('a pick that was replaced (changed) is not repeated and not reported (K3)', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b') })], {
+        optionen: [
+          { key: 'a', text: 'Blau', bilder: [a.kopie.id] },
+          { key: 'b', text: 'Rot', bilder: [b.kopie.id] },
+        ],
+      });
+      const erste = await antwort(id, { option: 'a' });
+      await dienst.idle();
+      await antwort(id, { option: 'b', aendert: erste.json().data.id });
+      await dienst.idle();
+      vor(STAND_BK_MS * 2);
+      await dienst.tick();
+      const alt = payloads().filter((x) => x.ereignis === erste.json().data.id);
+      expect(alt).toHaveLength(2); // the two first sends, no repeat
+      expect(bk()).toHaveLength(1); // only the new choice
+      expect(bk()[0]).toContain(b.kopie.id.slice(0, 8));
+    });
+    it('the timer is one `setInterval` and is cleared when the server closes', async () => {
+      vi.useRealTimers();
+      const spy = vi.spyOn(globalThis, 'setInterval');
+      const clear = vi.spyOn(globalThis, 'clearInterval');
+      const d = new StandDienst({ store, service, stand, post: () => ({ ok: true }) });
+      d.start();
+      d.start();
+      const mine = spy.mock.calls.filter((c) => c[1] === 15 * 60_000);
+      expect(mine).toHaveLength(1);
+      d.stop();
+      expect(clear).toHaveBeenCalled();
+      spy.mockRestore();
+      clear.mockRestore();
+      vi.useFakeTimers({ toFake: ['Date'] });
+    });
+    it("the periods are the order's: 30 minutes, 24 hours, 48 hours", () => {
+      expect(STAND_WIEDERHOLUNG_MS).toBe(30 * 60_000);
+      expect(STAND_BK_MS).toBe(24 * 3_600_000);
+      expect(STAND_OFFEN_MS).toBe(48 * 3_600_000);
+    });
+  });
+});

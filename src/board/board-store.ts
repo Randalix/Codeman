@@ -1445,6 +1445,11 @@ export class BoardStore {
     this.now = options.now ?? (() => new Date());
   }
 
+  /** The folder of the board's data (the other stores of the board keep their files beside it). */
+  get rootDir(): string {
+    return this.root;
+  }
+
   private checkTask(task: string): void {
     if (!UUID_RE.test(task)) throw new BoardInputError('task must be a full lowercase task uuid');
   }
