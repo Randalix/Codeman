@@ -5,7 +5,7 @@
  * layer, the radio group and its arrow keys, the band (text only, file times for the "older run" note, "ungültig: …"), the phone wrap in
  * the stylesheet, and the loader's reading of every answer of the info route.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -340,6 +340,46 @@ describe('the loader reads every answer of the info route (_boardLevelLauf)', ()
     ] as const) {
       const { r } = await lade(s, { error: e, stand: T0 });
       expect(r).toMatchObject({ z: 'ok', info: { stand: T0, kennzahlen: null, kennzahlenFehler: true } });
+    }
+  });
+  it('K11/K17: an info call that never answers is "fehler" after 4 s (AbortController + setTimeout, fake timers drive it); the timer is cleared on an answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const { win } = boot();
+      let signal: AbortSignal | undefined;
+      win.__app._api = (_u: string, o: { signal?: AbortSignal }) =>
+        new Promise((res) => {
+          signal = o.signal;
+          o.signal?.addEventListener('abort', () => res(null));
+        });
+      const p = win.__app._boardLevelLauf('L07');
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(signal?.aborted).toBe(true);
+      expect((await p).z).toBe('fehler');
+      // an answer in time clears the timer: nothing is left to fire
+      win.__app._api = async () => ({ status: 200, ok: true, json: async () => ({ success: true, data: info() }) });
+      expect((await win.__app._boardLevelLauf('L07')).z).toBe('ok');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('K11: the map card stands when the info call never answers (state "ok" without a switch, no "laedt" left)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { win } = boot();
+      win.__app._api = (_u: string, o: { signal?: AbortSignal }) =>
+        new Promise((res) => o?.signal?.addEventListener('abort', () => res(null)));
+      const p = win.__app._boardLevelLauf('L07');
+      await vi.advanceTimersByTimeAsync(4001);
+      const r = await p;
+      expect(r).toMatchObject({ z: 'fehler' });
+      const wrap: HTMLElement = win.__karte({ karte: karte(), bildUrl: '/x/bild.png', lauf: r });
+      expect(wrap.querySelectorAll('.pb-lk-umschalt')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
   it('a failed request or a throwing one is "fehler", never an exception', async () => {

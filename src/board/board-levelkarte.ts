@@ -230,7 +230,8 @@ export type KartenDatei =
 
 /**
  * The extra layers of a map: fixed names `Lxx_<ebene>.png` / `Lxx_<ebene>.json` next to `Lxx.png`. A fixed list, so no file name ever
- * comes from a client (`choreo` joins it when Joe has chosen, one line here).
+ * comes from a client (`choreo` joins it when Joe has chosen, one line here). K13: a layer name must contain NO `_`: `NAMEN` splits
+ * `${ebene}_png` / `${ebene}_json` at the underscore (a test checks every layer).
  */
 export const EBENEN = ['lauf'] as const;
 export type Ebene = (typeof EBENEN)[number];

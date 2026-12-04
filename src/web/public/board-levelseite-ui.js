@@ -155,8 +155,17 @@ Object.assign(CodemanApp.prototype, {
   async _boardLevelLauf(lv) {
     const basis = `/api/board/levelkarte/${lv}/ebene/lauf`;
     const aus = { z: 'fehler', bildUrl: boardUrl(`${basis}/bild`) };
+    // K11/K17: the info call waits at most 4 s (an AbortController and setTimeout, NOT AbortSignal.timeout: fake timers drive these),
+    // else the card would stay in 'laedt'. An abort makes `_api` answer null: state 'fehler', the map as before, no switch.
+    const ac = new AbortController();
+    const frist = setTimeout(() => ac.abort(), 4000);
     try {
-      const res = await this._api(boardUrl(basis));
+      let res;
+      try {
+        res = await this._api(boardUrl(basis), { signal: ac.signal });
+      } finally {
+        clearTimeout(frist);
+      }
       if (!res) return aus;
       let roh = null;
       try {

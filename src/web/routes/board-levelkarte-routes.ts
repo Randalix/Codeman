@@ -174,13 +174,15 @@ export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: Levelk
     // The picture stays visible in every case: the answer names the time of the picture with each refusal.
     if (j.size > MAX_KENNZAHLEN_BYTES) return reply.code(413).send({ error: 'kennzahlen zu gross', stand });
     const text = await leseBegrenzt(j.pfad, j.size, MAX_KENNZAHLEN_BYTES);
+    // K12: the file grew between the size check and the read: the same answer as the size check, never "ungueltig".
+    if (text === 'zu gross') return reply.code(413).send({ error: 'kennzahlen zu gross', stand });
     let raw: unknown;
     try {
-      raw = text === 'zu gross' ? null : JSON.parse(text);
+      raw = JSON.parse(text);
     } catch {
       raw = null;
     }
-    const k = text === 'zu gross' ? null : pruefeKennzahlen(raw);
+    const k = pruefeKennzahlen(raw);
     if (!k) return reply.code(422).send({ error: 'kennzahlen ungueltig', stand });
     return {
       lv,

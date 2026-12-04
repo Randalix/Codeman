@@ -20,6 +20,17 @@ vi.mock('../../src/utils/bounded-path-probe.js', async (orig) => {
   };
 });
 
+// K12: the figures file that grows between stat and read: the read says 'zu gross' once, when asked to.
+const wachst = vi.hoisted(() => ({ an: false }));
+vi.mock('../../src/board/board-levelkarte.js', async (orig) => {
+  const m = await orig<typeof import('../../src/board/board-levelkarte.js')>();
+  return {
+    ...m,
+    leseBegrenzt: async (...a: Parameters<typeof m.leseBegrenzt>) =>
+      wachst.an && a[2] === m.MAX_KENNZAHLEN_BYTES ? 'zu gross' : m.leseBegrenzt(...a),
+  };
+});
+
 import { registerBoardLevelkarteRoutes } from '../../src/web/routes/board-levelkarte-routes.js';
 import { EBENEN, pngKopf, pruefeKennzahlen } from '../../src/board/board-levelkarte.js';
 
@@ -58,6 +69,7 @@ describe('level map layer "lauf" routes', () => {
   };
   beforeEach(async () => {
     probe.unknown = null;
+    wachst.an = false;
     root = mkdtempSync(join(tmpdir(), 'lk-lauf-'));
     cpSync(FX, root, { recursive: true });
     wert = root;
@@ -196,6 +208,19 @@ describe('level map layer "lauf" routes', () => {
     pngMit(4, 4).copy(grosse, 0);
     writeFileSync(png(), grosse);
     for (const u of [INFO, BILD]) expect((await get(u)).statusCode).toBe(413);
+  });
+
+  it('K12: a figures file that grows between stat and read is 413 "kennzahlen zu gross" with the picture time (not 422)', async () => {
+    lege();
+    wachst.an = true;
+    const r = await get(INFO);
+    expect(r.statusCode).toBe(413);
+    expect(r.json()).toMatchObject({ error: 'kennzahlen zu gross' });
+    expect(typeof r.json().stand).toBe('number');
+  });
+
+  it('K13: no layer name contains an underscore (NAMEN splits `<ebene>_png` at it)', () => {
+    for (const e of EBENEN) expect(e, e).not.toContain('_');
   });
 
   it('a figures file over 64 KiB is 413 (named, with the picture time), a non-object or no JSON is 422 (with the picture time)', async () => {
