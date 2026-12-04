@@ -605,4 +605,43 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(e2.bilder.every((x: any) => x.spielstand === undefined)).toBe(true);
     });
   });
+
+  describe('safety: a report of the game never writes a word of Joe and never moves a card (S3/S4 Bau 4)', () => {
+    const joeStationen = new Set(['abnahme', 'nachbessern', 'entschieden', 'urteil']);
+    const zustandKarte = async () => {
+      const d = (await app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+      return { category: d.card.category, wait: d.flow.waitNodeId ?? null, owner: d.card.owner?.name ?? null };
+    };
+    it('every status, `markiert` and `bild-passt` too, writes no entry into the card (no abnahme, entschieden, nachbessern, urteil), moves no state, and no look line', async () => {
+      const { w } = await gewaehlt();
+      const vorher = store.read(T1).map((e) => e.id);
+      const zk = await zustandKarte();
+      for (const body of [
+        { status: 'in-dev', devSha: DEV1 },
+        { status: 'bild-passt', devSha: DEV1 },
+        { status: 'nicht-geprueft', devSha: DEV1 },
+        { status: 'bild-weicht', devSha: DEV2, beleg: 'x' },
+        { status: 'markiert', tag: 'joe/entschieden/3f2a91c0-00000000-00000000' },
+      ]) {
+        expect((await melden(asPlat, w, body)).statusCode, body.status).toBe(200);
+      }
+      await dienst.tick();
+      const nachher = store.read(T1);
+      expect(nachher.map((e) => e.id)).toEqual(vorher);
+      expect(nachher.filter((e) => joeStationen.has(e.station)).map((e) => e.station)).toEqual(['entschieden']);
+      expect(await zustandKarte()).toEqual(zk);
+    });
+    it('the same on a request: an open request stays open and nothing is approved', async () => {
+      const a = await hoch('r');
+      const id = await anfrage([ref(a, { stand: sidecar('r') })], [a]);
+      const zk = await zustandKarte();
+      expect(zk.wait).toBe(id);
+      // a pick that exists (Joe's approval of an OLDER request is not needed): the report names a pick; a stranger's approval never appears
+      const vorher = store.read(T1).map((e) => e.id);
+      const w = { ereignis: '99999999-9999-4999-8999-999999999999', kopie: a.kopie.id };
+      expect((await melden(asPlat, w, { status: 'markiert', tag: 'x' })).statusCode).toBe(404); // no pick: nothing is made up
+      expect(store.read(T1).map((e) => e.id)).toEqual(vorher);
+      expect(await zustandKarte()).toEqual(zk);
+    });
+  });
 });

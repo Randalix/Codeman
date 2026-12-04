@@ -670,6 +670,8 @@ describe('agent board commands', () => {
       'abschnitte',
       'punkt-kommentar',
       'look',
+      'spielstand',
+      'kopie',
       'wiki-auszug',
       'beziehung',
       'start',

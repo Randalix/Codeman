@@ -62,6 +62,15 @@ describe('board kopie', () => {
     expect(x.out[0]).toContain(join(dir, 'bild.png'));
     expect(x.out[0]).toContain(SHA);
   });
+  it('safety: `board kopie` only reads (one GET); it never writes into the board, not even on a refusal or a wrong hash', async () => {
+    for (const o of [{}, { sha256: 'f'.repeat(64) }]) {
+      const x = deps();
+      await lauf(x, o);
+      expect(x.calls.every((c) => c.method === 'GET')).toBe(true);
+      expect(x.calls.length).toBeLessThanOrEqual(1);
+      rmSync(join(dir, 'bild.png'), { force: true });
+    }
+  });
   it('--json prints the path, the hash and the size', async () => {
     const x = deps();
     x.d.json = true;
