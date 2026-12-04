@@ -322,7 +322,8 @@ export function registerBoardMsRoutes(
         felder: nf.felder,
         ...(quellen ? { quellen } : {}),
         ...(joe ? { joe } : {}),
-        refs,
+        // The CHECKED refs (normalized, as the approval stores them), never the raw ones of the body (K37).
+        refs: pruefung.refs,
         ...(body.teile !== undefined ? { teile: teileMitStand } : {}),
         ...(words.length ? { uebersteuert: words } : {}),
         autor: { session: from, name: session?.name ?? from.slice(0, 8) },

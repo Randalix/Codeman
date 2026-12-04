@@ -239,6 +239,17 @@ describe('board meilenstein-info: a state for EVERY picture (N7 point 1, N9 W1)'
       )
     ).toBe(0);
   });
+  it('--dev with a sidecar picture and no --sha: rc 2 "--dev needs --sha", as in S2a (agentBoardAbnahme), nothing sent', async () => {
+    const x = stub();
+    expect(
+      await agentBoardMeilensteinInfo(
+        x.d,
+        info({ ...dateien('a.png'), sidecar: io({ 'a.png': sc('a.png') }), dev: 'origin/dev' })
+      )
+    ).toBe(2);
+    expect(x.err.join(' ')).toMatch(/--dev needs --sha/);
+    expect(gesendet(x)).toHaveLength(0);
+  });
   it('--zeige reads only: not together with the state options', async () => {
     const x = stub();
     expect(await agentBoardMeilensteinInfo(x.d, info({ zeige: true, sha: SHA }))).toBe(BOARD_EXIT.refused);

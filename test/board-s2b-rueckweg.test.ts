@@ -1,5 +1,5 @@
 /**
- * @fileoverview Stand-Sperren S2b rollback proof AT TODAY'S LIVE READER (the code of 6741ba954, read from git at run time: no copy of it lives in the repository;
+ * @fileoverview Stand-Sperren S2b rollback proof AT TODAY'S LIVE READER (the code of 68d41fda1, read from git at run time: no copy of it lives in the repository;
  * skipped, with the reason, when the commit is not in the checkout). What the NEW writer stores is still an entry for the old reader, and what it shows is what it
  * showed before: a look candidate with several pictures and a state on each shows its FIRST picture (the single field `bild`, `bildName`), the new lists fall
  * away; Joe's approval of that candidate is read as an approval with its first picture; a profile entry whose pictures and parts carry a state is read with all
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { MsInfoStore as InfoNeu } from '../src/board/board-ms-info.js';
 import { MsLookStore as LookNeu } from '../src/board/board-ms-look.js';
 
-const LIVE = '6741ba954'; // GEPRUEFT_AB of this Gang: the reader the rollback is proven against
+const LIVE = '68d41fda1'; // GEPRUEFT_AB of the S2b Gang (the S2a tip, live before it): the reader the rollback is proven against
 const hat = (() => {
   try {
     execFileSync('git', ['cat-file', '-e', `${LIVE}^{commit}`], { stdio: 'ignore' });

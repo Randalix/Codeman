@@ -260,6 +260,36 @@ describe('Stand-Sperren S2b (routes)', () => {
         ).statusCode
       ).toBe(400);
     });
+    it('K36: every part with a picture has exactly the state of its ref (deep equal, source: the ref); a part without a picture gets none', async () => {
+      const kopie = await hoch('a');
+      const stand = sidecarStand('a');
+      const r = await post('/info', {
+        felder: {},
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/a.png', kopie, stand }],
+        teile: [
+          { name: 'Mit', zustand: 'ok', bild: kopie.id },
+          { name: 'Ohne', zustand: 'offen', stand: sidecarStand('a', { sha: H40('d') }), ohneStand: { grund: 'x' } },
+        ],
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      const e = zeilen()[0];
+      expect(e.teile[0].stand).toEqual(e.refs[0].stand);
+      expect(e.teile[1].stand).toBeUndefined();
+      expect(e.teile[1].ohneStand).toBeUndefined();
+    });
+    it('K37: the checked refs are stored: an unknown field on a ref is not kept; the state is its normalized form', async () => {
+      const kopie = await hoch('a');
+      const r = await post('/info', {
+        felder: {},
+        refs: [
+          { art: 'datei', host: 'albus', pfad: '/x/a.png', kopie, stand: sidecarStand('a'), geheim: 'x', extra: 1 },
+        ],
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      const ref = zeilen()[0].refs[0];
+      expect(Object.keys(ref).sort()).toEqual(['art', 'host', 'kopie', 'pfad', 'stand']);
+      expect(ref.stand.geprueftAm).toBe('2026-12-04T09:00:00.000Z');
+    });
     it("a part's state is the state of its picture; one the client puts on the part itself is not taken", async () => {
       const kopie = await hoch('a');
       const r = await post('/info', {
