@@ -125,6 +125,7 @@ import { MsLookStore } from '../../board/board-ms-look.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { registerBoardLevelkarteRoutes } from './board-levelkarte-routes.js';
+import { registerBoardVerlaufRoute } from './board-fuerdich-verlauf-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
 import { registerBoardPunkteRoutes } from './board-punkte-routes.js';
 import type { PunktStore } from '../../board/board-punkte.js';
@@ -347,6 +348,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
 
   // S2c: the timeline "Heute" (dev, device, Joe): read only, from the cards `GET /api/board` lists, at most 200, newest on top.
   app.get('/api/board/heute', async () => ({ success: true, data: await deps.service.heute() }));
+
+  // The "Verlauf" of "Für dich": every past decision, approval and verdict, read only (board-fuerdich-verlauf.ts).
+  registerBoardVerlaufRoute(app, deps.service);
 
   app.get('/api/board/:task', async (req, reply): Promise<ApiResponse<BoardDetail>> => {
     const { task } = req.params as { task: string };

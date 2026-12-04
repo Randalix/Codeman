@@ -1,0 +1,463 @@
+/**
+ * @fileoverview `GET /api/board/verlauf` (the "Verlauf" of "Für dich"): rows from the card protocols, all projects without `projekt` (K1),
+ * `abt` only with its project, the 400 answers (art, abt, q, vor, n), paging without doubles or gaps over equal times (K2), deleted cards with
+ * the note and no link target change (F1), nothing written, the fingerprint (K4: a new entry shows, an unchanged read is not built again,
+ * one remembered result per project whatever filters are asked). Fixtures only, in a temp folder.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import Fastify, { type FastifyInstance } from 'fastify';
+import fastifyMultipart from '@fastify/multipart';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
+import { BoardStore } from '../../src/board/board-store.js';
+import { BoardService } from '../../src/board/board-service.js';
+import { loadProjects } from '../../src/board/board-projects.js';
+import { TwSource, type BoardConfig } from '../../src/board/tw-source.js';
+import { sessionView } from '../../src/board/board-wiring.js';
+import { PunktStore } from '../../src/board/board-punkte.js';
+import { MsInfoStore } from '../../src/board/board-ms-info.js';
+import { EntscheidStore } from '../../src/board/board-entscheide.js';
+import { agentInbox } from '../../src/web/agent-inbox.js';
+import { httpStatusForErrorCode, type ApiErrorCode } from '../../src/types.js';
+import { createMockRouteContext, createMockSession } from '../mocks/index.js';
+
+const OWNER = 'aaaaaaaa-1111-4111-8111-111111111111';
+const T1 = '3f2a91c0-1111-4111-8111-000000000001'; // neon.welt
+const T2 = '3f2a91c0-2222-4222-8222-000000000002'; // neon.gameplay
+const T3 = '3f2a91c0-3333-4333-8333-000000000003'; // zweit.x
+const TD = '3f2a91c0-4444-4444-8444-000000000004'; // deleted (not in Taskwarrior)
+
+const CFG = {
+  taskwarrior: { argv: ['/fake'] },
+  projekte: {
+    neon: { name: 'Neon Getaway', tw_projekt: 'neon', koordinator: 'neon-koord', abteilungen: ['welt', 'gameplay'] },
+    zweit: { name: 'Zweit', tw_projekt: 'zweit', koordinator: 'zweit-koord', abteilungen: ['x'] },
+  },
+} as unknown as BoardConfig;
+
+let n = 0;
+const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
+const at = (m: number, s = 0) => new Date(Date.UTC(2026, 10, 30, 10, m, s)).toISOString();
+const line = (task: string, station: string, m: number, extra: Record<string, unknown> = {}) => ({
+  v: 1,
+  id: uuid(),
+  ts: at(m),
+  task,
+  station,
+  text: `${station}`,
+  refs: [],
+  autor: station === 'entschieden' ? null : { session: OWNER, name: 'welt-w2' },
+  ...extra,
+});
+const frage = (task: string, m: number, text = 'Welche Farbe?') =>
+  line(task, 'entscheidung', m, {
+    text,
+    entscheidung: {
+      optionen: [
+        { key: 'a', text: 'Blau' },
+        { key: 'b', text: 'Rot' },
+      ],
+    },
+  });
+const antwort = (q: { id: string; task: string }, m: number, option = 'a', extra: Record<string, unknown> = {}) =>
+  line(q.task, 'entschieden', m, {
+    ref: q.id,
+    wahl: { option, text: option === 'a' ? 'Blau' : 'Rot' },
+    klick: { quelle: 'browser-ui' },
+    ...extra,
+  });
+
+describe('GET /api/board/verlauf', () => {
+  let app: FastifyInstance | null = null;
+  let dir = '';
+  let store: BoardStore;
+  let service: BoardService;
+  afterEach(async () => {
+    await app?.close();
+    app = null;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Seeds the card protocols (raw lines, so cards with Joe's words that the API would refuse to delete exist), then boots the route. */
+  async function boot(karten: Record<string, Record<string, unknown>[]>, projektVon: Record<string, string> = {}) {
+    dir = mkdtempSync(join(tmpdir(), 'board-verlauf-'));
+    for (const [task, lines] of Object.entries(karten)) {
+      const ordner = join(dir, 'projekte', projektVon[task] ?? 'neon', 'karten');
+      mkdirSync(ordner, { recursive: true });
+      writeFileSync(join(ordner, `${task}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    }
+    agentInbox.resetForTests();
+    const ctx = createMockRouteContext({ sessionId: OWNER });
+    const s = (ctx.sessions.get(OWNER) ?? createMockSession(OWNER)) as unknown as { name: string };
+    s.name = 'welt-w2';
+    ctx.sessions.set(OWNER, s as never);
+    store = new BoardStore(dir, { now: () => new Date(at(59)) });
+    const tw = new TwSource({
+      loadConfig: () => CFG,
+      exec: async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          ergebnis: [
+            {
+              uuid: T1,
+              description: 'Karte eins',
+              project: 'neon.welt',
+              status: 'pending',
+              tags: ['problem'],
+              owner: 'welt-w2',
+            },
+            {
+              uuid: T2,
+              description: 'Karte zwei',
+              project: 'neon.gameplay',
+              status: 'pending',
+              tags: ['problem'],
+              owner: 'welt-w2',
+            },
+            {
+              uuid: T3,
+              description: 'Karte drei',
+              project: 'zweit.x',
+              status: 'pending',
+              tags: ['problem'],
+              owner: 'welt-w2',
+            },
+          ],
+        }),
+        stderr: '',
+      }),
+      ttlMs: 0,
+    } as never);
+    service = new BoardService(
+      store,
+      tw,
+      () => [...ctx.sessions.values()].map((x) => sessionView(x as never)),
+      () => Date.parse(at(59)),
+      () => loadProjects(CFG)
+    );
+    service.msInfo = new MsInfoStore(dir);
+    app = Fastify({ logger: false });
+    await app.register(fastifyMultipart);
+    registerBoardRoutes(app, ctx as never, {
+      store,
+      service,
+      punkte: new PunktStore(dir),
+      msInfo: service.msInfo,
+      entscheide: new EntscheidStore(dir),
+    });
+    app.addHook('preSerialization', (_req, reply, payload: unknown, done) => {
+      const p = payload as { success?: unknown; errorCode?: unknown } | null;
+      if (p && p.success === false && reply.statusCode === 200 && typeof p.errorCode === 'string')
+        reply.code(httpStatusForErrorCode(p.errorCode as ApiErrorCode));
+      done(null, payload);
+    });
+    await app.ready();
+  }
+  const get = async (query = '') => {
+    const r = await app!.inject({ method: 'GET', url: `/api/board/verlauf${query ? `?${query}` : ''}` });
+    return { status: r.statusCode, body: r.json() as any };
+  };
+  const zeilen = (b: any) => b.data.zeilen as any[];
+
+  /** T1 (welt): two answered questions; T2 (gameplay): an approval and a send-back; T3 (zweit): one answer. */
+  function standard() {
+    const q1 = frage(T1, 0, 'Brücke oder Tunnel?');
+    const q2 = frage(T1, 1, 'Welche Farbe?');
+    const open = frage(T1, 2, 'Noch offen?');
+    const an = line(T2, 'anfrage', 3, { anfrage: { aenderung: 'Neue Steuerung', frage: 'Fühlt sich das gut an?' } });
+    const an2 = line(T2, 'anfrage', 5, { anfrage: { aenderung: 'Neue Kurve', frage: 'Passt die Kurve?' } });
+    const q3 = frage(T3, 4, 'Ganz andere Frage?');
+    return {
+      [T1]: [q1, q2, open, antwort(q1, 6, 'a'), antwort(q2, 8, 'b')],
+      [T2]: [
+        an,
+        an2,
+        line(T2, 'abnahme', 7, { autor: null, anfrageId: an.id, klick: { quelle: 'browser-ui' }, text: 'ok' }),
+        line(T2, 'nachbessern', 9, { autor: null, anfrageId: an2.id, klick: { quelle: 'browser-ui' }, text: 'Zu eng' }),
+      ],
+      [T3]: [q3, antwort(q3, 10, 'a')],
+    };
+  }
+  const projekte = { [T3]: 'zweit' };
+
+  it('K1 without `projekt` every project, newest first, each row names its project; with `projekt` only that one', async () => {
+    await boot(standard(), projekte);
+    const alle = await get();
+    expect(alle.status).toBe(200);
+    expect(alle.body.success).toBe(true);
+    expect(alle.body.data.gesamt).toBe(5);
+    expect(zeilen(alle.body).map((z) => z.ts)).toEqual([at(10), at(9), at(8), at(7), at(6)]);
+    expect(zeilen(alle.body).map((z) => [z.projekt, z.art])).toEqual([
+      ['zweit', 'entscheidung'],
+      ['neon', 'nachbessern'],
+      ['neon', 'entscheidung'],
+      ['neon', 'abnahme'],
+      ['neon', 'entscheidung'],
+    ]);
+    const neon = await get('projekt=neon');
+    expect(neon.body.data.gesamt).toBe(4);
+    expect(zeilen(neon.body).every((z) => z.projekt === 'neon')).toBe(true);
+    expect(zeilen(neon.body)[0]).toMatchObject({
+      kartenTitel: 'Karte zwei',
+      task: T2,
+      frage: 'Passt die Kurve?',
+      grund: 'Zu eng',
+    });
+  });
+
+  it('what a decision row carries: both options, the choice, the open question and the unanswered request are not rows', async () => {
+    await boot(standard(), projekte);
+    const { body } = await get('projekt=neon&art=entscheidung');
+    expect(zeilen(body).map((z) => z.frage)).toEqual(['Welche Farbe?', 'Brücke oder Tunnel?']);
+    expect(zeilen(body)[0]).toMatchObject({
+      optionen: [{ key: 'a' }, { key: 'b' }],
+      wahl: { option: 'b', text: 'Rot', ueberApi: false },
+      geloescht: false,
+    });
+    expect(JSON.stringify(body)).not.toContain('Noch offen?');
+    expect(JSON.stringify(body)).not.toContain('Neue Steuerung?'); // an unanswered request
+  });
+
+  it('filters: art (one, several, comma or repeated), abt, q', async () => {
+    await boot(standard(), projekte);
+    expect((await get('art=abnahme')).body.data.gesamt).toBe(1);
+    expect((await get('art=abnahme,nachbessern')).body.data.gesamt).toBe(2);
+    expect((await get('art=abnahme&art=nachbessern')).body.data.gesamt).toBe(2);
+    expect((await get('projekt=neon&abt=welt')).body.data.gesamt).toBe(2);
+    expect((await get('projekt=neon&abt=gameplay')).body.data.gesamt).toBe(2);
+    expect((await get('q=TUNNEL')).body.data.gesamt).toBe(1);
+    expect((await get('q=zu eng')).body.data.gesamt).toBe(1); // Joe's reason
+    expect((await get('q=karte drei')).body.data.gesamt).toBe(1); // the card title
+    expect((await get('projekt=neon&abt=welt&q=farbe')).body.data.gesamt).toBe(1);
+    expect((await get('q=gibt-es-nicht')).body.data).toEqual({ zeilen: [], weiter: null, gesamt: 0 });
+  });
+
+  it.each([
+    ['projekt=gibtsnicht', 'unknown project'],
+    ['abt=welt', 'only together with projekt'],
+    ['projekt=neon&abt=qa', 'no such department'],
+    ['projekt=zweit&abt=welt', 'no such department'],
+    ['art=entscheid', 'art:'],
+    ['art=abnahme,foo', 'art:'],
+    ['art=', 'art:'],
+    [`q=${'x'.repeat(101)}`, 'q:'],
+    ['vor=irgendwas', 'vor:'],
+    ['vor=2026-11-30T10:00:00.000Z', 'vor:'],
+    ['vor=2026-11-30T10:00:00.000Z|nope', 'vor:'],
+    ['n=0', 'n:'],
+    ['n=101', 'n:'],
+    ['n=-1', 'n:'],
+    ['n=1.5', 'n:'],
+    ['n=abc', 'n:'],
+    ['n=1e2', 'n:'],
+    ['projekt=neon&projekt=zweit', 'each parameter once'],
+    ['q=a&q=b', 'each parameter once'],
+  ])('400 for %s', async (query, grund) => {
+    await boot(standard(), projekte);
+    const r = await get(query);
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ success: false, errorCode: 'INVALID_INPUT' });
+    expect(r.body.error).toContain(grund);
+  });
+
+  it('n: 1 and 100 are fine, the default is 50', async () => {
+    await boot(standard(), projekte);
+    expect(zeilen((await get('n=1')).body)).toHaveLength(1);
+    expect((await get('n=100')).status).toBe(200);
+    const viele: Record<string, Record<string, unknown>[]> = { [T1]: [] };
+    for (let i = 0; i < 60; i++) {
+      const q = frage(T1, i % 50);
+      viele[T1].push(q, antwort(q, i % 50, 'a'));
+    }
+    await app!.close();
+    rmSync(dir, { recursive: true, force: true });
+    await boot(viele);
+    const b = (await get('projekt=neon')).body;
+    expect(zeilen(b)).toHaveLength(50);
+    expect(b.data.gesamt).toBe(60);
+    expect(b.data.weiter).toBeTruthy();
+  });
+
+  it('K2 paging over rows with the SAME time: every row once, in order, none missing', async () => {
+    const lines: Record<string, unknown>[] = [];
+    for (let i = 0; i < 12; i++) {
+      const q = frage(T1, 0, `Frage ${i}`);
+      lines.push(q, antwort(q, 5, 'a')); // every answer at the same minute
+    }
+    await boot({ [T1]: lines });
+    const ganz = zeilen((await get('projekt=neon&n=100')).body).map((z) => z.id);
+    expect(ganz).toHaveLength(12);
+    const gesehen: string[] = [];
+    let vor = '';
+    for (let seite = 0; seite < 20; seite++) {
+      const r = await get(`projekt=neon&n=5${vor ? `&vor=${encodeURIComponent(vor)}` : ''}`);
+      expect(r.status).toBe(200);
+      expect(r.body.data.gesamt).toBe(12);
+      gesehen.push(...zeilen(r.body).map((z) => z.id));
+      if (!r.body.data.weiter) break;
+      vor = r.body.data.weiter;
+    }
+    expect(gesehen).toEqual(ganz);
+    expect(new Set(gesehen).size).toBe(12);
+  });
+
+  it('paging keeps the filters (the cursor is a position, the filters apply again)', async () => {
+    await boot(standard(), projekte);
+    const erste = (await get('art=entscheidung&n=2')).body.data;
+    expect(erste.weiter).toBeTruthy();
+    const zweite = (await get(`art=entscheidung&n=2&vor=${encodeURIComponent(erste.weiter)}`)).body.data;
+    expect(zweite.zeilen.every((z: any) => z.art === 'entscheidung')).toBe(true);
+    expect(zweite.gesamt).toBe(3);
+    expect(zweite.weiter).toBeNull();
+    expect([...erste.zeilen, ...zweite.zeilen].map((z: any) => z.task)).toHaveLength(3);
+  });
+
+  it('F1 a deleted card: its answered decision, approval and verdicts stay, marked, with the card title kept', async () => {
+    const q = frage(TD, 1, 'Frage auf der gelöschten Karte?');
+    const an = line(TD, 'anfrage', 2, { anfrage: { aenderung: 'x', frage: 'Passt es?' } });
+    await boot(
+      {
+        ...standard(),
+        [TD]: [
+          q,
+          antwort(q, 3, 'a'),
+          an,
+          line(TD, 'abnahme', 4, { autor: null, anfrageId: an.id, klick: { quelle: 'browser-ui' } }),
+          line(TD, 'geloescht', 20, { geloescht: { grund: 'weg' } }),
+        ],
+      },
+      projekte
+    );
+    const { body } = await get('projekt=neon');
+    const weg = zeilen(body).filter((z) => z.task === TD);
+    expect(weg).toHaveLength(2);
+    expect(weg.every((z) => z.geloescht === true)).toBe(true);
+    expect(
+      zeilen(body)
+        .filter((z) => z.task !== TD)
+        .every((z) => z.geloescht === false)
+    ).toBe(true);
+    expect(weg.map((z) => z.frage).sort()).toEqual(['Frage auf der gelöschten Karte?', 'Passt es?']);
+    expect((await get('q=gelöschten')).body.data.gesamt).toBe(1);
+  });
+
+  it("K3 an answer over the API carries the mark; the old line without an origin counts as Joe's", async () => {
+    const q1 = frage(T1, 0);
+    const q2 = frage(T1, 1);
+    await boot({
+      [T1]: [q1, q2, antwort(q1, 2, 'a', { klick: { quelle: 'api' } }), antwort(q2, 3, 'a', { klick: undefined })],
+    });
+    const z = zeilen((await get()).body);
+    expect(z.map((x) => [x.wahl.ueberApi, x.ueberApi ?? false])).toEqual([
+      [false, false],
+      [true, true],
+    ]);
+  });
+
+  it('a replaced answer: one row, `frueher` says "abgelöst durch"', async () => {
+    const q = frage(T1, 0);
+    const a1 = antwort(q, 1, 'a');
+    await boot({ [T1]: [q, a1, antwort(q, 2, 'b', { aendert: a1.id })] });
+    const z = zeilen((await get()).body);
+    expect(z).toHaveLength(1);
+    expect(z[0].frueher[0]).toMatchObject({ text: 'Blau', abgeloestDurch: { text: 'Rot' } });
+  });
+
+  it('read only: nothing is written (no file added or changed, the store unchanged), and POST is not a route', async () => {
+    await boot(standard(), projekte);
+    const snap = () =>
+      Object.fromEntries(
+        ['neon', 'zweit'].flatMap((p) =>
+          readdirSync(join(dir, 'projekte', p, 'karten')).map((f) => [
+            `${p}/${f}`,
+            readFileSync(join(dir, 'projekte', p, 'karten', f), 'utf8') +
+              statSync(join(dir, 'projekte', p, 'karten', f)).mtimeMs,
+          ])
+        )
+      );
+    const vorher = snap();
+    const dateien = readdirSync(dir).sort();
+    for (const q of ['', 'projekt=neon', 'art=abnahme', 'q=farbe', 'n=1']) await get(q);
+    expect(snap()).toEqual(vorher);
+    expect(readdirSync(dir).sort()).toEqual(dateien);
+    const post = await app!.inject({ method: 'POST', url: '/api/board/verlauf', payload: {} });
+    expect([404, 405]).toContain(post.statusCode);
+  });
+
+  it('K4 the fingerprint: an unchanged read is not built again, a new entry shows at once', async () => {
+    await boot(standard(), projekte);
+    await get('projekt=neon');
+    const b1 = service.verlaufBauten;
+    await get('projekt=neon&art=abnahme');
+    await get('projekt=neon&q=farbe');
+    await get('projekt=neon&n=1');
+    expect(service.verlaufBauten).toBe(b1);
+    const q = frage(T1, 20, 'Ganz neu?');
+    appendFileSync(
+      join(dir, 'projekte', 'neon', 'karten', `${T1}.jsonl`),
+      [q, antwort(q, 21, 'a')].map((l) => JSON.stringify(l)).join('\n') + '\n'
+    );
+    const r = await get('projekt=neon');
+    expect(service.verlaufBauten).toBe(b1 + 1);
+    expect(zeilen(r.body)[0].frage).toBe('Ganz neu?');
+    expect(r.body.data.gesamt).toBe(5);
+  });
+
+  it('K4 one remembered result per project, however many filters are asked', async () => {
+    await boot(standard(), projekte);
+    for (const q of [
+      '',
+      'projekt=neon',
+      'projekt=zweit',
+      'projekt=neon&abt=welt',
+      'art=abnahme',
+      'q=a',
+      'q=b',
+      'q=c',
+      'n=1',
+      'projekt=neon&q=x',
+    ])
+      await get(q);
+    expect((service as unknown as { verlaufMerk: Map<string, unknown> }).verlaufMerk.size).toBe(2);
+  });
+
+  it('a renamed card shows its new title on the next read (the fingerprint includes title and department)', async () => {
+    await boot(standard(), projekte);
+    expect(zeilen((await get('projekt=neon&art=abnahme')).body)[0].kartenTitel).toBe('Karte zwei');
+    // The title comes from Taskwarrior: the same file, another title.
+    const alt = (service as unknown as { tw: { get: () => Promise<unknown> } }).tw;
+    const get0 = alt.get.bind(alt);
+    alt.get = async () => {
+      const s = (await get0()) as { tasks: { uuid: string; description: string }[] };
+      return { ...s, tasks: s.tasks.map((t) => (t.uuid === T2 ? { ...t, description: 'Umbenannt' } : t)) };
+    };
+    expect(zeilen((await get('projekt=neon&art=abnahme')).body)[0].kartenTitel).toBe('Umbenannt');
+  });
+
+  it('pictures travel as the references the card uses: the parts and the copies of the entry', async () => {
+    const kopie = { id: '11111111-1111-4111-8111-111111111111', mime: 'image/png', size: 3 };
+    const q = frage(T1, 0, 'Welches Bild?');
+    (q as any).refs = [{ art: 'datei', host: 'huff', pfad: '/x/a.png', kopie }];
+    (q as any).entscheidung.teile = [{ name: 'Links', zustand: 'offen', bild: '11111111-1111-4111-8111-111111111111' }];
+    await boot({ [T1]: [q, antwort(q, 1, 'a')] });
+    const z = zeilen((await get()).body)[0];
+    expect(z.bilder.teile).toEqual([{ name: 'Links', zustand: 'offen', bild: '11111111-1111-4111-8111-111111111111' }]);
+    expect(z.bilder.refs[0]).toMatchObject({
+      art: 'datei',
+      pfad: '/x/a.png',
+      kopie: { id: '11111111-1111-4111-8111-111111111111', mime: 'image/png' },
+    });
+  });
+});

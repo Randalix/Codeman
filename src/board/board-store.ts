@@ -1428,6 +1428,18 @@ export class BoardStore {
     }
   }
 
+  /** Size and mtime of a card's protocol file as one short text ('' when it has none): a cheap fingerprint without reading the file. */
+  dateiStand(task: string): string {
+    const file = this.fileOf(task);
+    if (!file) return '';
+    try {
+      const st = statSync(file);
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return '';
+    }
+  }
+
   /** The entries of one problem, oldest first (file order). */
   read(task: string): BoardEntry[] {
     const file = this.fileOf(task);
