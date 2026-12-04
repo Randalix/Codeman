@@ -33,7 +33,7 @@ import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } fro
 import { arbeitsAmpel, neuesterStand, ruhtKarte, standAnzeige, type Ampel, type StandAnzeige } from './board-stand.js';
 import { deriveFlow, pruefStand, STUCK_MS, type Category, type Flow, type PlanState } from './board-flow.js';
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
-import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
+import { loadProjects, projectOfTw, type BoardProject, type BoardProjects, type Rolle } from './board-projects.js';
 import type { BaumKarte } from './board-baum.js';
 import { bereichVonPunkt, startPunkte, traegtProfil, type PunktStore } from './board-punkte.js';
 import { OHNE } from './board-paths.js';
@@ -315,6 +315,15 @@ export class BoardService {
     if (!abt) return null;
     const l = this.projects().list.find((x) => x.key === projekt)?.abteilungsLeitung;
     return l && Object.hasOwn(l, abt) ? matchRolle(l[abt], this.sessions()) : null;
+  }
+
+  /**
+   * The ROLE `gf` or `bk` of board.json (`rollen`), resolved NOW (never remembered): what is entered (a name or id prefix, or null) and the live
+   * session it names (null: none running or the name is ambiguous). The SAME matchRolle rule as every other lead.
+   */
+  rolleOf(rolle: Rolle): { eingetragen: string | null; session: BoardSessionView | null } {
+    const e = this.projects().rollen?.[rolle] ?? null;
+    return { eingetragen: e, session: e ? matchRolle(e, this.sessions()) : null };
   }
 
   /** Whether board.json names a lead for this department (running or not). */

@@ -351,7 +351,16 @@ export interface BoardProjects {
   standard: string;
   /** board.json names no usable `projekte` (old single format or none): everything behaves as before projects. */
   legacy: boolean;
+  /**
+   * `rollen` of board.json (top level, S3/S4): who the board writes to for a ROLE, a session name or an id prefix of one line, at most 64
+   * characters, read like `abteilungs_leitung` and resolved at EVERY use. `gf`: the 48-hour and `bild-weicht` reports; `bk`: the report
+   * after 24 hours without a mark. A role that is missing or invalid is absent here (one log warning, never a crash).
+   */
+  rollen?: { gf?: string; bk?: string };
 }
+
+export const ROLLEN = ['gf', 'bk'] as const;
+export type Rolle = (typeof ROLLEN)[number];
 
 export const KEY_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -438,6 +447,45 @@ function loadAbteilungsLeitung(projekt: string, raw: unknown, abteilungen: reado
       continue;
     }
     out[k] = wert;
+  }
+  return out;
+}
+
+const rollenGeloggt = new Set<string>();
+function warnRollen(w: string): void {
+  if (rollenGeloggt.has(w)) return;
+  if (rollenGeloggt.size > 50) rollenGeloggt.clear();
+  rollenGeloggt.add(w);
+  console.warn(`[board] rollen: ${w}`);
+}
+
+/** For tests: forget which warnings were logged already. */
+export function resetRollenWarnungen(): void {
+  rollenGeloggt.clear();
+}
+
+/** `rollen` of board.json: `{ gf, bk }`, each one line of at most 64 characters; anything else is left out with one warning (never a value). */
+export function loadRollen(raw: unknown): { gf?: string; bk?: string } {
+  const out: { gf?: string; bk?: string } = {};
+  if (raw === undefined) return out;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    warnRollen('ist kein Objekt {gf, bk}, ignoriert');
+    return out;
+  }
+  for (const k of Object.keys(raw)) {
+    if (!(ROLLEN as readonly string[]).includes(k)) {
+      warnRollen(
+        `unbekannte Rolle ${UNSICHERE_SCHLUESSEL.has(k) ? '(gesperrter Name)' : `"${k.slice(0, 40)}"`}, ignoriert`
+      );
+      continue;
+    }
+    if (!Object.hasOwn(raw, k)) continue;
+    const wert = oneLine((raw as Record<string, unknown>)[k], 64);
+    if (!wert) {
+      warnRollen(`Rolle "${k}": kein Text in einer Zeile, ignoriert`);
+      continue;
+    }
+    out[k as Rolle] = wert;
   }
   return out;
 }
@@ -543,7 +591,7 @@ export function loadProjects(cfg: BoardConfig | null): BoardProjects {
   }
   const want = str(cfg?.standard);
   const standard = want && list.some((p) => p.key === want) ? want : list[0].key;
-  return { list, standard, legacy };
+  return { list, standard, legacy, rollen: loadRollen((cfg as { rollen?: unknown } | null)?.rollen) };
 }
 
 /**

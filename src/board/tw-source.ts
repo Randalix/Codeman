@@ -76,6 +76,8 @@ export interface BoardConfig {
   levelkarten?: string;
   /** `false` switches the required state of a picture off (`board entscheidung` / `board abnahme`); absent or invalid = on (board-stand-pflicht.ts). */
   stand_pflicht?: boolean;
+  /** Roles the board writes to (S3/S4): `{ gf, bk }`, a session name or id prefix each; read at every use (board-projects.ts `loadRollen`). */
+  rollen?: { gf?: string; bk?: string };
 }
 
 export interface ExecResult {
