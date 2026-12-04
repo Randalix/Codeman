@@ -132,6 +132,7 @@ describe('Joe pictures', () => {
         aenderung: 'Kegel ohne Ringe',
         frage: 'Sind die Ringe weg?',
         refs: [{ art: 'datei', host: 'h', pfad: '/x/l6.png', kopie: k }],
+        ohneStand: { grund: 'Test ohne Code' },
         pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [k.id] }],
       },
     });

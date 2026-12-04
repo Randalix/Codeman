@@ -250,7 +250,7 @@ describe('the anchor `punkt`', () => {
   it('is in the list of kinds and accepted without any place', () => {
     expect(ANKER_TEILE).toContain('punkt');
     expect(pruefeAnker({ teil: 'punkt' }, ctx)).toEqual({ anker: { teil: 'punkt' } });
-    expect(ankerText({ teil: 'punkt' }, null)).toBe('Ganzer Punkt');
+    expect(ankerText({ teil: 'punkt' }, null)).toBe('zum ganzen Punkt');
   });
   it('a place on it is refused', () => {
     for (const extra of [{ ref: 'spieltyp' }, { m: 1 }, { m_bis: 2 }, { xz: [1, 2] }, { bild: 'x' }, { x: 0.5 }])

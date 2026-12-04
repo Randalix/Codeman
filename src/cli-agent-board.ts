@@ -40,7 +40,7 @@ import {
 import { homedir, hostname } from 'node:os';
 import { join, resolve as resolvePath, sep } from 'node:path';
 import type { Command } from 'commander';
-import { describeFailure, type AgentDeps, type RequestOptions } from './cli-agent.js';
+import { describeFailure, terminalSafeText, type AgentDeps, type RequestOptions } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
 import {
   anfrageProblem,
@@ -56,7 +56,7 @@ import { MAX_MS_FELD_HARD, MS_MEHRZEILIG } from './board/board-ms-info.js';
 import { commitZeile, pruefZeit } from './board/board-commit.js';
 import { haengtKarte, laeuftGerade } from './board/board-stand.js';
 import { ohnePunkt } from './board/board-ohnepunkt.js';
-import type { AnfrageCommit } from './board/board-store.js';
+import { normalizeOhneStand, type AnfrageCommit } from './board/board-store.js';
 import { commitStand, type CommitStand, type GitRunner } from './board-git.js';
 import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
 
@@ -193,8 +193,9 @@ interface FlowNodeRow {
  * Every version of the approval request, oldest first (notizen-w1 1, Welt): its full id (what
  * `board zurueckziehen` takes) and what became of it: offen, ersetzt, zurückgezogen, abgenommen, nachbessern.
  */
-/** C2: the commit of a request in one line (`ohne Commit` when it has none); the time is the date of the check. */
-const commitText = (c: AnfrageCommit | undefined): string => commitZeile(c, c ? pruefZeit(c.geprueftAm) : '');
+/** C2: the commit of a request in one line (`kein Code-Stand: <Grund>` or `Stand unklar` when it has none); the time is the date of the check. */
+const commitText = (c: AnfrageCommit | undefined, ohneStand?: { grund: string }): string =>
+  commitZeile(c, c ? pruefZeit(c.geprueftAm) : '', ohneStand);
 
 function anfrageLines(nodes: FlowNodeRow[]): { stand: string; zeile: string }[] {
   const reqs = nodes.filter((n) => n.station === 'abnahme' && n.anfrage && n.id);
@@ -213,7 +214,7 @@ function anfrageLines(nodes: FlowNodeRow[]): { stand: string; zeile: string }[] 
             : 'beantwortet';
     return {
       stand,
-      zeile: `  F${i + 1} ${n.id} ${stand}${n.ts ? ` · ${n.ts.slice(0, 16).replace('T', ' ')}` : ''} · ${n.title} · ${commitText((n.anfrage as { commit?: AnfrageCommit } | undefined)?.commit)}`,
+      zeile: `  F${i + 1} ${n.id} ${stand}${n.ts ? ` · ${n.ts.slice(0, 16).replace('T', ' ')}` : ''} · ${n.title} · ${commitText((n.anfrage as { commit?: AnfrageCommit } | undefined)?.commit, (n.anfrage as { ohneStand?: { grund: string } } | undefined)?.ohneStand)}`,
     };
   });
 }
@@ -723,7 +724,12 @@ function teileBody(teile: TeilEingabe[], refs: Record<string, unknown>[]) {
   });
 }
 
-export const OHNE_COMMIT_WARNUNG = 'ohne --commit: die Abnahme hängt an keinem Stand (wird Pflicht)';
+/** Exit code of a usage error of the Pflicht-Stand verbs (a missing or doubled option, a bad value): 2, as the plan says; an unknown sha stays 4. */
+const RC_AUFRUF = 2;
+
+/** What `board abnahme` says when it is given no state: BOTH ways, spelled as the options are. */
+export const STAND_PFLICHT_HINWEIS =
+  'board abnahme braucht --sha <stand> (git rev-parse --short HEAD in deinem Arbeitsbaum) oder, für etwas ohne Code (Konzeptbilder, Pläne), --ohne-stand "<Grund>"';
 
 export interface BoardAbnahmeOptions {
   task: string;
@@ -744,6 +750,9 @@ export interface BoardAbnahmeOptions {
   fileSize?: (p: string) => number;
   readFile?: (p: string) => Buffer;
   cwd?: string;
+  /** The state the request hangs on, Pflicht: `--sha <hex 7-40>` (or its equal `--commit <sha[@repo]>`, C2) OR `--ohne-stand "<Grund>"`. */
+  sha?: string;
+  ohneStand?: string;
   /** C2: the commit the request hangs on (`sha`, as `fix --commit` takes it, with an optional `@repo`) and the ref for "in dev". */
   commit?: string;
   dev?: string;
@@ -758,6 +767,23 @@ export interface BoardAbnahmeOptions {
  * refused; a refused request takes its copies back.
  */
 export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions): Promise<number> {
+  // Pflicht-Stand first: nothing is read, uploaded or sent for a request that names no state (or two).
+  if (o.sha !== undefined && o.commit !== undefined)
+    return failWith(deps, '--sha and --commit are the same option under two names: give one', RC_AUFRUF);
+  const shaOpt = o.sha ?? o.commit;
+  if (o.ohneStand !== undefined) {
+    if (shaOpt !== undefined)
+      return failWith(
+        deps,
+        '--ohne-stand excludes --sha/--commit: a request has a state or says why it has none',
+        RC_AUFRUF
+      );
+    if (o.dev !== undefined) return failWith(deps, '--dev needs --sha (or --commit)', RC_AUFRUF);
+    const g = normalizeOhneStand({ grund: o.ohneStand });
+    if ('error' in g) return failWith(deps, `--ohne-stand: ${g.error.replace(/^ohneStand\.grund /, '')}`, RC_AUFRUF);
+  } else if (shaOpt === undefined) return failWith(deps, STAND_PFLICHT_HINWEIS, RC_AUFRUF);
+  if (o.sha !== undefined && !/^[0-9a-f]{7,40}$/i.test(o.sha))
+    return failWith(deps, `--sha ${o.sha}: 7 to 40 hex characters (git rev-parse --short HEAD)`, RC_AUFRUF);
   const aenderung = o.aenderung.trim();
   const frage = o.frage.trim();
   const technik = o.technik?.trim() || undefined;
@@ -777,9 +803,9 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   }
   // C2: the commit is looked up first; an unknown one is an error and nothing is sent.
   let commit: CommitStand | undefined;
-  if (o.dev !== undefined && o.commit === undefined) return failWith(deps, '--dev needs --commit', BOARD_EXIT.refused);
-  if (o.commit !== undefined) {
-    const [sha, repoName] = o.commit.split('@');
+  if (o.dev !== undefined && shaOpt === undefined) return failWith(deps, '--dev needs --sha', RC_AUFRUF);
+  if (shaOpt !== undefined) {
+    const [sha, repoName] = shaOpt.split('@');
     const c = await commitStand(sha, o.dev, o.cwd ?? process.cwd(), o.git, o.now);
     if ('error' in c) return failWith(deps, c.error, BOARD_EXIT.refused);
     commit = repoName ? { ...c, repo: repoName.slice(0, 80) } : c;
@@ -806,7 +832,18 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       `${ohne.map((f) => f.split('/').pop()).join(', ')}: kein Prüfpunkt nennt ${ohne.length === 1 ? 'dieses Bild' : 'diese Bilder'} (worauf soll Joe achten?): --pruef "Text|${ohne[0].split('/').pop()}"`,
       BOARD_EXIT.refused
     );
-  if (o.vorschau) return vorschau(deps, o, { aenderung, frage, technik, teile, pruef, files, host, commit });
+  if (o.vorschau)
+    return vorschau(deps, o, {
+      aenderung,
+      frage,
+      technik,
+      teile,
+      pruef,
+      files,
+      host,
+      commit,
+      ohneStand: o.ohneStand?.trim(),
+    });
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
@@ -836,6 +873,7 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       ...(o.trotzdem ? { trotzdem: true } : {}),
       ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
       ...(commit ? { commit } : {}),
+      ...(o.ohneStand !== undefined ? { ohneStand: { grund: o.ohneStand.trim() } } : {}),
       pruefpunkte: pruef.map((x) => {
         const ids = x.dateien.flatMap((d) => {
           const k = refs.find((r) => r.pfad === d)?.kopie as { id: string } | undefined;
@@ -858,19 +896,17 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     return failWith(deps, describeFailure(res), codeFor(res.status));
   }
   const d = res.json.data as { id: string; task: string; uebersteuert?: string[] };
-  const ohneCommit = commit === undefined;
   if (deps.json) {
     deps.io.out(
       JSON.stringify({
         ...d,
         kopien: copies.length,
         ...(notes.length ? { hinweise: notes } : {}),
-        ...(commit ? { commit } : { warning: 'abnahme without --commit' }),
+        ...(commit ? { commit } : { ohneStand: { grund: (o.ohneStand ?? '').trim() } }),
       })
     );
     return BOARD_EXIT.ok;
   }
-  if (ohneCommit) deps.io.err(palette.warn(`${GLYPH.warn} ${OHNE_COMMIT_WARNUNG}`));
   out(
     deps,
     `ok Abnahme-Anfrage (${d.task.slice(0, 8)}) – ${copies.length} Bild(er) – ${pruef.length} Prüfpunkt${pruef.length === 1 ? '' : 'e'} – Joe sieht sie unter „Wartet auf dich“${d.uebersteuert?.length ? ` – Prüfer übersteuert: ${d.uebersteuert.join(', ')}` : ''}${notes.length ? ` – ${notes.join('; ')}` : ''}`
@@ -891,6 +927,7 @@ async function vorschau(
     files: string[];
     host: string;
     commit?: CommitStand;
+    ohneStand?: string;
   }
 ): Promise<number> {
   const lokal: string[] = [];
@@ -911,6 +948,7 @@ async function vorschau(
     body: {
       vorschau: true,
       ...(a.commit ? { commit: a.commit } : {}),
+      ...(a.ohneStand !== undefined ? { ohneStand: { grund: a.ohneStand } } : {}),
       aenderung: a.aenderung,
       frage: a.frage,
       ...(a.technik ? { technik: a.technik } : {}),
@@ -3458,6 +3496,197 @@ export function nsOf(titel: string, abt: string): string {
   return createHash('sha1').update(`${titel}|neon.${abt}`).digest('hex').slice(0, 8);
 }
 
+// ─── board verlauf / board ereignis (Pflicht-Stand, Nachtrag 1, 2, 4): every Joe event, read only ────────────────────────────────────────
+
+export const VERLAUF_ARTEN_CLI = ['entscheidung', 'abnahme', 'nachbessern', 'urteil'] as const;
+/** Pages of `board verlauf` before it stops with a notice and exit 1 (never cut silently). */
+export const VERLAUF_MAX_SEITEN = 50;
+
+interface EreignisRow {
+  karte: string;
+  karte_titel: string;
+  ereignis_id: string;
+  datum_iso: string;
+  typ: string;
+  joe_antwort: unknown;
+  herkunft: string | null;
+  klickweg: string | null;
+  anfrage_id: string | null;
+  frage: string | null;
+  stand: unknown;
+  geloescht: boolean;
+  ersetzt: string | null;
+  ersetzt_durch: string | null;
+  zurueckgezogen?: { grund: string; ts: string };
+  optionen?: { key: string; text: string }[];
+  empfehlung?: string;
+  aenderung?: string;
+  zeit?: string;
+  quelle?: { herkunft: string | null; klickweg: string | null };
+}
+
+/** The state of an event as one short text: the short sha, `kein Code-Stand: <Grund>` or `Stand unklar`. */
+function standText(s: unknown): string {
+  if (s && typeof s === 'object' && 'sha' in s) return String((s as { sha: string }).sha).slice(0, 7);
+  if (s && typeof s === 'object' && 'ohneStand' in s)
+    return `kein Code-Stand: ${(s as { ohneStand: string }).ohneStand}`;
+  return 'Stand unklar';
+}
+
+function antwortText(e: EreignisRow): string {
+  const a = e.joe_antwort;
+  if (typeof a === 'string') return a;
+  if (a && typeof a === 'object') {
+    const o = a as { punkt?: string; wert?: string; text?: string; option?: string };
+    if (o.punkt) return `${o.punkt} ${o.wert ?? ''}${o.text ? `: ${o.text}` : ''}`.trim();
+    return `${o.option ? `${o.option}: ` : ''}${o.text ?? ''}`.trim();
+  }
+  return e.typ === 'abnahme' ? 'abgenommen' : '';
+}
+
+export interface BoardVerlaufOptions {
+  seit?: string;
+  art?: string;
+  projekt?: string;
+  abt?: string;
+  suche?: string;
+  n?: string;
+}
+
+/**
+ * `board verlauf` — EVERY Joe event (decision answers, approvals, rework clicks, verdicts on check points), oldest first, with BK's export fields
+ * (`--json`: `{ ereignisse: [...], weiter? }`; one line each otherwise). Read only. It pages on by itself (`nach` cursor, at most 50 pages) and
+ * says so, with exit 1, when it had to stop: nothing is cut silently. `--seit` is `>=`: the event of that very time is included, remove
+ * doubles by `ereignis_id`. Exit 2 for an unknown option or a bad value.
+ */
+export async function agentBoardVerlauf(deps: AgentDeps, o: BoardVerlaufOptions): Promise<number> {
+  let n: number | undefined;
+  if (o.n !== undefined) {
+    if (!/^\d{1,3}$/.test(o.n) || Number(o.n) < 1 || Number(o.n) > 100)
+      return failWith(deps, '--n: 1 bis 100', RC_AUFRUF);
+    n = Number(o.n);
+  }
+  const arten = o.art === undefined ? [] : o.art.split(',');
+  for (const a of arten)
+    if (!(VERLAUF_ARTEN_CLI as readonly string[]).includes(a))
+      return failWith(deps, `--art: ${VERLAUF_ARTEN_CLI.join(', ')} (several with commas)`, RC_AUFRUF);
+  if (o.seit !== undefined && (!/^\d{4}-\d{2}-\d{2}/.test(o.seit) || !Number.isFinite(Date.parse(o.seit))))
+    return failWith(deps, '--seit: an ISO date or time, e.g. 2026-12-04 or 2026-12-04T10:00:00Z', RC_AUFRUF);
+  const alle: EreignisRow[] = [];
+  const gesehen = new Set<string>();
+  let nach: string | undefined;
+  let weiter: string | null = null;
+  let seiten = 0;
+  for (;;) {
+    const res = await deps.request(deps.ctx, {
+      method: 'GET',
+      path: '/api/board/verlauf',
+      query: {
+        form: 'ereignisse',
+        seit: o.seit,
+        art: arten.length ? arten.join(',') : undefined,
+        projekt: o.projekt,
+        abt: o.abt,
+        q: o.suche,
+        n: n ?? 100,
+        nach,
+      },
+    });
+    if (!res.json?.success)
+      return failWith(deps, describeFailure(res), res.status === 400 ? RC_AUFRUF : codeFor(res.status));
+    const d = res.json.data as { ereignisse?: EreignisRow[]; weiter?: string | null; weiterNach?: string | null };
+    for (const e of d.ereignisse ?? []) {
+      if (gesehen.has(e.ereignis_id)) continue;
+      gesehen.add(e.ereignis_id);
+      alle.push(e);
+    }
+    seiten++;
+    nach = d.weiterNach ?? undefined;
+    weiter = d.weiter ?? null;
+    // `--n` is a limit on the whole answer: one page, then stop (and name the mark to go on from).
+    if (!nach || n !== undefined) break;
+    if (seiten >= VERLAUF_MAX_SEITEN) break;
+  }
+  const abgebrochen = !!nach && n === undefined;
+  if (deps.json) {
+    deps.io.out(JSON.stringify({ ereignisse: alle, ...(weiter ? { weiter } : {}) }, null, 2));
+  } else {
+    for (const e of alle)
+      deps.io.out(
+        `${e.datum_iso.slice(0, 16).replace('T', ' ')} ${e.karte_titel}${e.geloescht ? ' (Karte gelöscht)' : ''} · ${e.typ} · ${terminalSafeText(antwortText(e)).replace(/\s+/g, ' ').slice(0, 80)} · ${standText(e.stand)}`
+      );
+    if (alle.length === 0) deps.io.out(palette.muted('keine Ereignisse'));
+  }
+  if (abgebrochen) {
+    deps.io.err(
+      palette.warn(
+        `${GLYPH.warn} nach ${VERLAUF_MAX_SEITEN} Seiten abgebrochen (${alle.length} Ereignisse): es gibt mehr. Weiter mit --seit ${weiter ?? '<Zeit des letzten>'} (>=, Doppelte über ereignis_id entfernen)`
+      )
+    );
+    return BOARD_EXIT.error;
+  }
+  return BOARD_EXIT.ok;
+}
+
+/** `board ereignis <id>` — one Joe event with the question, the options, the answer, the source, the time and the state. Read only. */
+export async function agentBoardEreignis(deps: AgentDeps, id: string): Promise<number> {
+  const kennung = id.trim().toLowerCase();
+  if (!/^[0-9a-f-]{8,36}$/.test(kennung))
+    return failWith(deps, 'id: an event id (ereignis_id) or a prefix of at least 8 hex characters', RC_AUFRUF);
+  const res = await deps.request(deps.ctx, {
+    method: 'GET',
+    path: `/api/board/ereignis/${encodeURIComponent(kennung)}`,
+  });
+  if (!res.json?.success) {
+    if (res.status === 409) {
+      const kand =
+        (
+          res.json as unknown as
+            | { kandidaten?: { ereignis_id: string; karte_titel: string; typ: string; datum_iso: string }[] }
+            | undefined
+        )?.kandidaten ?? [];
+      failWith(deps, describeFailure(res), BOARD_EXIT.error);
+      for (const c of kand)
+        deps.io.err(`  ${c.ereignis_id} ${c.datum_iso.slice(0, 16).replace('T', ' ')} ${c.typ} ${c.karte_titel}`);
+      return BOARD_EXIT.error;
+    }
+    return failWith(deps, describeFailure(res), res.status === 400 ? RC_AUFRUF : codeFor(res.status));
+  }
+  const e = res.json.data as EreignisRow;
+  if (deps.json) {
+    deps.io.out(JSON.stringify(e, null, 2));
+    return BOARD_EXIT.ok;
+  }
+  const t = (s: string) => terminalSafeText(s);
+  out(deps, `Ereignis ${e.ereignis_id} (${e.typ})`);
+  out(deps, `Karte:    ${t(e.karte_titel)} [${e.karte.slice(0, 8)}]${e.geloescht ? ' – Karte gelöscht' : ''}`);
+  if (e.frage) out(deps, `Frage:    ${t(e.frage)}`);
+  if (e.aenderung) out(deps, `Änderung: ${t(e.aenderung)}`);
+  const gewaehlt =
+    typeof e.joe_antwort === 'object' && e.joe_antwort ? (e.joe_antwort as { option?: string }).option : undefined;
+  if (e.optionen?.length) {
+    out(deps, 'Optionen:');
+    for (const o of e.optionen)
+      out(
+        deps,
+        `  ${o.key}) ${t(o.text)}${e.empfehlung === o.key ? '  [empfohlen]' : ''}${gewaehlt === o.key ? '  <- gewählt' : ''}`
+      );
+  }
+  out(deps, `Antwort:  ${t(antwortText(e))}`);
+  if (e.ersetzt) out(deps, `          ersetzt die Antwort ${e.ersetzt}`);
+  if (e.ersetzt_durch) out(deps, `          ersetzt durch ${e.ersetzt_durch}`);
+  if (e.zurueckgezogen)
+    out(
+      deps,
+      `          zurückgezogen (${e.zurueckgezogen.ts.slice(0, 16).replace('T', ' ')}): ${t(e.zurueckgezogen.grund)}`
+    );
+  const q = e.quelle ?? { herkunft: e.herkunft, klickweg: e.klickweg };
+  out(deps, `Quelle:   ${q.herkunft ?? 'unbekannt'}${q.klickweg ? ` (${q.klickweg})` : ''}`);
+  out(deps, `Zeit:     ${e.zeit ?? e.datum_iso}`);
+  if (e.typ !== 'entscheidung') out(deps, `Stand:    ${t(standText(e.stand))}`);
+  return BOARD_EXIT.ok;
+}
+
 /** A uuid in a wrapper answer: ergebnis.uuid, ergebnis as a string, or the first uuid in it. */
 function uuidIn(v: unknown): string | null {
   if (typeof v === 'string')
@@ -3689,6 +3918,63 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     );
 
   board
+    .command('verlauf [rest...]')
+    .description(
+      'EVERY Joe event (decision answers, approvals, rework clicks, verdicts on check points), oldest first, with the fields of the export (herkunft null = unbekannt (alte Zeile ohne Angabe); --json: { ereignisse: [ { karte, karte_titel, abteilung, ereignis_id, datum_iso, typ, joe_antwort, herkunft, klickweg, anfrage_id, frage, technik, technik_hex, commit, stand, bilder, geloescht, … } ], weiter? }). Read only; pages on by itself (at most 50 pages, then a notice and exit 1: nothing is cut silently). `commit` is the stored state only; `technik_hex` is GUESSED from the free text of `technik` (no proof, never a basis for anything)'
+    )
+    .option(
+      '--seit <ISO>',
+      'Only events at or after this date or time (>=: the event of that very time is included; remove doubles by ereignis_id)'
+    )
+    .option('--art <liste>', 'entscheidung, abnahme, nachbessern, urteil (several with commas)')
+    .option('--projekt <key>', 'One project (default: all)')
+    .option('--abt <abteilung>', "A department: the card's own; valid if a project has it (also without --projekt)")
+    .option('--suche <text>', 'A part of a word in the question, title, answer, reason or card title')
+    .option('--n <k>', 'At most k events (1-100); without it all (pages on)')
+    .option('--json', 'Machine-readable output')
+    // An unknown option is refused by us (exit 2), not by commander (exit 1): it stays among the words.
+    .allowUnknownOption()
+    .action(
+      (
+        rest: string[],
+        opts: {
+          seit?: string;
+          art?: string;
+          projekt?: string;
+          abt?: string;
+          suche?: string;
+          n?: string;
+          json?: boolean;
+        }
+      ) =>
+        run(Boolean(opts.json), async (deps) => {
+          if (rest.length)
+            return failWith(
+              deps,
+              `unbekannte Option oder Angabe ${rest[0]} (erlaubt: --seit, --art, --projekt, --abt, --suche, --n, --json)`,
+              RC_AUFRUF
+            );
+          return agentBoardVerlauf(deps, opts);
+        })
+    );
+
+  board
+    .command('ereignis [id...]')
+    .description(
+      'One Joe event by its id (ereignis_id, or a prefix of at least 8 characters): the question, the options (his choice marked), the answer, the source and the time, for a request its state. Read only. Several hits: exit 1 with the candidates; none: exit 3; an unknown option exit 2'
+    )
+    .option('--json', 'The whole event as JSON (the export fields plus options, empfehlung, aenderung, quelle, zeit)')
+    .allowUnknownOption()
+    .action((ids: string[], opts: { json?: boolean }) =>
+      run(Boolean(opts.json), async (deps) => {
+        const unbekannt = ids.find((x) => x.startsWith('-'));
+        if (unbekannt) return failWith(deps, `unbekannte Option ${unbekannt} (erlaubt: --json)`, RC_AUFRUF);
+        if (ids.length !== 1) return failWith(deps, 'board ereignis <id>: genau eine Id', RC_AUFRUF);
+        return agentBoardEreignis(deps, ids[0]);
+      })
+    );
+
+  board
     .command('abnahme <task>')
     .description(
       'Ask Joe to approve: what changes for him and one question, in everyday words (no hashes, file names, test names or options; 1-2 sentences), plus at least one picture or video that shows what he approves. Technique goes to --technik. A newer request replaces the open one'
@@ -3712,10 +3998,18 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       (v: string, prev: string[] = []) => [...prev, v]
     )
     .option(
-      '--commit <sha[@repo]>',
-      'The commit this approval hangs on (checked in this repository: must exist; "in dev" is looked up with git here, no fetch). Without it the request goes through with a warning (it will become required)'
+      '--sha <hex>',
+      'REQUIRED (or --ohne-stand): the state this approval is about, 7-40 hex characters, e.g. from `git rev-parse --short HEAD` in your working tree. Looked up with the git of this repository (must exist; the full sha, branch, repo and "in dev" are read there, no fetch)'
     )
-    .option('--dev <ref>', 'The ref "in dev" is judged against (default: origin/dev, else dev); needs --commit')
+    .option(
+      '--commit <sha[@repo]>',
+      'The same as --sha under its older name (C-2), with an optional @repo; not together with --sha'
+    )
+    .option(
+      '--ohne-stand <grund>',
+      'For an approval without code (concept pictures, plans) INSTEAD of --sha: why there is no state, one line, 1-200 characters; Joe reads "kein Code-Stand: <Grund>". Excludes --sha/--commit'
+    )
+    .option('--dev <ref>', 'The ref "in dev" is judged against (default: origin/dev, else dev); needs --sha')
     .option('--vorschau', 'Check everything and print the request as Joe would see it; nothing is sent or uploaded')
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
@@ -3729,6 +4023,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           technik?: string;
           teil?: string[];
           pruef?: string[];
+          sha?: string;
+          ohneStand?: string;
           commit?: string;
           dev?: string;
           vorschau?: boolean;
@@ -3745,6 +4041,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             technik: opts.technik,
             teile: opts.teil,
             pruef: opts.pruef,
+            sha: opts.sha,
+            ohneStand: opts.ohneStand,
             commit: opts.commit,
             dev: opts.dev,
             vorschau: opts.vorschau,

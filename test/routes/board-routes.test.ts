@@ -141,6 +141,7 @@ describe('board routes', () => {
         aenderung,
         frage,
         refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }],
+        ohneStand: { grund: 'Test ohne Code' },
         pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [kopie.id] }],
       },
     });
@@ -191,6 +192,7 @@ describe('board routes', () => {
           aenderung: 'Strecken L6 bis L10',
           frage: 'Passen die Strecken?',
           refs,
+          ohneStand: { grund: 'Test ohne Code' },
           pruefpunkte: [{ text: 'Passt die Strecke L6?', bilder: [k1.id] }],
           teile,
           ...extra,
@@ -685,6 +687,7 @@ describe('board routes', () => {
             aenderung: 'Kegel ohne Ringe',
             frage: 'Sind die Ringe weg?',
             refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', typ: 'image/png' }],
+            ohneStand: { grund: 'Test ohne Code' },
             pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', dateien: ['/x/l6.png'] }],
             teile: [{ name: 'L6', zustand: 'knapp', text: 'Die Kurve ist eng.' }],
             technik: 'commit a1b2c3d',
@@ -697,7 +700,7 @@ describe('board routes', () => {
         ok: true,
         fehler: [],
         anzeige:
-          'Änderung: Kegel ohne Ringe\nFrage: Sind die Ringe weg?\nPrüfpunkte:\n  P1 Sind die Ringe am Kegel weg? (l6.png)\nTeile:\n  L6: knapp – Die Kurve ist eng.\nTechnik (klein): commit a1b2c3d',
+          'Änderung: Kegel ohne Ringe\nFrage: Sind die Ringe weg?\nkein Code-Stand: Test ohne Code\nPrüfpunkte:\n  P1 Sind die Ringe am Kegel weg? (l6.png)\nTeile:\n  L6: knapp – Die Kurve ist eng.\nTechnik (klein): commit a1b2c3d',
       });
       const bad = await post({
         aenderung: 'Fix in board-flow.ts',
@@ -1026,6 +1029,7 @@ describe('board routes', () => {
           aenderung: 'Kegel ohne Ringe',
           frage: 'Sind die Ringe weg?',
           refs: k ? [{ art: 'datei', host: 'h', pfad: '/x/l6.png', kopie: k }] : [],
+          ohneStand: { grund: 'Test ohne Code' },
           pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', ...(k ? { bilder: [k.id] } : {}) }],
           ...p,
         },
@@ -1357,6 +1361,7 @@ describe('board decisions (entscheidung)', () => {
         aenderung: 'Kegel ohne Ringe',
         frage: 'Sind die Ringe weg?',
         refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }],
+        ohneStand: { grund: 'Test ohne Code' },
         pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [kopie.id] }],
       },
     });
@@ -1964,5 +1969,106 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
     await post(QA, 'befund');
     const d = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
     expect(d.flow.nodes.find((n: { station: string }) => n.station === 'befund')).toMatchObject({ fremd: 'QA' });
+  });
+
+  describe('Pflicht-Stand: POST …/anfrage needs a commit or ohneStand', () => {
+    const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+    const commit = {
+      sha: SHA,
+      branch: 'feat/x',
+      repo: 'neon',
+      devRef: null,
+      inDev: null,
+      geprueftAm: '2026-12-04T09:00:00Z',
+    };
+    const post = async (extra: Record<string, unknown>) => {
+      const m = multipartFile('l6.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+      const up = await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/kopie',
+        payload: m.body,
+        headers: { ...asAgent, 'content-type': m.contentType },
+      });
+      const kopie = up.json().data.kopie;
+      return h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/anfrage',
+        headers: asAgent,
+        payload: {
+          aenderung: 'Kegel ohne Ringe',
+          frage: 'Sind die Ringe weg?',
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }],
+          pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [kopie.id] }],
+          ...extra,
+        },
+      });
+    };
+    it('neither: 400, the message names BOTH ways literally; nothing is stored', async () => {
+      const r = await post({});
+      expect(r.statusCode).toBe(400);
+      const msg = JSON.stringify(r.json());
+      expect(msg).toContain('--sha <stand>');
+      expect(msg).toContain('--ohne-stand \\"<Grund>\\"');
+      expect(h.store.read(T1).filter((e) => e.station === 'anfrage')).toHaveLength(0);
+    });
+    it('both: 400; a bad reason (empty, two lines, over 200 characters): 400', async () => {
+      expect((await post({ commit, ohneStand: { grund: 'Plan' } })).statusCode).toBe(400);
+      for (const grund of ['', 'a\nb', 'x'.repeat(201)])
+        expect((await post({ ohneStand: { grund } })).statusCode, grund.slice(0, 5)).toBe(400);
+    });
+    it('a commit is stored and read back as `stand` on the request flow, ohneStand likewise; the preview line shows it', async () => {
+      const ok = await post({ commit });
+      expect(ok.statusCode).toBe(200);
+      const vor = await post({ ohneStand: { grund: 'Konzeptbild' }, vorschau: true });
+      expect(vor.statusCode).toBe(200);
+      expect(JSON.stringify(vor.json())).toContain('kein Code-Stand: Konzeptbild');
+      const sp = h.store.read(T1).filter((e) => e.station === 'anfrage');
+      expect(sp).toHaveLength(1); // the preview wrote nothing
+      expect(sp[0].anfrage?.commit?.sha).toBe(SHA);
+    });
+    it('ohneStand is stored, read back and shown by board show --json as stand on the click and the verdict', async () => {
+      const ok = await post({ ohneStand: { grund: 'Konzeptbild' } });
+      expect(ok.statusCode).toBe(200);
+      const id = ok.json().data.id as string;
+      h.store.append({
+        task: T1,
+        station: 'urteil',
+        text: 'p1',
+        ref: id,
+        urteil: { punkt: 'p1', wert: 'ok' },
+        klick: { quelle: 'browser-ui' },
+      } as never);
+      h.store.append({
+        task: T1,
+        station: 'abnahme',
+        text: 'ok',
+        anfrageId: id,
+        klick: { quelle: 'browser-ui' },
+      } as never);
+      const d = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+      const abnahme = d.flow.nodes.find(
+        (n: { station: string; autor?: unknown }) => n.station === 'abnahme' && !n.autor
+      );
+      expect(abnahme.stand).toEqual({ ohneStand: 'Konzeptbild' });
+      const anfrage = d.flow.nodes.find((n: { station: string }) => n.station === 'anfrage' || n.station === 'abnahme');
+      expect(JSON.stringify(d.flow)).toContain('"stand":{"ohneStand":"Konzeptbild"}');
+      expect(anfrage).toBeTruthy();
+    });
+    it('an OLD request (written straight into the store, no commit, no ohneStand) reads as "Stand unklar" (stand null) and a click without anfrageId too', async () => {
+      const alt = h.store.append({
+        task: T1,
+        station: 'anfrage',
+        text: 'alt',
+        autor: { session: AGENT, name: 'welt-w2' },
+        anfrage: { aenderung: 'Alt', frage: 'Passt alt?', pruefpunkte: [{ id: 'p1', text: 'Passt alt?' }] },
+      } as never);
+      h.store.append({ task: T1, station: 'abnahme', text: 'ok', klick: { quelle: 'browser-ui' } } as never);
+      const d = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+      const knoten = d.flow.nodes.filter(
+        (n: { station: string; autor?: unknown }) => n.station === 'abnahme' && !n.autor
+      );
+      for (const n of knoten) expect(n.stand ?? null).toBeNull();
+      expect(alt).toBeTruthy();
+    });
   });
 });

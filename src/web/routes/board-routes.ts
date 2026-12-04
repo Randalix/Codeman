@@ -54,6 +54,7 @@ import {
   MAX_PRUEFPUNKTE,
   normalizePruefpunkte,
   normalizeCommit,
+  normalizeOhneStand,
   normalizeStand,
   helferNameOk,
   helferVon,
@@ -96,8 +97,17 @@ import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
 import { startPunkte } from '../../board/board-punkte.js';
 import type { WegStore } from '../../board/board-wege.js';
 import type { OrdnungStore } from '../../board/board-ordnung.js';
-import { deriveKarte } from '../../board/board-karte.js';
+import { deriveKarte, istGeloescht } from '../../board/board-karte.js';
 import { commitZeile, pruefZeit } from '../../board/board-commit.js';
+
+/**
+ * Pflicht-Stand (BK 42641594): a NEW approval request has exactly one of `commit` (the state the agent's git named) and `ohneStand`
+ * (`{ grund }`, for something without code). The words name BOTH ways, as the CLI spells them.
+ */
+export const STAND_PFLICHT_FEHLER =
+  'a new approval request needs its state: give `--sha <stand>` (the commit, from `git rev-parse --short HEAD` in your working tree; `--commit` works too) or, for something without code (concept pictures, plans), `--ohne-stand "<Grund>"`';
+export const STAND_BEIDES_FEHLER =
+  'commit and ohneStand exclude each other: give `--sha <stand>` or `--ohne-stand "<Grund>"`, not both';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
 import { sessionWaits } from '../session-wait-registry.js';
@@ -125,6 +135,7 @@ import { MsLookStore } from '../../board/board-ms-look.js';
 import { MsKommentarStore } from '../../board/board-ms-kommentar.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { registerBoardLevelkarteRoutes } from './board-levelkarte-routes.js';
+import { registerBoardVerlaufRoute } from './board-fuerdich-verlauf-routes.js';
 import { registerBoardEntscheidRoutes } from './board-entscheid-routes.js';
 import { registerBoardPunkteRoutes } from './board-punkte-routes.js';
 import type { PunktStore } from '../../board/board-punkte.js';
@@ -347,6 +358,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
 
   // S2c: the timeline "Heute" (dev, device, Joe): read only, from the cards `GET /api/board` lists, at most 200, newest on top.
   app.get('/api/board/heute', async () => ({ success: true, data: await deps.service.heute() }));
+
+  // The "Verlauf" of "Für dich": every past decision, approval and verdict, read only (board-fuerdich-verlauf.ts).
+  registerBoardVerlaufRoute(app, deps.service);
 
   app.get('/api/board/:task', async (req, reply): Promise<ApiResponse<BoardDetail>> => {
     const { task } = req.params as { task: string };
@@ -590,6 +604,15 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       if ('error' in c) fehler.push(c.error);
       else commitZeileText = commitZeile(c, pruefZeit(c.geprueftAm));
     }
+    // Pflicht-Stand: the preview refuses what the real request would refuse.
+    if (body.ohneStand !== undefined) {
+      const o = normalizeOhneStand(body.ohneStand);
+      if ('error' in o) fehler.push(o.error);
+      else {
+        commitZeileText = commitZeile(null, '', o);
+        if (body.commit !== undefined) fehler.push(STAND_BEIDES_FEHLER);
+      }
+    } else if (body.commit === undefined) fehler.push(STAND_PFLICHT_FEHLER);
     const pfade = refs.map((r) => r.pfad);
     const genannt = new Set(punkte.flatMap((x) => x.dateien));
     for (const d of genannt) if (!pfade.includes(d)) fehler.push(`Prüfpunkt nennt ${d}, das nicht in der Anfrage ist`);
@@ -644,6 +667,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       pruefpunkte?: unknown;
       vorschau?: unknown;
       commit?: unknown;
+      ohneStand?: unknown;
     };
     if (body.vorschau === true) return vorschauAnfrage(typed, from, body, reply);
     const aenderung = typeof body.aenderung === 'string' ? body.aenderung.trim() : body.aenderung;
@@ -712,6 +736,24 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         return createErrorResponse(ApiErrorCode.INVALID_INPUT, c.error);
       }
       commit = c;
+    }
+    // Pflicht-Stand: exactly one of the commit and the reason (checked in form; the board never reads git).
+    let ohneStand: { grund: string } | undefined;
+    if (body.ohneStand !== undefined) {
+      const o = normalizeOhneStand(body.ohneStand);
+      if ('error' in o) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, o.error);
+      }
+      ohneStand = o;
+    }
+    if (commit && ohneStand) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, STAND_BEIDES_FEHLER);
+    }
+    if (!commit && !ohneStand) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, STAND_PFLICHT_FEHLER);
     }
     const pruefpunkte = p;
     if (!Array.isArray(body.refs)) {
@@ -783,6 +825,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
           ...(tc.teile ? { teile: tc.teile } : {}),
           pruefpunkte,
           ...(commit ? { commit } : {}),
+          ...(ohneStand ? { ohneStand } : {}),
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {
@@ -2168,15 +2211,25 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     const { task: typed, id } = req.params as { task: string; id: string };
     const snap = await deps.service.snapshot();
     const r = deps.service.resolve(typed, snap);
-    if (!('task' in r)) {
+    // A DELETED card is gone from `resolve`, its copies are not (the "Verlauf" shows them): the FULL id of a deleted card in the store is
+    // accepted here, GET only, and only for copies an entry of that card refers to. No prefix: a short id never finds a deleted card.
+    let eintraege: readonly BoardEntry[];
+    if ('task' in r) {
+      // The card's entries with an accepted draft's merged in: a copy made on the draft still shows.
+      eintraege = deps.service.entriesFor(r.task);
+    } else if (r.error === 'none' && UUID_RE.test(typed) && deps.store.tasks().includes(typed)) {
+      const es = deps.store.read(typed);
+      if (!istGeloescht(es)) {
+        reply.code(404);
+        return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such copy');
+      }
+      eintraege = es;
+    } else {
       const e = resolveError(r);
       reply.code(e.code);
       return e.body;
     }
-    // The card's entries with an accepted draft's merged in: a copy made on the draft still shows.
-    const own = deps.service
-      .entriesFor(r.task)
-      .find((e) => (e.refs ?? []).some((x) => x.art === 'datei' && x.kopie?.id === id));
+    const own = eintraege.find((e) => (e.refs ?? []).some((x) => x.art === 'datei' && x.kopie?.id === id));
     const ref = own?.refs.find((x) => x.art === 'datei' && x.kopie?.id === id);
     const kopie = ref?.art === 'datei' ? ref.kopie : undefined;
     let path = '';

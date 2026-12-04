@@ -17,6 +17,16 @@ import { deriveDecisions, gehandeltNach, openDecisions, type BoardEntscheidung }
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { NO_FLOW_STATION_SET, SLOT_STATION, UUID_RE, helferVon } from './board-store.js';
 import { heuteEintraege, type HeuteEintrag } from './board-heute.js';
+import { createHash } from 'node:crypto';
+import {
+  vergleicheEreignisse,
+  vergleicheVerlauf,
+  verlaufEreignisse,
+  verlaufZeilen,
+  type VerlaufEreignis,
+  type VerlaufKarte,
+  type VerlaufZeile,
+} from './board-fuerdich-verlauf.js';
 import { tagesanfang } from './board-zeit.js';
 import { foldSlots, slotAnzeige, slotsDesTages, type SlotAnsicht } from './board-slot.js';
 import { IMPORT_SESSION, deriveComments, openComments, type BoardKommentar } from './board-comments.js';
@@ -755,6 +765,85 @@ export class BoardService {
       .filter((c) => !istErledigtTw(c))
       .map((c) => ({ task: c.task, titel: c.titelJoe?.text ?? c.title, entries: this.store.read(c.task) }));
     return { von: new Date(ab).toISOString(), eintraege: heuteEintraege(karten, jetzt) };
+  }
+
+  /** K4: the rows of the "Verlauf" of one project, kept with a fingerprint; ONE entry per project, replaced on the next read. */
+  private readonly verlaufMerk = new Map<
+    string,
+    { fp: string; zeilen: VerlaufZeile[]; ereignisse: VerlaufEreignis[] }
+  >();
+  /** How often the rows were really built (tests). */
+  verlaufBauten = 0;
+
+  /**
+   * "Verlauf" of "Für dich": every decision, approval and verdict of a project's cards, newest first (board-fuerdich-verlauf.ts), the cards
+   * Joe deleted included. Read only. The result is kept per project under a fingerprint over the card files (size and mtime), the title and
+   * the department of every card: a new entry, a rename or a move shows on the next read, and nothing grows with the filters asked.
+   */
+  async verlaufVon(projekt: string): Promise<VerlaufZeile[]> {
+    return (await this.verlaufVonProjekte([projekt])).get(projekt) ?? [];
+  }
+
+  /** The same for several projects of ONE request: the cards and the deleted cards are read once, not once per project (K5). */
+  async verlaufVonProjekte(projekte: readonly string[]): Promise<Map<string, VerlaufZeile[]>> {
+    const e = await this.verlaufErgebnis(projekte);
+    return new Map([...e].map(([p, v]) => [p, v.zeilen]));
+  }
+
+  /**
+   * Every Joe event of the given projects, oldest first (the export form and `board ereignis`): the SAME remembered result as the rows of the
+   * page (one entry per project under one fingerprint), so neither a search by id nor an export reads the protocols again per call.
+   */
+  async ereignisseVonProjekte(projekte: readonly string[]): Promise<VerlaufEreignis[]> {
+    const e = await this.verlaufErgebnis(projekte);
+    const alle = [...e.values()].flatMap((v) => v.ereignisse);
+    return projekte.length > 1 ? alle.sort(vergleicheEreignisse) : alle;
+  }
+
+  private async verlaufErgebnis(
+    projekte: readonly string[]
+  ): Promise<Map<string, { zeilen: VerlaufZeile[]; ereignisse: VerlaufEreignis[] }>> {
+    const { cards: all } = await this.allCards();
+    const bekannt = new Set<string>();
+    const proProjekt = new Map<string, Omit<VerlaufKarte, 'entries'>[]>(projekte.map((p) => [p, []]));
+    for (const c of all) {
+      bekannt.add(c.task);
+      proProjekt
+        .get(c.projekt)
+        ?.push({ task: c.task, projekt: c.projekt, titel: c.titelJoe?.text ?? c.title, abt: c.abt ?? null });
+    }
+    // A deleted card is gone from the lists, its lines are not: the Verlauf shows them, marked (Joe: "alle").
+    for (const t of this.store.tasks()) {
+      if (bekannt.has(t)) continue;
+      const entries = this.store.read(t);
+      if (!istGeloescht(entries)) continue;
+      const c = this.card(t, null, entries);
+      proProjekt
+        .get(c.projekt)
+        ?.push({ task: t, projekt: c.projekt, titel: c.titelJoe?.text ?? c.title, abt: c.abt ?? null });
+    }
+    const out = new Map<string, { zeilen: VerlaufZeile[]; ereignisse: VerlaufEreignis[] }>();
+    for (const [projekt, karten] of proProjekt) out.set(projekt, this.verlaufProjekt(projekt, karten));
+    return out;
+  }
+
+  private verlaufProjekt(
+    projekt: string,
+    karten: Omit<VerlaufKarte, 'entries'>[]
+  ): { zeilen: VerlaufZeile[]; ereignisse: VerlaufEreignis[] } {
+    karten.sort((a, b) => (a.task < b.task ? -1 : 1));
+    const h = createHash('sha256');
+    for (const k of karten) h.update(`${k.task}\0${this.store.dateiStand(k.task)}\0${k.titel}\0${k.abt ?? ''}\n`);
+    const fp = h.digest('hex');
+    const hit = this.verlaufMerk.get(projekt);
+    if (hit?.fp === fp) return hit;
+    this.verlaufBauten++;
+    const mitProtokoll = karten.map((k) => ({ ...k, entries: this.store.read(k.task) }));
+    const zeilen = mitProtokoll.flatMap((k) => verlaufZeilen(k)).sort(vergleicheVerlauf);
+    const ereignisse = mitProtokoll.flatMap((k) => verlaufEreignisse(k)).sort(vergleicheEreignisse);
+    const neu = { fp, zeilen, ereignisse };
+    this.verlaufMerk.set(projekt, neu);
+    return neu;
   }
 
   /** The finished imported Taskwarrior cards of one project, newest first (the collapsed list opened). */

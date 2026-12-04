@@ -1,8 +1,8 @@
 /**
  * @fileoverview Board default ON (Joe's rule "feature switches default on"): `isBoardEnabled()` is true unless `codeman-board-enabled`
  * is '0'; no entry, '1' and blocked storage are on. The header button and the settings chip follow; the hint at the chip ("opened via
- * /board; off on this device") shows only for an explicit '0'. `setBoardEnabled` still writes '1' / '0'. Phones: the header button stays
- * off the phone header (mobile.css), /board and push open the board all the same.
+ * /board; off on this device") shows only for an explicit '0'. `setBoardEnabled` still writes '1' / '0'. Phones (Q1 (9), variant c): the
+ * header button follows the same switch, no phone rule hides it.
  */
 import { describe, expect, it } from 'vitest';
 import { JSDOM } from 'jsdom';
@@ -104,8 +104,30 @@ describe('the chip and its saved value', () => {
 });
 
 describe('phones', () => {
-  it('mobile.css hides the header button on phones (the board opens via /board and push all the same)', () => {
-    expect(pub('mobile.css')).toMatch(/\.btn-icon-header\.btn-problem-board,/);
+  it('mobile.css has NO rule for the header button (Q1 (9), variant c: it is shown on phones while the board is on)', () => {
+    expect(pub('mobile.css')).not.toMatch(/btn-problem-board/);
+  });
+  it('on a phone width the button follows the switch like anywhere: no entry and "1" shown, "0" hidden, a change in the settings applies at once', () => {
+    for (const [eintrag, an] of [
+      [undefined, true],
+      ['1', true],
+      ['0', false],
+    ] as const) {
+      const { win, app, knopf } = boot({ eintrag });
+      Object.defineProperty(win, 'innerWidth', { value: 360, configurable: true });
+      win.matchMedia = (q: string) => ({
+        matches: /max-width:\s*(\d+)px/.test(q) ? 360 <= Number(/max-width:\s*(\d+)px/.exec(q)![1]) : false,
+      });
+      app.applyBoardVisibility();
+      expect(sichtbar(knopf()), String(eintrag)).toBe(an);
+    }
+    const { app, knopf } = boot({ eintrag: '0' });
+    app.applyBoardVisibility();
+    expect(sichtbar(knopf())).toBe(false);
+    app.setBoardEnabled(true);
+    expect(sichtbar(knopf())).toBe(true);
+    app.setBoardEnabled(false);
+    expect(sichtbar(knopf())).toBe(false);
   });
   it('the board file names the default ON (no stale "default OFF")', () => {
     const k = pub('board-ui.js').slice(0, 1400);

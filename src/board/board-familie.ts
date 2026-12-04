@@ -15,7 +15,7 @@
 import type { MiniProfil } from './board-strassenprofile.js';
 import type { Baum, BaumKnoten } from './board-baum.js';
 import type { MsInfoEntry } from './board-ms-info.js';
-import { namedKopie } from './board-ms-info.js';
+import { feldWert, namedKopie } from './board-ms-info.js';
 import type { LookStand } from './board-ms-look.js';
 
 /** The most members one family answer carries. */
@@ -109,7 +109,7 @@ export function feldAktuell(entries: readonly MsInfoEntry[], feld: string): stri
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (Object.prototype.hasOwnProperty.call(e.felder, feld)) {
-      const w = e.felder[feld];
+      const w = feldWert(e, feld);
       return typeof w === 'string' && w.trim() ? w : null;
     }
   }

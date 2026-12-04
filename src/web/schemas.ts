@@ -25,7 +25,7 @@ import { MIN_MATCH_LENGTH, MAX_MATCH_LENGTH } from '../config/agent-wait.js';
 import { MAX_WAKE_MACS } from '../config/remote-wake-limits.js';
 import { MAX_INPUT_LENGTH } from '../config/terminal-limits.js';
 import { AGENT_API_URL_PATTERN } from '../remote-agent-cli.js';
-import { MAX_MESSAGE_BYTES } from './agent-inbox.js';
+import { INBOX_TEXT_MAX_CHARS } from './agent-inbox.js';
 import { enabledCliIds, enabledClis } from '../config/cli-registry/registry.js';
 import type { SessionMode } from '../types.js';
 import { isAdvisorModel } from '../types/session.js';
@@ -2057,10 +2057,7 @@ export const SessionWaitOutputQuerySchema = z.object({
  */
 export const InboxPostSchema = z
   .object({
-    text: z
-      .string()
-      .min(1, 'text must not be empty')
-      .max(4 * MAX_MESSAGE_BYTES),
+    text: z.string().min(1, 'text must not be empty').max(INBOX_TEXT_MAX_CHARS),
     /** Downstream: false stores only, never types a nudge into the receiver (web/inbox-nudger). */
     nudge: z.boolean().optional(),
     /** Downstream: true = posting to the coordinator on purpose, no routing hint (web/inbox-routing). */

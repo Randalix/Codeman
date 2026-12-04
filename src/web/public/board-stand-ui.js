@@ -177,13 +177,15 @@ function boardAmpelEl(ampel) {
 /**
  * The state an approval request hangs on (C2): "Stand: abc1234 (branch, repo) · in dev: ja | nein | unbekannt (vom Agenten
  * geprüft, <Zeit>)" - the same words as the server's commitZeile (board-commit.ts); the time of the check is always there ("in dev:
- * ja" never stands without it), "nein" is yellow, a click on the short sha copies the full one. No commit: "ohne Commit", grey.
+ * ja" never stands without it), "nein" is yellow, a click on the short sha copies the full one. No commit: "Stand unklar" (an old
+ * request, grey), or with `ohneStand` ("kein Code-Stand: <Grund>", the reason as text only).
  */
-function boardCommitEl(c) {
+function boardCommitEl(c, ohneStand) {
   const p = boardEl('p', 'pb-commit');
   if (!c || !c.sha) {
     p.classList.add('ohne');
-    p.textContent = 'ohne Commit';
+    p.textContent =
+      ohneStand && typeof ohneStand.grund === 'string' ? `kein Code-Stand: ${ohneStand.grund}` : 'Stand unklar';
     return p;
   }
   const kurz = boardEl('button', 'pb-commit-sha', c.sha.slice(0, 7));

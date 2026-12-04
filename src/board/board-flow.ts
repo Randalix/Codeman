@@ -14,6 +14,7 @@
  * card shows it as a badge, DISPLAY ONLY until the app's protection on Albus is verified.
  */
 
+import { standVonAnfrage, standZuAnfrageId, type AnfrageStand } from './board-anfrage-stand.js';
 import {
   NO_FLOW_STATION_SET,
   type BoardAnfrage,
@@ -68,6 +69,11 @@ export interface FlowNode {
   wartetAufAnfrage?: boolean;
   /** A decision: the request it answered. */
   anfrageId?: string;
+  /**
+   * Pflicht-Stand (read, never stored): the state the request this click answers hangs on, through `anfrageId` (board-anfrage-stand.ts):
+   * the commit, `{ ohneStand }`, or null = "Stand unklar" (an old click without the id, or a request without a state). Click nodes only.
+   */
+  stand?: AnfrageStand;
   /** A rework (`nachbessern`): whose words the reason is; a line without the field counts as `joe` (Kleinpaket A). */
   grundQuelle?: 'joe' | 'pruefpunkte';
   /** An approval request's check points with Joe's newest verdict each (vertrag-pruefpunkte §2). */
@@ -85,6 +91,8 @@ export interface FlowPruefpunkt {
     text?: string;
     quelle?: 'browser-ui' | 'api';
     weg?: 'domain' | 'lokal';
+    /** The state of the request the point belongs to (same format as a click node's `stand`). */
+    stand?: AnfrageStand;
   };
 }
 
@@ -191,6 +199,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
           wert: e.urteil.wert,
           ...(e.urteil.text ? { text: e.urteil.text } : {}),
           ...(e.klick ? { quelle: e.klick.quelle, ...(e.klick.weg ? { weg: e.klick.weg } : {}) } : {}),
+          stand: standVonAnfrage(req?.anfrage),
         };
       continue;
     }
@@ -308,6 +317,8 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
         if (e.klick.weg) node.klickWeg = e.klick.weg;
       }
       if (e.anfrageId) node.anfrageId = e.anfrageId;
+      // Pflicht-Stand: through the id, never "the request before it" (an old click without the id is null: "Stand unklar").
+      node.stand = standZuAnfrageId(entries, e.anfrageId);
       if (e.station === 'nachbessern') node.grundQuelle = e.grundQuelle ?? 'joe';
       nodes.push(node);
       openReq = null;

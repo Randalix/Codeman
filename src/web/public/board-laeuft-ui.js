@@ -181,7 +181,9 @@ Object.assign(CodemanApp.prototype, {
         ? this._boardLaeuftPlaeneEl()
         : a.art === 'heute' && this._boardHeuteEl
           ? this._boardHeuteEl(a)
-          : this._boardLaeuftKarteEl(a);
+          : a.art === 'verlauf' && this._boardVerlaufEl
+            ? this._boardVerlaufEl()
+            : this._boardLaeuftKarteEl(a);
   },
 
   _boardLaeuftZurueckKnopf() {

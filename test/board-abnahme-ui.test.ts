@@ -66,7 +66,7 @@ const DATEN = () => ({
   spalten: [{ pruefpunkt: 'look' }, { pruefpunkt: 'glow' }],
   zahlen: { abgenommen: 1, kandidat: 1, offen: 1 },
   lookStufe: true,
-  hinweise: { fremdeKinder: [], ohnePruefpunkte: [], spaltenGekappt: 0 },
+  hinweise: { fremdeKinder: [], ohnePruefpunkte: [], spaltenGekappt: [] },
   zeilen: [
     {
       auto: { key: 'au-sedan', name: 'Sedan' },
@@ -271,13 +271,13 @@ describe('notes and the phone', () => {
     d.hinweise = {
       fremdeKinder: [{ auto: 'au-jeep', key: 'lose-glow' }] as never,
       ohnePruefpunkte: [{ key: 'au-panzer', name: 'Panzer' }] as never,
-      spaltenGekappt: 3,
+      spaltenGekappt: ['s12', 's13', 's14'],
     };
     const t = [...mitDaten(d).sec.querySelectorAll('.pb-abn-hinweis')].map((e) => e.textContent);
     expect(t).toEqual([
       'ohne Prüfpunkte: Panzer',
       'kein Prüfpunkt-Schlüssel (nicht als Spalte gezählt): lose-glow',
-      '3 weitere Spalten werden nicht gezeigt.',
+      'Nicht gezeigt (mehr als 12 Spalten): s12, s13, s14',
     ]);
   });
   it('no rows: "Noch keine Prüfpunkte angelegt."', () => {

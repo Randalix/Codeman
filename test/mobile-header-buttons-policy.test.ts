@@ -34,7 +34,9 @@ const PHONE_WIDTH = 393;
 // Its per-device setting still defaults off on a handheld. With the blanket phone
 // hide gone, that default and the startup hide are the whole lock, so both are
 // pinned below ("File Viewer on a phone: off until it is switched on").
-const MOBILE_VISIBLE_ALLOWLIST = new Set<string>(['btn-file-viewer']);
+// The Plan Board button (Q1 (9), variant c, Joe's question d03a652f, Board default ON): shown on a phone exactly while the board is on,
+// as it was before the default change; only an explicit off ('0', class `btn-problem-board--hidden`) hides it, on desktop and phone alike.
+const MOBILE_VISIBLE_ALLOWLIST = new Set<string>(['btn-file-viewer', 'btn-problem-board']);
 
 // Buttons we expect to STAY hidden on phones — an explicit lock so a future edit
 // that removes a hide rule fails loudly (not silently). The attachments button is
@@ -42,14 +44,7 @@ const MOBILE_VISIBLE_ALLOWLIST = new Set<string>(['btn-file-viewer']);
 // it's excluded from the default-visible enumeration rather than mobile-hidden.
 // The edit history button is opt-in the same way, but it IS here: its panel is
 // desktop-sized, so it stays off phones even when the setting is on.
-// The Plan Board button is default ON since the board default change: it is locked off the phone header here (W1, variant a).
-const KNOWN_PHONE_HIDDEN = [
-  'btn-settings',
-  'btn-lifecycle-log',
-  'btn-session-manager',
-  'btn-edit-history',
-  'btn-problem-board',
-];
+const KNOWN_PHONE_HIDDEN = ['btn-settings', 'btn-lifecycle-log', 'btn-session-manager', 'btn-edit-history'];
 
 function attrOf(openTag: string, name: string): string {
   const m = openTag.match(new RegExp(`${name}="([^"]*)"`));
@@ -276,29 +271,27 @@ describe('Phone home button tap target (static guard)', () => {
     expect(phoneHeaderHeight, '--header-height must be redefined for phones in mobile.css').toBe('44px');
   });
 
-  // Board default ON (K4): the button keeps `btn-problem-board--hidden` in the markup, so the enumeration above skips it; the lock list
-  // and this test keep the phone rule from falling away silently.
-  it('the Plan Board button: locked off the phone header, also once the script removes `--hidden` (no entry or "1")', () => {
-    expect(KNOWN_PHONE_HIDDEN).toContain('btn-problem-board');
+  // Q1 (9), variant c: the Plan Board button is on the phone header while the board is on. The markup keeps `btn-problem-board--hidden`
+  // (the script removes it), so the enumeration above skips it: this test holds the rule instead. The real-browser proof of the room at
+  // 360 px is test/mobile/header-buttons.test.ts (`npm run test:mobile`).
+  it('the Plan Board button: no phone rule hides it, it is on the visible allowlist, and only its own `--hidden` marker (board off) hides it', () => {
+    expect(MOBILE_VISIBLE_ALLOWLIST.has('btn-problem-board')).toBe(true);
+    expect(KNOWN_PHONE_HIDDEN).not.toContain('btn-problem-board');
+    expect(loadPhoneHiddenClasses().has('btn-problem-board')).toBe(false);
     const html = readFileSync(join(PUBLIC, 'index.html'), 'utf-8');
     const tag = html.match(/<button\b[^>]*id="problemBoardBtn"[^>]*>/)![0];
     const klassen = attrOf(tag, 'class').split(/\s+/).filter(Boolean);
     expect(klassen).toContain('btn-problem-board--hidden');
-    // What the button looks like when the board is on: the same classes without the marker.
-    const an = klassen.filter((c) => !c.endsWith('--hidden'));
-    const unterscheidend = an.filter((c) => c.startsWith('btn-') && c !== 'btn-icon-header' && c !== 'btn-sm');
-    expect(unterscheidend).toEqual(['btn-problem-board']);
-    expect(loadPhoneHiddenClasses().has('btn-problem-board')).toBe(true);
-    // The rule is on the button's own class, not on the `--hidden` marker.
     const css = readFileSync(join(PUBLIC, 'mobile.css'), 'utf-8');
-    let regel = '';
     postcss.parse(css).walkAtRules('media', (atRule) => {
       if (!appliesToPhone(atRule.params)) return;
       atRule.walkRules((r) => {
-        if (/\.btn-problem-board(?![-\w])/.test(r.selector)) regel = r.selector;
+        expect(r.selector, 'a phone rule that names the board button').not.toMatch(/\.btn-problem-board(?![-\w])/);
       });
     });
-    expect(regel).toMatch(/\.btn-icon-header\.btn-problem-board(?![-\w])/);
-    expect(regel).not.toContain('--hidden');
+    // The off state is the same class on every device: its rule is not inside a phone-only query.
+    expect(readFileSync(join(PUBLIC, 'styles.css'), 'utf-8')).toMatch(
+      /\.btn-problem-board--hidden\s*\{[^}]*display:\s*none/
+    );
   });
 });

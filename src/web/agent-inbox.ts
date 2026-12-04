@@ -22,6 +22,11 @@
  *   accessor sweeps the inbox it touches, `summary()` and `snapshot()` sweep all.
  * - **No IO, no `Session` import.** Persistence (`agent-inbox-persistence.ts`) hooks
  *   `onChange`; long-poll waiters live in `session-wait-registry.ts`.
+ * - **Every post is announced, nothing else is.** `onPost` listeners (the archive,
+ *   `agent-inbox-archiv.ts`) hear every post that was ACCEPTED and every one that was
+ *   REFUSED for a full inbox or a message that was too large (marked `rejected`), once
+ *   and in post order. Ack, expiry, clear, drop and restore announce nothing. A
+ *   listener that throws never breaks a post.
  *
  * @consumedby web/routes/inbox-routes, web/agent-inbox-persistence, web/server
  * @module web/agent-inbox
@@ -37,6 +42,15 @@ export const MAX_MESSAGES_PER_INBOX = 200;
 export const MAX_MESSAGE_BYTES = 16_384;
 /** UTF-8 bytes of message text one inbox holds before posts are refused. */
 export const MAX_INBOX_BYTES = 512 * 1024;
+/** The most characters the post route's schema lets through (a UTF-8 character is up to 4 bytes, so 4 x the byte limit is its ceiling). */
+export const INBOX_TEXT_MAX_CHARS = 4 * MAX_MESSAGE_BYTES;
+/**
+ * The body limit of the post route (`POST /api/sessions/:id/inbox`), derived from the schema in this ONE place: the longest valid text, every
+ * character JSON-escaped to six bytes (a control character such as ESC is `\u001b`), plus the rest of the body (`nudge`, `direct`, braces).
+ * A bigger body is refused by Fastify with 413 before anything reaches the mailbox or the archive. The archive's longest line is derived from
+ * this too (`MAX_ARCHIV_ZEILE`).
+ */
+export const INBOX_POST_BODY_LIMIT = 6 * INBOX_TEXT_MAX_CHARS + 4096;
 /** A message older than this is gone, read or not (same span as the approvals inbox). */
 export const MESSAGE_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -90,6 +104,24 @@ export interface InboxReadResult {
   unseen: number;
 }
 
+/** What an `onPost` listener hears about one post (downstream: the archive, Joe 04.12.). */
+export interface PostEvent {
+  /** The stored message's id; for a refused post a fresh id (it was never stored). */
+  id: string;
+  /** The receiving session. */
+  to: string;
+  /** The resolved sender's session id, or null (the user). */
+  from: string | null;
+  text: string;
+  /** Epoch ms. */
+  createdAt: number;
+  quiet: boolean;
+  /** Set when the post was refused: the message did NOT arrive. */
+  rejected?: 'message-too-large' | 'inbox-full-count' | 'inbox-full-bytes';
+  /** UTF-8 bytes of `text`. */
+  bytes: number;
+}
+
 export type PostResult =
   | { ok: true; message: InboxMessage; pending: number; unseen: number }
   | { ok: false; reason: 'empty' | 'message-too-large' | 'inbox-full-count' | 'inbox-full-bytes' };
@@ -125,12 +157,16 @@ export class AgentInbox {
   post(sessionId: string, from: string | null, text: string, options: PostOptions = {}): PostResult {
     if (text.length === 0) return { ok: false, reason: 'empty' };
     const bytes = Buffer.byteLength(text, 'utf8');
-    if (bytes > MAX_MESSAGE_BYTES) return { ok: false, reason: 'message-too-large' };
+    if (bytes > MAX_MESSAGE_BYTES) {
+      this.announce(sessionId, from, text, bytes, options, 'message-too-large');
+      return { ok: false, reason: 'message-too-large' };
+    }
     // Downstream: the stale status line goes first, so it frees its room in a full inbox.
     // A post refused after that still changed the store: tell the snapshot.
     const withdrew = options.replaceQuiet && from !== null ? this.removeUnseenQuiet(sessionId, from) : 0;
     const refuse = (reason: 'inbox-full-count' | 'inbox-full-bytes'): PostResult => {
       if (withdrew > 0) this.onChange?.();
+      this.announce(sessionId, from, text, bytes, options, reason);
       return { ok: false, reason };
     };
     const queue = this.live(sessionId);
@@ -141,7 +177,48 @@ export class AgentInbox {
     queue.push(stored);
     this.inboxes.set(sessionId, queue);
     this.onChange?.();
+    this.announce(sessionId, from, text, bytes, options, undefined, stored);
     return { ok: true, message: view(stored), pending: queue.length, unseen: countUnseen(queue) };
+  }
+
+  private readonly postListeners = new Set<(e: PostEvent) => void>();
+
+  /**
+   * Hear every post (accepted, or refused for a full inbox / a too-large message), once, in post order. Not called for ack, expiry,
+   * clear, drop or restore. Returns an unsubscribe. A listener that throws never breaks a post.
+   */
+  onPost(fn: (e: PostEvent) => void): () => void {
+    this.postListeners.add(fn);
+    return () => this.postListeners.delete(fn);
+  }
+
+  private announce(
+    to: string,
+    from: string | null,
+    text: string,
+    bytes: number,
+    options: PostOptions,
+    rejected?: PostEvent['rejected'],
+    stored?: StoredMessage
+  ): void {
+    if (this.postListeners.size === 0) return;
+    const e: PostEvent = {
+      id: stored?.id ?? randomUUID(),
+      to,
+      from,
+      text,
+      createdAt: stored?.createdAt ?? this.now(),
+      quiet: !!options.quiet,
+      bytes,
+      ...(rejected ? { rejected } : {}),
+    };
+    for (const fn of this.postListeners) {
+      try {
+        fn(e);
+      } catch {
+        /* a listener never breaks a post */
+      }
+    }
   }
 
   /**
@@ -356,6 +433,7 @@ export class AgentInbox {
   resetForTests(): void {
     this.inboxes.clear();
     this.onChange = undefined;
+    this.postListeners.clear();
   }
 
   /** The inbox with expired messages swept out (fires `onChange` when it swept any). */

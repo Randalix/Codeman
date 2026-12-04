@@ -10,7 +10,7 @@
  * version, so the state falls back by itself.
  */
 
-import type { MsInfoEntry } from './board-ms-info.js';
+import { feldWert, type MsInfoEntry } from './board-ms-info.js';
 
 export type TextStand = 'entwurf' | 'luecke' | 'joe_ok';
 
@@ -24,7 +24,8 @@ export function fassungOf(entries: readonly MsInfoEntry[]): string | null {
 export function aktuelleFelder(entries: readonly MsInfoEntry[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (const e of entries) {
-    for (const [k, v] of Object.entries(e.felder)) {
+    for (const k of Object.keys(e.felder)) {
+      const v = feldWert(e, k);
       if (v) out[k] = v;
       else delete out[k];
     }

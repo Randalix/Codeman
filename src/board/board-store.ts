@@ -328,14 +328,20 @@ export interface BoardAnfrage {
   teile?: BoardTeil[];
   /** What Joe checks in the play test (`--pruef`), ids p1… given by the server (vertrag-pruefpunkte §2). */
   pruefpunkte?: BoardPruefpunkt[];
-  /** C2: the state the request hangs on, as the agent's own git said it; absent = "ohne Commit". */
+  /** C2: the state the request hangs on, as the agent's own git said it. */
   commit?: AnfrageCommit;
+  /**
+   * Pflicht-Stand: a request for something without code (concept pictures, plans) says so instead of a commit: `{ grund }`, one line.
+   * A NEW request has exactly one of `commit` and `ohneStand` (the route refuses anything else); a stored old one may have neither
+   * ("Stand unklar"). An older reader drops this field and shows the request without a state.
+   */
+  ohneStand?: { grund: string };
 }
 
 /**
  * The state an approval request hangs on (C2, `board abnahme --commit`): what the agent's own `git` said where it ran. The board
  * never starts git: every field is the agent's statement, with the time it checked (`geprueftAm`); `inDev` null = unknown (no
- * dev branch found). Optional: a request without it is "ohne Commit".
+ * dev branch found). Optional on an OLD request ("Stand unklar"); a new one has this or `ohneStand`.
  */
 export interface AnfrageCommit {
   /** The full commit id (40 lowercase hex). */
@@ -527,6 +533,18 @@ export function normalizeTeile(raw: unknown): BoardTeil[] | { error: string } {
   return out;
 }
 
+export const MAX_OHNE_STAND_GRUND = 200;
+
+/** The reason a request has no code state: one line, 1-200 characters, no control characters (`textProblem` like the other fields). */
+export function normalizeOhneStand(raw: unknown): { grund: string } | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'ohneStand must be an object { grund }' };
+  const g = (raw as Record<string, unknown>).grund;
+  const why = textProblem(g, MAX_OHNE_STAND_GRUND, 'ohneStand.grund');
+  if (why) return { error: why };
+  if (/[\n\r\t]/.test(g as string)) return { error: 'ohneStand.grund must be one line' };
+  return { grund: (g as string).trim() };
+}
+
 function normalizeAnfrage(raw: unknown, strikt = true): BoardAnfrage | { error: string } {
   if (!raw || typeof raw !== 'object') return { error: 'anfrage must be an object' };
   const a = raw as Record<string, unknown>;
@@ -556,6 +574,15 @@ function normalizeAnfrage(raw: unknown, strikt = true): BoardAnfrage | { error: 
     const c = normalizeCommit(a.commit);
     if (!('error' in c)) out.commit = c;
     else if (strikt) return c;
+  }
+  // Pflicht-Stand: the reason a request has no code state. On writing a bad one is refused, and so are both at once; on reading what is
+  // valid stays (an old line has neither, a line carrying both keeps the commit as the state).
+  if (a.ohneStand !== undefined) {
+    const o = normalizeOhneStand(a.ohneStand);
+    if (!('error' in o)) {
+      if (strikt && out.commit) return { error: 'commit and ohneStand exclude each other: give one of them' };
+      out.ohneStand = o;
+    } else if (strikt) return o;
   }
   return out;
 }
@@ -1425,6 +1452,18 @@ export class BoardStore {
       return statSync(file).mtimeMs;
     } catch {
       return 0;
+    }
+  }
+
+  /** Size and mtime of a card's protocol file as one short text ('' when it has none): a cheap fingerprint without reading the file. */
+  dateiStand(task: string): string {
+    const file = this.fileOf(task);
+    if (!file) return '';
+    try {
+      const st = statSync(file);
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return '';
     }
   }
 

@@ -5842,3 +5842,98 @@ button.pb-agent-knopf {
     height: 120px;
   }
 }
+
+/* ── Verlauf in "Für dich": alle vergangenen Entscheidungen, nur lesend ── */
+.pb-vl-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pb-vl-suche {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 36px;
+}
+.pb-vl-abt {
+  min-height: 36px;
+  max-width: 100%;
+}
+.pb-vl-liste {
+  display: grid;
+  gap: 10px;
+}
+.pb-vl-zeile {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--pb-rule);
+  border-radius: 8px;
+  background: var(--pb-sheet);
+  overflow-wrap: anywhere;
+}
+.pb-vl-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.pb-vl-titel,
+.pb-vl-unter {
+  margin: 0;
+  font-size: 14px;
+}
+.pb-vl-frage,
+.pb-vl-worum,
+.pb-vl-grund,
+.pb-vl-ergebnis,
+.pb-vl-frueher,
+.pb-vl-zurueck,
+.pb-vl-aenderung {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.pb-vl-optionen,
+.pb-vl-pruef {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pb-vl-option,
+.pb-vl-urteil {
+  padding: 4px 8px;
+  border: 1px solid var(--pb-rule);
+  border-radius: 6px;
+}
+.pb-vl-option.gewaehlt,
+.pb-vl-anderes.gewaehlt {
+  border-color: var(--pb-accent);
+  background: var(--pb-wash, transparent);
+  font-weight: 600;
+}
+.pb-vl-anderes {
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--pb-rule);
+  border-radius: 6px;
+}
+.pb-vl-bilder {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pb-vl-bild {
+  max-width: 160px;
+  max-height: 120px;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.pb-vl-bilder .pb-teile-w {
+  max-width: 100%;
+}
+.pb-vl-mehr {
+  justify-self: start;
+  min-height: 40px;
+}

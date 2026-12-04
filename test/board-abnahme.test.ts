@@ -125,7 +125,7 @@ describe('rows and columns come from the keys', () => {
     for (let i = 0; i < 15; i++) viele.push(p(`au-x-s${i}`, `S${i}`, 'au-x'));
     const m = abnahmeMatrix({ bereich: 'autos', punkte: viele, look: ohneLook });
     expect(m.spalten).toHaveLength(12);
-    expect(m.hinweise.spaltenGekappt).toBe(3);
+    expect(m.hinweise.spaltenGekappt).toEqual(['s12', 's13', 's14']);
   });
   it('points of other areas are no rows; a parent that lies in another area makes the point a top point of its own area', () => {
     const m = abnahmeMatrix({

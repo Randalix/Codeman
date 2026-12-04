@@ -649,6 +649,8 @@ describe('agent board commands', () => {
       'antwort',
       'erledigt',
       'kommentar',
+      'verlauf', // Pflicht-Stand, Nachtrag 1/2
+      'ereignis', // Nachtrag 4
       'abnahme',
       'meilenstein-info',
       'entscheidung',
@@ -735,6 +737,8 @@ describe('agent board abnahme (ask Joe)', () => {
     frage: 'Sind die Ringe weg?',
     dateien: ['l6.png'],
     pruef: ['Sind die Ringe am Kegel weg?|l6.png'],
+    // Pflicht-Stand: a request names its state or says why it has none (no git needed here).
+    ohneStand: 'Test ohne Code',
     host: 'albus',
     cwd: '/work',
     fileExists: () => true,
@@ -809,6 +813,7 @@ describe('agent board abnahme (ask Joe)', () => {
       aenderung: 'Kegel ohne Ringe',
       frage: 'Sind die Ringe weg?',
       technik: 'commit a1b2c3d',
+      ohneStand: { grund: 'Test ohne Code' },
       pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [KOPIE.id] }],
       refs: [{ art: 'datei', host: 'albus', pfad: '/work/l6.png', kopie: KOPIE }],
     });
@@ -884,6 +889,7 @@ describe('agent board abnahme (ask Joe)', () => {
       vorschau: true,
       aenderung: 'Kegel ohne Ringe',
       frage: 'Sind die Ringe weg?',
+      ohneStand: { grund: 'Test ohne Code' },
       pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', dateien: ['/work/l6.png'] }],
       refs: [{ art: 'datei', host: 'albus', pfad: '/work/l6.png', typ: 'image/png' }],
     });
@@ -918,6 +924,7 @@ describe('abnahme/entscheidung: copies refused for an unknown card', () => {
         frage: 'Ist der Himmel jetzt dunkel?',
         dateien: ['/x/a.png'],
         pruef: ['Ist der Himmel dunkel?|/x/a.png'],
+        ohneStand: 'Test ohne Code',
         ...files,
       })
     ).toBe(BOARD_EXIT.unknown);

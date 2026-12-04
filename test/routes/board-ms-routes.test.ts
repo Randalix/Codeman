@@ -332,6 +332,7 @@ describe('milestone profiles (routes)', () => {
         aenderung: 'Strecken 6 bis 10 sind neu',
         frage: 'Passen die Strecken?',
         refs: [{ art: 'datei', host: 'albus', pfad: '/x/l6.png', kopie }],
+        ohneStand: { grund: 'Test ohne Code' },
         pruefpunkte: [{ text: 'Passen die Strecken?', bilder: [kopie.id] }],
         teile: [
           { name: 'L6', zustand: 'ok', bild: kopie.id, text: 'Hafen frei' },

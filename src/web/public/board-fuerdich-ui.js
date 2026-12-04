@@ -381,6 +381,8 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     // S2c: the timeline of today (board-heute-ui.js).
     if (this._boardHeuteKnopfEl) side.append(this._boardHeuteKnopfEl());
+    // The past: every decision, approval and verdict (board-verlauf-ui.js).
+    if (this._boardVerlaufKnopfEl) side.append(this._boardVerlaufKnopfEl());
     side.append(boardEl('h3', null, 'Wartet auf dich'));
     const stack = boardEl('div', 'pb-fuer-stack');
     q.forEach((c, i) => {
@@ -728,7 +730,7 @@ Object.assign(CodemanApp.prototype, {
         `Anfrage von ${c.owner?.name ?? 'dem Agenten'}. Merge main, Play und Löschen nur an der Konsole.`
       )
     );
-    if (typeof boardCommitEl === 'function') body.append(boardCommitEl(n.anfrage?.commit));
+    if (typeof boardCommitEl === 'function') body.append(boardCommitEl(n.anfrage?.commit, n.anfrage?.ohneStand));
     if (n.anfrage?.technik) body.append(boardEl('p', 'pb-technik', `Technik: ${n.anfrage.technik}`));
   },
 

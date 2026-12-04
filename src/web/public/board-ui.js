@@ -740,6 +740,7 @@ Object.assign(CodemanApp.prototype, {
     if (b.view === 'baum' || (b.view === 'fuer' && b.fuerFilter)) this._boardBaumLoad?.();
     this._boardBegriffeLaden?.();
     this._boardHeuteLaden?.();
+    this._boardVerlaufNeu?.();
     this._boardWegeLaden?.();
     this._boardBezugArtenLaden?.();
     for (const k of Object.keys(b.fragen || {})) this._boardFragenLaden?.(k);
@@ -1544,7 +1545,7 @@ Object.assign(CodemanApp.prototype, {
     }
     // Check points (board-pruef-ui.js): only read here; Joe judges them in "Für dich".
     if (n.pruefpunkte?.length && this._boardPruefFuer) box.append(this._boardPruefFuer(d, n, { nurLesen: true }));
-    if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit));
+    if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit, a.ohneStand));
     if (a.technik) box.append(boardEl('p', 'pb-technik', `Technik: ${a.technik}`));
     if (a.uebersteuert?.length)
       box.append(boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${a.uebersteuert.join(', ')}`));
