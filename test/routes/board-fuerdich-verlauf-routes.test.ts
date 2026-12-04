@@ -37,6 +37,8 @@ const T1 = '3f2a91c0-1111-4111-8111-000000000001'; // neon.welt
 const T2 = '3f2a91c0-2222-4222-8222-000000000002'; // neon.gameplay
 const T3 = '3f2a91c0-3333-4333-8333-000000000003'; // zweit.x
 const TD = '3f2a91c0-4444-4444-8444-000000000004'; // deleted (not in Taskwarrior)
+const T4 = '3f2a91c0-5555-4555-8555-000000000005'; // zweit.welt (the department `welt` of a second project)
+const T5 = '3f2a91c0-6666-4666-8666-000000000006'; // neon.qa (a department neon does not list)
 
 const CFG = {
   taskwarrior: { argv: ['/fake'] },
@@ -90,7 +92,11 @@ describe('GET /api/board/verlauf', () => {
   });
 
   /** Seeds the card protocols (raw lines, so cards with Joe's words that the API would refuse to delete exist), then boots the route. */
-  async function boot(karten: Record<string, Record<string, unknown>[]>, projektVon: Record<string, string> = {}) {
+  async function boot(
+    karten: Record<string, Record<string, unknown>[]>,
+    projektVon: Record<string, string> = {},
+    cfg: BoardConfig = CFG
+  ) {
     dir = mkdtempSync(join(tmpdir(), 'board-verlauf-'));
     for (const [task, lines] of Object.entries(karten)) {
       const ordner = join(dir, 'projekte', projektVon[task] ?? 'neon', 'karten');
@@ -104,7 +110,7 @@ describe('GET /api/board/verlauf', () => {
     ctx.sessions.set(OWNER, s as never);
     store = new BoardStore(dir, { now: () => new Date(at(59)) });
     const tw = new TwSource({
-      loadConfig: () => CFG,
+      loadConfig: () => cfg,
       exec: async () => ({
         code: 0,
         stdout: JSON.stringify({
@@ -134,6 +140,22 @@ describe('GET /api/board/verlauf', () => {
               tags: ['problem'],
               owner: 'welt-w2',
             },
+            {
+              uuid: T4,
+              description: 'Karte vier',
+              project: 'zweit.welt',
+              status: 'pending',
+              tags: ['problem'],
+              owner: 'welt-w2',
+            },
+            {
+              uuid: T5,
+              description: 'Karte fünf',
+              project: 'neon.qa',
+              status: 'pending',
+              tags: ['problem'],
+              owner: 'welt-w2',
+            },
           ],
         }),
         stderr: '',
@@ -145,7 +167,7 @@ describe('GET /api/board/verlauf', () => {
       tw,
       () => [...ctx.sessions.values()].map((x) => sessionView(x as never)),
       () => Date.parse(at(59)),
-      () => loadProjects(CFG)
+      () => loadProjects(cfg)
     );
     service.msInfo = new MsInfoStore(dir);
     app = Fastify({ logger: false });
@@ -246,7 +268,6 @@ describe('GET /api/board/verlauf', () => {
 
   it.each([
     ['projekt=gibtsnicht', 'unknown project'],
-    ['abt=welt', 'only together with projekt'],
     ['projekt=neon&abt=qa', 'no such department'],
     ['projekt=zweit&abt=welt', 'no such department'],
     ['art=entscheid', 'art:'],
@@ -270,6 +291,115 @@ describe('GET /api/board/verlauf', () => {
     expect(r.status).toBe(400);
     expect(r.body).toMatchObject({ success: false, errorCode: 'INVALID_INPUT' });
     expect(r.body.error).toContain(grund);
+  });
+
+  describe("the department filter also over ALL projects (Nachtrag; review K1: the filter is the CARD's department)", () => {
+    // zweit has `welt` too and `qa`; neon has no `qa` in its list, but a card of neon sits in `neon.qa`.
+    const CFG2 = {
+      taskwarrior: { argv: ['/fake'] },
+      projekte: {
+        neon: {
+          name: 'Neon Getaway',
+          tw_projekt: 'neon',
+          koordinator: 'neon-koord',
+          abteilungen: ['welt', 'gameplay'],
+        },
+        zweit: { name: 'Zweit', tw_projekt: 'zweit', koordinator: 'zweit-koord', abteilungen: ['x', 'welt', 'qa'] },
+      },
+    } as unknown as BoardConfig;
+    const daten = () => {
+      const q4 = frage(T4, 11, 'Frage in zweit.welt?');
+      const q5 = frage(T5, 12, 'Frage in neon.qa?');
+      return {
+        ...standard(),
+        [T4]: [q4, antwort(q4, 13, 'a')],
+        [T5]: [q5, antwort(q5, 14, 'b')],
+      };
+    };
+    const projekte2 = { [T3]: 'zweit', [T4]: 'zweit' };
+
+    it('`abt` WITHOUT `projekt` filters over all projects: a department two projects share gives the hits of both', async () => {
+      await boot(daten(), projekte2, CFG2);
+      const r = await get('abt=welt');
+      expect(r.status).toBe(200);
+      expect(
+        zeilen(r.body)
+          .map((z) => [z.projekt, z.task])
+          .sort()
+      ).toEqual(
+        expect.arrayContaining([
+          ['neon', T1],
+          ['zweit', T4],
+        ])
+      );
+      expect(zeilen(r.body).every((z) => z.abt === 'welt')).toBe(true);
+      expect(new Set(zeilen(r.body).map((z) => z.projekt))).toEqual(new Set(['neon', 'zweit']));
+      expect(r.body.data.gesamt).toBe(3); // T1's two answered questions and T4's
+      // with a project: as before, only that project's cards
+      const nurNeon = await get('projekt=neon&abt=welt');
+      expect(zeilen(nurNeon.body).every((z) => z.projekt === 'neon')).toBe(true);
+      expect(nurNeon.body.data.gesamt).toBe(2);
+    });
+
+    it("K1: the filter is the CARD's department, not the project's list: a card with abt `qa` in a project whose list has no `qa` is found", async () => {
+      await boot(daten(), projekte2, CFG2);
+      const r = await get('abt=qa');
+      expect(r.status).toBe(200);
+      expect(zeilen(r.body).map((z) => [z.projekt, z.task, z.abt])).toEqual([['neon', T5, 'qa']]);
+      // `qa` is valid only because zweit lists it: for neon alone it stays unknown
+      const nurNeon = await get('projekt=neon&abt=qa');
+      expect(nurNeon.status).toBe(400);
+      expect(nurNeon.body.error).toContain('no such department');
+      // ...and zweit lists `qa` but has no card there: valid, empty
+      const nurZweit = await get('projekt=zweit&abt=qa');
+      expect(nurZweit.status).toBe(200);
+      expect(nurZweit.body.data).toEqual({ zeilen: [], weiter: null, gesamt: 0 });
+    });
+
+    it('a department no project has is 400 "no visible project has department X"', async () => {
+      await boot(daten(), projekte2, CFG2);
+      for (const abt of ['nirgends', 'WELT', 'x ']) {
+        const r = await get(`abt=${encodeURIComponent(abt)}`);
+        expect(r.status, abt).toBe(400);
+        expect(r.body).toMatchObject({ success: false, errorCode: 'INVALID_INPUT' });
+        expect(r.body.error).toContain('no visible project has department');
+      }
+    });
+
+    it('the other filters and paging go on top of it (kind, search, cursor), without doubles', async () => {
+      await boot(daten(), projekte2, CFG2);
+      expect((await get('abt=welt&art=entscheidung')).body.data.gesamt).toBe(3);
+      expect((await get('abt=welt&art=abnahme')).body.data.gesamt).toBe(0);
+      expect((await get('abt=welt&q=zweit.welt')).body.data.gesamt).toBe(1);
+      const erste = (await get('abt=welt&n=2')).body.data;
+      expect(erste.zeilen).toHaveLength(2);
+      expect(erste.weiter).toBeTruthy();
+      const zweite = (await get(`abt=welt&n=2&vor=${encodeURIComponent(erste.weiter)}`)).body.data;
+      expect(zweite.zeilen).toHaveLength(1);
+      expect(zweite.weiter).toBeNull();
+      expect(new Set([...erste.zeilen, ...zweite.zeilen].map((z: any) => z.id)).size).toBe(3);
+    });
+
+    it('a deleted card keeps its department too (its own head) and is filtered with the rest', async () => {
+      const q = frage(TD, 1, 'Frage auf der gelöschten Karte?');
+      await boot(
+        { ...daten(), [TD]: [q, antwort(q, 3, 'a'), line(TD, 'geloescht', 20, { geloescht: { grund: 'weg' } })] },
+        projekte2,
+        CFG2
+      );
+      const r = await get('abt=welt');
+      expect(zeilen(r.body).some((z) => z.task === TD)).toBe(false); // no department of its own: not in `welt`
+      expect(zeilen((await get()).body).some((z) => z.task === TD && z.geloescht === true)).toBe(true); // it is in the unfiltered list
+    });
+
+    it('the read-only guarantee holds: the files are not touched by a filtered read', async () => {
+      await boot(daten(), projekte2, CFG2);
+      const lies = () => readFileSync(join(dir, 'projekte', 'neon', 'karten', `${T1}.jsonl`), 'utf8');
+      const vorher = lies();
+      await get('abt=welt');
+      await get('abt=qa');
+      expect(lies()).toBe(vorher);
+    });
   });
 
   it('n: 1 and 100 are fine, the default is 50', async () => {

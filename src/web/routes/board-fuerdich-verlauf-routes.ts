@@ -3,7 +3,8 @@
  * every past decision, approval and verdict, newest first. Read only, the same auth as the other board GETs.
  *
  *   projekt  optional: one project; without it all projects (each row names its project). An unknown project is 400.
- *   abt      a department of that project; only together with `projekt` (400 otherwise), only one the project has (400).
+ *   abt      a department: one the chosen project has, or without `projekt` one that at least one project has (400 otherwise). The filter is the
+ *            card's own department (`z.abt === abt`) over one project or all.
  *   art      entscheidung | abnahme | nachbessern, several comma-separated; anything else 400.
  *   q        at most 100 characters, searched without case in question, title, background, options, choice, reason, card title.
  *   vor      the cursor `<ISO time>|<uuid>` of the last row seen, strictly checked (400); n is 1-100 (default 50).
@@ -40,9 +41,14 @@ export function registerBoardVerlaufRoute(app: FastifyInstance, service: BoardSe
     const views = service.projectViews();
     const view = projekt ? views.find((p) => p.key === projekt) : undefined;
     if (projekt && !view) return fehler('projekt: unknown project');
+    // `abt` is valid when a project in scope has that department: the chosen project, or (without `projekt`) at least one project. The FILTER
+    // itself is always the card's department (`filtereVerlauf`: `z.abt === abt`), over one project or all; only the validity comes from the projects.
     if (abt) {
-      if (!view) return fehler('abt: only together with projekt');
-      if (!view.abteilungen.includes(abt)) return fehler(`abt: ${view.key} has no such department`);
+      if (view) {
+        if (!view.abteilungen.includes(abt)) return fehler(`abt: ${view.key} has no such department`);
+      } else if (!views.some((p) => p.abteilungen.includes(abt))) {
+        return fehler(`abt: no visible project has department ${abt}`);
+      }
     }
     const artListe = (Array.isArray(q.art) ? q.art : q.art === undefined ? [] : [q.art]).flatMap((a) =>
       typeof a === 'string' ? a.split(',') : [null]

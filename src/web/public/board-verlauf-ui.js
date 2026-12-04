@@ -5,7 +5,7 @@
  *
  * - A button "Verlauf" in the side list of "Für dich" (beside "Heute") opens the view in the main area (the same plumbing as "Heute":
  *   `fuerAnsicht`, a back button).
- * - Head: a search field (300 ms after the last key), the department (only while one project is shown; "alle"), the kinds (Entscheidung,
+ * - Head: a search field (300 ms after the last key), the department (the chosen project's, or with all projects the union of every project's; "alle"), the kinds (Entscheidung,
  *   Abnahme, Nachbessern; several may be on), the count "N Einträge". "Mehr laden" at the end pages on by the server's cursor.
  * - A row is a small, calm version of the decision card: date, kind, the card (with "Zur Karte"; a deleted card says "Karte gelöscht" and has
  *   no link), the question, ALL options as a list with Joe's choice marked and the recommendation named, his own words ("Anderes"), the
@@ -38,11 +38,22 @@ Object.assign(CodemanApp.prototype, {
     return this._board?.fuerAlle === false ? (this._boardProjekt?.() ?? null) : null;
   },
 
+  /**
+   * The departments to choose from: the chosen project's; with all projects shown the union of every project's, sorted, one entry for a name
+   * two projects share (its hits come from both). The server judges the same way (a department any project has is valid).
+   */
+  _boardVerlaufAbteilungen(v) {
+    const projekte = this._board?.list?.projekte ?? [];
+    return v.projekt
+      ? (projekte.find((p) => p.key === v.projekt)?.abteilungen ?? [])
+      : [...new Set(projekte.flatMap((p) => p.abteilungen ?? []))].sort((a, b) => a.localeCompare(b, 'de'));
+  },
+
   /** The request for one page (`vor` = the cursor of the page before). */
   _boardVerlaufUrl(v, vor) {
     const q = new URLSearchParams();
     if (v.projekt) q.set('projekt', v.projekt);
-    if (v.projekt && v.abt) q.set('abt', v.abt);
+    if (v.abt) q.set('abt', v.abt);
     if (v.art.length) q.set('art', v.art.join(','));
     if (v.q.trim()) q.set('q', v.q.trim());
     if (vor) q.set('vor', vor);
@@ -58,6 +69,8 @@ Object.assign(CodemanApp.prototype, {
     const b = this._board;
     const v = b?.verlauf;
     if (!v) return;
+    // A chosen department the scope no longer has (another project, a changed list) is dropped, not sent: the filter starts afresh.
+    if (v.abt && !this._boardVerlaufAbteilungen(v).includes(v.abt)) v.abt = '';
     const stand = ++v.lauf;
     v.laedt = true;
     v.fehler = false;
@@ -176,10 +189,7 @@ Object.assign(CodemanApp.prototype, {
     such.setAttribute('aria-label', 'Im Verlauf suchen');
     such.oninput = () => this._boardVerlaufFilter('q', such.value, false);
     filter.append(such);
-    // Departments belong to a project: with all projects shown there is no department filter.
-    const abts = v.projekt
-      ? ((this._board.list?.projekte ?? []).find((p) => p.key === v.projekt)?.abteilungen ?? [])
-      : [];
+    const abts = this._boardVerlaufAbteilungen(v);
     if (abts.length) {
       const sel = boardEl('select', 'pb-vl-abt');
       sel.setAttribute('aria-label', 'Abteilung');

@@ -56,7 +56,7 @@ const z = (n: number, over: Record<string, unknown> = {}) => ({
 
 async function boot(
   antworten: (url: string) => unknown = () => ({ zeilen: [z(3), z(2), z(1)], weiter: null, gesamt: 3 }),
-  opts: { fuerAlle?: boolean } = {}
+  opts: { fuerAlle?: boolean; projekte?: { key: string; name: string; abteilungen: string[] }[] } = {}
 ) {
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/', runScripts: 'outside-only' });
   const win = dom.window as any;
@@ -87,7 +87,7 @@ async function boot(
       return {
         tw: { state: 'ok', fetchedAt: 0 },
         cards: [k(1), k(2)],
-        projekte: [{ key: 'neon', name: 'Neon', abteilungen: ['welt', 'gameplay'] }],
+        projekte: opts.projekte ?? [{ key: 'neon', name: 'Neon', abteilungen: ['welt', 'gameplay'] }],
         standard: 'neon',
       };
     if (url === '/api/board/heute') return { von: ts(0), eintraege: [] };
@@ -364,10 +364,10 @@ describe('filters', () => {
     expect(urls.at(-1)).toBe('/api/board/verlauf?art=nachbessern&n=50');
   });
 
-  it("K1 with all projects shown there is no department filter and no `projekt`; with ONE project: the project's departments, sent with `projekt`", async () => {
+  it("K1 with all projects shown the department filter is there (the union) and sends no `projekt`; with ONE project: the project's departments, sent with `projekt`", async () => {
     const alle = await boot();
     await alle.oeffne();
-    expect(alle.doc.querySelector('.pb-vl-abt')).toBeNull();
+    expect(alle.doc.querySelector('.pb-vl-abt')).not.toBeNull();
     expect(alle.urls[0]).not.toContain('projekt=');
     const eins = await boot(undefined, { fuerAlle: false });
     await eins.oeffne();
@@ -383,6 +383,98 @@ describe('filters', () => {
     await eins.settle();
     expect(eins.urls.at(-1)).toBe('/api/board/verlauf?projekt=neon&abt=gameplay&n=50');
     expect((eins.doc.querySelector('.pb-vl-abt') as HTMLSelectElement).value).toBe('gameplay');
+  });
+
+  describe('the department filter over ALL projects', () => {
+    const ZWEI = [
+      { key: 'neon', name: 'Neon', abteilungen: ['welt', 'gameplay'] },
+      { key: 'zweit', name: 'Zweit', abteilungen: ['x', 'welt', 'qa'] },
+    ];
+    const optionen = (doc: Document) =>
+      [...(doc.querySelector('.pb-vl-abt') as HTMLSelectElement).options].map((o) => [o.value, o.textContent]);
+
+    it('the choice is the UNION of the departments of every project, sorted, one entry for a name two projects share', async () => {
+      const { doc, oeffne } = await boot(undefined, { projekte: ZWEI });
+      await oeffne();
+      expect(optionen(doc)).toEqual([
+        ['', 'alle Abteilungen'],
+        ['gameplay', 'gameplay'],
+        ['qa', 'qa'],
+        ['welt', 'welt'],
+        ['x', 'x'],
+      ]);
+    });
+    it('choosing one asks WITHOUT `projekt` (`abt` alone), the select keeps the choice, "alle Abteilungen" takes it off', async () => {
+      const { doc, oeffne, urls, settle, win } = await boot(undefined, { projekte: ZWEI });
+      await oeffne();
+      const sel = () => doc.querySelector('.pb-vl-abt') as HTMLSelectElement;
+      sel().value = 'welt';
+      sel().dispatchEvent(new win.Event('change'));
+      await settle();
+      expect(urls.at(-1)).toBe('/api/board/verlauf?abt=welt&n=50');
+      expect(sel().value).toBe('welt');
+      sel().value = '';
+      sel().dispatchEvent(new win.Event('change'));
+      await settle();
+      expect(urls.at(-1)).toBe('/api/board/verlauf?n=50');
+    });
+    it('it combines with the kinds and the search in one request', async () => {
+      const { doc, oeffne, urls, settle, win } = await boot(undefined, { projekte: ZWEI });
+      await oeffne();
+      const sel = doc.querySelector('.pb-vl-abt') as HTMLSelectElement;
+      sel.value = 'qa';
+      sel.dispatchEvent(new win.Event('change'));
+      await settle();
+      chip(doc, 'abnahme').click();
+      await settle();
+      expect(urls.at(-1)).toBe('/api/board/verlauf?abt=qa&art=abnahme&n=50');
+    });
+    it('the empty answer for a department says "Nichts gefunden."', async () => {
+      const { doc, oeffne, settle, win } = await boot(() => ({ zeilen: [], weiter: null, gesamt: 0 }), {
+        projekte: ZWEI,
+      });
+      await oeffne();
+      const sel = doc.querySelector('.pb-vl-abt') as HTMLSelectElement;
+      sel.value = 'x';
+      sel.dispatchEvent(new win.Event('change'));
+      await settle();
+      expect((doc.querySelector('.pb-vl-leer') as HTMLElement).textContent).toBe('Nichts gefunden.');
+    });
+    it('a change of the project RESETS the department: from one project (gameplay chosen) to all projects, and the other way round', async () => {
+      const { app, doc, oeffne, urls, settle, win } = await boot(undefined, { projekte: ZWEI, fuerAlle: false });
+      await oeffne();
+      const sel = () => doc.querySelector('.pb-vl-abt') as HTMLSelectElement;
+      sel().value = 'gameplay';
+      sel().dispatchEvent(new win.Event('change'));
+      await settle();
+      expect(urls.at(-1)).toBe('/api/board/verlauf?projekt=neon&abt=gameplay&n=50');
+      // the user leaves the project view for "alle Projekte": the view opens afresh, no department
+      app._board.fuerAnsicht = null;
+      app._board.fuerAlle = true;
+      await oeffne();
+      expect(urls.at(-1)).toBe('/api/board/verlauf?n=50');
+      expect(sel().value).toBe('');
+      // and back into ONE project: again afresh
+      app._board.fuerAnsicht = null;
+      sel().value = 'welt';
+      sel().dispatchEvent(new win.Event('change'));
+      await settle();
+      app._board.fuerAlle = false;
+      app._board.fuerAnsicht = null;
+      await oeffne();
+      expect(urls.at(-1)).toBe('/api/board/verlauf?projekt=neon&n=50');
+      expect(sel().value).toBe('');
+    });
+    it('a chosen department the scope no longer has is dropped, not sent (the filter starts afresh instead of an error)', async () => {
+      const { app, urls, settle, oeffne } = await boot(undefined, { projekte: ZWEI });
+      await oeffne();
+      app._board.verlauf.abt = 'qa';
+      app._board.list.projekte = [{ key: 'neon', name: 'Neon', abteilungen: ['welt'] }]; // zweit is gone
+      await app._boardVerlaufLade(false);
+      await settle();
+      expect(urls.at(-1)).toBe('/api/board/verlauf?n=50');
+      expect(app._board.verlauf.abt).toBe('');
+    });
   });
 
   it('the search waits 300 ms after the last key (one request), sends `q`, and the field keeps its focus and caret when the answer lands', async () => {
