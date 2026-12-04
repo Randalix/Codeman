@@ -47,6 +47,8 @@ export const SEITE_BAUSTEINE = [
   'arbeit',
   // C-2 (C3c): the chapter's "Anweisung an das Kapitel": Joe's input and the instructions so far.
   'anweisung',
+  // The matrix of an area's approved state: one row per top point, one column per check point (its child points); shown on the AREA's pane.
+  'abnahme',
 ] as const;
 export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
 
@@ -90,6 +92,7 @@ const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
   'imspiel',
   'arbeit',
   'anweisung',
+  'abnahme',
 ]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
@@ -97,6 +100,10 @@ export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
 export const MAX_SEITE_ABSCHNITTE = 12;
 export const MAX_SEITE_TITEL = 40;
 export const MAX_SEITE_FELDER = 10;
+/** `abnahme.spalten`: at most this many column names (the order of the columns; K7). */
+export const MAX_ABNAHME_SPALTEN = 12;
+/** A column name: the part of a child point's key behind `<parent>-` (the matrix of the block `abnahme`). */
+export const ABNAHME_SPALTE_RE = /^[a-z0-9_-]{1,32}$/;
 const MAX_WARNUNGEN = 20;
 
 export interface SeitenAbschnitt {
@@ -118,6 +125,8 @@ export interface SeitenAbschnitt {
   stand?: 'look';
   /** `zeichnung`: which drawing; only `querschnitt` (the road's cross-section) is known (absent = `querschnitt`). */
   art?: 'querschnitt';
+  /** `abnahme`: the order of the columns (names of check points); absent = the tree's order. Others come behind, empty ones are hidden. */
+  spalten?: string[];
 }
 
 export interface SeiteErgebnis {
@@ -226,6 +235,22 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
       else warn(`seite[${i}]: stand ${zeig(e.stand)} unbekannt, ohne Stand`);
     }
     if (baustein === 'zeichnung') a.art = 'querschnitt';
+    // `abnahme.spalten`: names of check points in the wanted order; a bad value falls away with a warning, the page stays (K7).
+    if (baustein === 'abnahme' && e.spalten !== undefined) {
+      if (!Array.isArray(e.spalten)) warn(`seite[${i}]: spalten ist keine Liste, Reihenfolge des Baums`);
+      else {
+        const ok: string[] = [];
+        for (const sp of e.spalten) {
+          if (typeof sp !== 'string' || !ABNAHME_SPALTE_RE.test(sp))
+            warn(`seite[${i}]: Spalte ${zeig(sp)} ist kein Name (a-z, 0-9, _ -, höchstens 32), fällt weg`);
+          else if (ok.includes(sp)) warn(`seite[${i}]: Spalte ${zeig(sp)} doppelt, fällt weg`);
+          else if (ok.length >= MAX_ABNAHME_SPALTEN)
+            warn(`seite[${i}]: mehr als ${MAX_ABNAHME_SPALTEN} Spalten, ${zeig(sp)} fällt weg`);
+          else ok.push(sp);
+        }
+        if (ok.length) a.spalten = ok;
+      }
+    }
     roh.push({ a, ...(baustein === 'mehr' ? { inhaltRoh: e.inhalt } : {}) });
   }
   if (!roh.length) {

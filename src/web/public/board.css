@@ -5650,3 +5650,155 @@ button.pb-agent-knopf {
 .pb-baum-abgeloest {
   opacity: 0.85;
 }
+
+/* ── Abgenommener Stand (Matrix je Bereich) ── */
+.pb-abn {
+  margin: 12px 0;
+}
+.pb-abn-titel {
+  margin: 0 0 8px;
+}
+.pb-abn-zahlen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.pb-abn-zahl {
+  display: grid;
+  min-width: 96px;
+  padding: 6px 10px;
+  border: 1px solid var(--pb-edge);
+  border-radius: 6px;
+  background: var(--pb-sheet);
+}
+.pb-abn-zahl b {
+  font-size: 1.3rem;
+}
+.pb-abn-zahl.abgenommen b {
+  color: var(--pb-ok);
+}
+.pb-abn-zahl.kandidat b {
+  color: var(--pb-warn);
+}
+.pb-abn-scroll {
+  overflow-x: auto;
+}
+.pb-abn-tabelle {
+  width: 100%;
+  border-collapse: collapse;
+}
+.pb-abn-tabelle th,
+.pb-abn-tabelle td {
+  border: 1px solid var(--pb-edge);
+  padding: 6px;
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.pb-abn-spalte {
+  font-size: 0.8rem;
+  color: var(--pb-ink-2);
+}
+.pb-abn-zelle {
+  cursor: pointer;
+  background: var(--pb-sheet);
+}
+.pb-abn-zelle.gilt-nicht {
+  cursor: default;
+  color: var(--pb-ink-2);
+  background: transparent;
+}
+.pb-abn-bild {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.pb-abn-img {
+  display: block;
+  width: 100%;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.pb-abn-kopf {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 4px;
+}
+.pb-abn-pille.offen {
+  background: var(--pb-grid);
+  color: var(--pb-ink-2);
+}
+.pb-abn-pille.kandidat {
+  background: var(--pb-warn-soft);
+  color: var(--pb-warn);
+}
+.pb-abn-pille.abgenommen {
+  background: var(--pb-ok-soft);
+  color: var(--pb-ok);
+}
+.pb-abn-tabelle th,
+.pb-abn-tabelle td {
+  min-width: 96px;
+}
+.pb-abn-neu,
+.pb-abn-datum,
+.pb-abn-kein-bild {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--pb-ink-2);
+}
+.pb-abn-abnehmen,
+.pb-abn-rueck {
+  white-space: nowrap;
+  font-size: 0.8rem;
+  padding: 4px 8px;
+}
+.pb-abn-aktion {
+  margin-top: 4px;
+}
+@media (max-width: 600px) {
+  /* A phone: one card per top point, the check points as labelled lines; no horizontal scrolling. */
+  .pb-abn-tabelle,
+  .pb-abn-tabelle tbody,
+  .pb-abn-tabelle tr,
+  .pb-abn-tabelle th,
+  .pb-abn-tabelle td {
+    display: block;
+    width: 100%;
+  }
+  .pb-abn-tabelle thead {
+    display: none;
+  }
+  .pb-abn-zeile {
+    margin-bottom: 10px;
+    border: 1px solid var(--pb-edge);
+    border-radius: 6px;
+  }
+  .pb-abn-tabelle th,
+  .pb-abn-tabelle td {
+    border: 0;
+    border-top: 1px solid var(--pb-edge);
+    min-width: 0;
+  }
+  .pb-abn-auto {
+    border-top: 0 !important;
+    font-size: 1rem;
+  }
+  .pb-abn-zelle::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.8rem;
+    color: var(--pb-ink-2);
+    margin-bottom: 2px;
+  }
+  .pb-abn-img {
+    height: 120px;
+  }
+}

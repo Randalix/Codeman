@@ -111,6 +111,7 @@ import { registerBoardMsRoutes } from './board-ms-routes.js';
 import { registerBoardPunktKommentarRoutes } from './board-punkt-kommentar-routes.js';
 import { lookDienst } from './board-look-routes.js';
 import { familieDienst, registerBoardFamilieRoutes, type BaumHolder } from './board-familie-routes.js';
+import { abnahmeDienst, registerBoardAbnahmeRoutes } from './board-abnahme-routes.js';
 import { strasseDienst } from './board-strasse-dienst.js';
 import { arbeitDienst } from './board-arbeit-dienst.js';
 import { IMPORT_SESSION } from '../../board/board-comments.js';
@@ -2527,6 +2528,9 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       strasse,
     });
     registerBoardFamilieRoutes(app, familie);
+    // The matrix "Abgenommener Stand" of an area: reads the look stage of the check points (child points); no new way to write.
+    if (deps.punkte)
+      registerBoardAbnahmeRoutes(app, abnahmeDienst({ service: deps.service, punkte: deps.punkte, looks }));
     // ONE place knows what waits for an entry (a session's copies and Joe's drawing views): the sweep asks only there.
     const pending = new MsPending(kommentare);
     registerBoardMsRoutes(app, ctx, {

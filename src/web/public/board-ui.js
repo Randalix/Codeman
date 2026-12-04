@@ -772,6 +772,7 @@ Object.assign(CodemanApp.prototype, {
     if (!this._board?.open) return;
     // B8 (board-familie-ui.js): an event that concerns the project drops the picture board's 30 s cache.
     this._boardTafelNeu?.(d);
+    this._boardAbnahmeNeu?.(d);
     clearTimeout(this._boardDebounce);
     this._boardDebounce = setTimeout(() => this.loadBoard(), BOARD_SSE_DEBOUNCE_MS);
   },
