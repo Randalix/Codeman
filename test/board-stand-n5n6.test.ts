@@ -6,7 +6,7 @@
  * Verlauf rows) and the rollback proof at today's live reader for `optionen[].bilder`, `ohneOption` and `nachpruefung`.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
@@ -294,7 +294,7 @@ describe('the red note "Stand-Pflicht aus"', () => {
 });
 
 // ─── Rollback at today's live reader ───────────────────────────────────────────────────────────────────────────────────────────────────────
-const LIVE = '85dbdd7f9';
+const LIVE = '6741ba954'; // GEPRUEFT_AB of this Gang: the reader the rollback is proven against
 const hat = (() => {
   try {
     execFileSync('git', ['cat-file', '-e', `${LIVE}^{commit}`], { stdio: 'ignore' });
@@ -303,16 +303,17 @@ const hat = (() => {
     return false;
   }
 })();
-const TMP = join(__dirname, 'n5n6-alt-tmp');
+let TMP = '';
+const REPO = join(__dirname, '..');
 const TASK = '3f2a91c0-1111-4111-8111-000000000001';
 
 describe.skipIf(!hat)(`rollback at the live reader ${LIVE}: option → picture and the note on a click`, () => {
   let storeAlt: typeof import('../src/board/board-store.js');
   beforeAll(async () => {
-    mkdirSync(TMP, { recursive: true });
+    TMP = mkdtempSync(join(tmpdir(), 'board-rueckweg-'));
     const src = execFileSync('git', ['show', `${LIVE}:src/board/board-store.ts`], { encoding: 'utf8' })
-      .replace(/from '\.\//g, "from '../../src/board/")
-      .replace(/from '\.\.\//g, "from '../../src/");
+      .replace(/from '\.\//g, `from '${REPO}/src/board/`)
+      .replace(/from '\.\.\//g, `from '${REPO}/src/`);
     writeFileSync(join(TMP, 'alt-board-store.ts'), src);
     storeAlt = await import(/* @vite-ignore */ join(TMP, 'alt-board-store.ts'));
   });

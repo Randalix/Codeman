@@ -7,12 +7,12 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BoardStore as StoreNeu } from '../src/board/board-store.js';
 
-const LIVE = '85dbdd7f9';
+const LIVE = '6741ba954'; // GEPRUEFT_AB of this Gang: the reader the rollback is proven against
 const hat = (() => {
   try {
     execFileSync('git', ['cat-file', '-e', `${LIVE}^{commit}`], { stdio: 'ignore' });
@@ -21,7 +21,8 @@ const hat = (() => {
     return false;
   }
 })();
-const TMP = join(__dirname, 'stand-bild-alt-tmp');
+let TMP = '';
+const REPO = join(__dirname, '..');
 const TASK = '3f2a91c0-1111-4111-8111-000000000001';
 const KOPIE = { id: 'c0c0c0c0-1111-4222-8333-444455556666', mime: 'image/png', size: 8 };
 const H40 = 'a'.repeat(40);
@@ -41,8 +42,8 @@ const STAND = {
 
 function alt(datei: string): string {
   const src = execFileSync('git', ['show', `${LIVE}:src/board/${datei}`], { encoding: 'utf8' })
-    .replace(/from '\.\//g, "from '../../src/board/")
-    .replace(/from '\.\.\//g, "from '../../src/");
+    .replace(/from '\.\//g, `from '${REPO}/src/board/`)
+    .replace(/from '\.\.\//g, `from '${REPO}/src/`);
   const ziel = join(TMP, `alt-${datei}`);
   writeFileSync(ziel, src);
   return ziel;
@@ -51,7 +52,7 @@ function alt(datei: string): string {
 describe.skipIf(!hat)(`rollback at the live reader ${LIVE}`, () => {
   let storeAlt: typeof import('../src/board/board-store.js');
   beforeAll(async () => {
-    mkdirSync(TMP, { recursive: true });
+    TMP = mkdtempSync(join(tmpdir(), 'board-rueckweg-'));
     storeAlt = await import(/* @vite-ignore */ alt('board-store.ts'));
   });
   afterAll(() => rmSync(TMP, { recursive: true, force: true }));
@@ -162,6 +163,61 @@ describe.skipIf(!hat)(`rollback at the live reader ${LIVE}`, () => {
       expect(alte[0].anfrage?.stand).toBeUndefined();
       expect(alte[0].refs).toHaveLength(1);
       expect(alte[0].refs[0].stand).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('W1: an approval with `refs[].stand` / `refs[].ohneStand` AND `anfrage.commit` is read completely and without an error; the old reader shows its state as today (from the commit)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stand-bild-rueck3-'));
+    try {
+      const neu = new StoreNeu(dir, { now: () => new Date('2026-12-04T21:00:00Z') });
+      const autor = { session: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'welt-w2' };
+      const commit = {
+        sha: H40,
+        branch: 'feat/x',
+        repo: 'neon',
+        devRef: 'origin/dev',
+        inDev: true,
+        geprueftAm: '2026-12-04T21:00:00.000Z',
+      };
+      neu.append({
+        task: TASK,
+        station: 'anfrage',
+        text: 'Anfrage',
+        autor,
+        refs: [
+          {
+            art: 'datei',
+            host: 'albus',
+            pfad: '/x/e.png',
+            kopie: { ...KOPIE, id: 'c0c0c0c0-1111-4222-8333-444455556669' },
+            stand: { ...STAND, dirty: null, quelle: 'git' },
+          },
+          {
+            art: 'datei',
+            host: 'albus',
+            pfad: '/x/f.png',
+            kopie: { ...KOPIE, id: 'c0c0c0c0-1111-4222-8333-44445555666a' },
+            ohneStand: { grund: 'Foto' },
+          },
+        ],
+        anfrage: { aenderung: 'Kegel', frage: 'Passt es?', commit, pruefpunkte: [{ id: 'p1', text: 'Passt es?' }] },
+      } as never);
+      const alte = new storeAlt.BoardStore(dir).read(TASK) as unknown as {
+        refs: Record<string, unknown>[];
+        anfrage?: Record<string, unknown>;
+      }[];
+      expect(alte).toHaveLength(1);
+      expect(alte[0].anfrage?.commit).toEqual(commit); // the state, as today
+      expect(alte[0].anfrage?.frage).toBe('Passt es?');
+      expect(alte[0].anfrage?.pruefpunkte).toHaveLength(1);
+      expect(alte[0].refs).toHaveLength(2);
+      expect(alte[0].refs.map((r) => (r.kopie as { id: string }).id)).toEqual([
+        'c0c0c0c0-1111-4222-8333-444455556669',
+        'c0c0c0c0-1111-4222-8333-44445555666a',
+      ]);
+      expect(alte[0].refs.every((r) => r.stand === undefined && r.ohneStand === undefined)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
