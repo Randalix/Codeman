@@ -91,6 +91,7 @@ describe.skipIf(!hat)(`rollback at the live reader ${LIVE}`, () => {
             kopie: { ...KOPIE, id: 'c0c0c0c0-1111-4222-8333-444455556667' },
             stand: STAND,
           },
+          { art: 'datei', host: 'albus', pfad: '/x/d.png', ohneStand: { grund: 'Foto' } },
         ],
         anfrage: {
           aenderung: 'Kegel',
@@ -114,9 +115,53 @@ describe.skipIf(!hat)(`rollback at the live reader ${LIVE}`, () => {
       expect(e.refs[0].stand).toBeUndefined();
       expect(e.refs[1].ohneStand).toBeUndefined();
       expect(q.refs[0].stand).toBeUndefined();
+      expect(q.refs).toHaveLength(2); // the picture with `refs[].ohneStand` stays a picture
+      expect(q.refs[1].ohneStand).toBeUndefined();
       expect(q.anfrage?.stand).toBeUndefined();
       expect(q.anfrage?.frage).toBe('Passt es?');
       expect(q.anfrage?.pruefpunkte).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('W2: an approval with a state of branch 500 and NO commit: the old reader keeps the entry, the pictures and the text; no commit, no state ("Stand unklar"), no error', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stand-bild-rueck2-'));
+    try {
+      const neu = new StoreNeu(dir, { now: () => new Date('2026-12-04T21:00:00Z') });
+      const autor = { session: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'welt-w2' };
+      const lang = { ...STAND, branch: 'b'.repeat(500) };
+      neu.append({
+        task: TASK,
+        station: 'anfrage',
+        text: 'Anfrage',
+        autor,
+        refs: [
+          {
+            art: 'datei',
+            host: 'albus',
+            pfad: '/x/c.png',
+            kopie: { ...KOPIE, id: 'c0c0c0c0-1111-4222-8333-444455556668' },
+            stand: lang,
+          },
+        ],
+        anfrage: {
+          aenderung: 'Kegel',
+          frage: 'Passt es?',
+          stand: lang,
+          pruefpunkte: [{ id: 'p1', text: 'Passt es?' }],
+        },
+      } as never);
+      const alte = new storeAlt.BoardStore(dir).read(TASK) as unknown as {
+        refs: Record<string, unknown>[];
+        anfrage?: Record<string, unknown>;
+      }[];
+      expect(alte).toHaveLength(1);
+      expect(alte[0].anfrage?.frage).toBe('Passt es?');
+      expect(alte[0].anfrage?.commit).toBeUndefined();
+      expect(alte[0].anfrage?.stand).toBeUndefined();
+      expect(alte[0].refs).toHaveLength(1);
+      expect(alte[0].refs[0].stand).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

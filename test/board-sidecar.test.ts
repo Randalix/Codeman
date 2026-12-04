@@ -205,10 +205,29 @@ describe('the limits are refused loudly, never cut', () => {
     expect(fehler({ ...GUT(), notiz: 'x'.repeat(MAX_BILD_TEXT + 1) })).toContain('notiz');
     expect(fehler({ ...GUT(), repro_cmd: 'x'.repeat(MAX_BILD_TEXT), notiz: 'y'.repeat(MAX_BILD_TEXT) })).toBeNull();
   });
-  it('branch over 120 and repo over 80 characters, or on two lines, are refused (they go into the commit shape)', () => {
-    expect(fehler({ ...GUT(), branch: 'b'.repeat(121) })).toContain('branch');
-    expect(fehler({ ...GUT(), repo: 'r'.repeat(81) })).toContain('repo');
+  it('W2: branch and repo up to 1000 characters (like every text of the sidecar): 500 and 1000 are fine, 1001 is refused; two lines are refused', () => {
+    for (const n of [500, 1000]) {
+      expect(fehler({ ...GUT(), branch: 'b'.repeat(n), repo: 'r'.repeat(n) })).toBeNull();
+      expect(ok({ ...GUT(), branch: 'b'.repeat(n) }).branch).toHaveLength(n);
+    }
+    expect(fehler({ ...GUT(), branch: 'b'.repeat(1001) })).toContain('branch');
+    expect(fehler({ ...GUT(), repo: 'r'.repeat(1001) })).toContain('repo');
     expect(fehler({ ...GUT(), branch: 'a\nb' })).toContain('branch');
+  });
+  it('K30: branch and repo are NOT trimmed: a space at the edge is refused with the field name', () => {
+    for (const f of ['branch', 'repo'])
+      for (const v of [' x', 'x ', ' x ']) {
+        expect(fehler({ ...GUT(), [f]: v }), `${f}=${JSON.stringify(v)}`).toContain(f);
+      }
+    expect(ok({ ...GUT(), branch: 'feat/a b' }).branch).toBe('feat/a b');
+  });
+  it('the stored form (normalizeBildStand) has the same limits and the same refusal of a space at the edge', () => {
+    const s = ok(GUT());
+    expect(normalizeBildStand({ ...s, branch: 'b'.repeat(1000) })).toMatchObject({ branch: 'b'.repeat(1000) });
+    expect(normalizeBildStand({ ...s, branch: 'b'.repeat(1001) })).toMatchObject({
+      error: expect.stringContaining('branch'),
+    });
+    expect(normalizeBildStand({ ...s, repo: ' neon' })).toMatchObject({ error: expect.stringContaining('repo') });
   });
 });
 

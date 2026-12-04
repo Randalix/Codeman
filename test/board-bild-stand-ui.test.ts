@@ -238,3 +238,34 @@ describe('the line of the request as a whole (`boardCommitEl` with `stand`)', ()
     expect(win.__f.commit(undefined, undefined, undefined).textContent).toBe('Stand unklar');
   });
 });
+
+describe('K28: the line of the request shows "in dev: ungeprüft" for a state from a sidecar', () => {
+  it('a commit that equals the state of a sidecar picture, or a sidecar state itself: "ungeprüft"; from the agent\'s git or without pictures: "unbekannt"', () => {
+    const win = boot();
+    const commit = {
+      sha: H40('a'),
+      branch: 'feat/x',
+      repo: 'neon',
+      devRef: null,
+      inDev: null,
+      geprueftAm: '2026-12-04T21:00:00.000Z',
+    };
+    const aus = (refs: unknown[], stand?: unknown) => win.__f.commit(commit, undefined, stand, refs).textContent;
+    expect(aus([ref(1, { stand: stand() })])).toContain('in dev: ungeprüft');
+    expect(aus([], stand())).toContain('in dev: ungeprüft'); // `anfrage.stand` (several branches too long for a commit: no commit)
+    expect(win.__f.commit(undefined, undefined, stand()).textContent).toContain('in dev: ungeprüft');
+    expect(aus([ref(1, { stand: stand({ quelle: 'git', dirty: null }) })])).toContain('in dev: unbekannt');
+    expect(aus([ref(1, { stand: stand({ sha: H40('b') }) })])).toContain('in dev: unbekannt'); // another picture's state
+    expect(aus([])).toContain('in dev: unbekannt');
+    expect(
+      win.__f.commit({ ...commit, inDev: true, devRef: 'origin/dev' }, undefined, undefined, [
+        ref(1, { stand: stand() }),
+      ]).textContent
+    ).toContain('in dev: ja');
+  });
+  it('the full state of a long-branch approval (no commit) reads like a commit', () => {
+    const win = boot();
+    const t = win.__f.commit(undefined, undefined, stand({ branch: 'b'.repeat(500) })).textContent;
+    expect(t.startsWith('Stand: aaaaaaa (')).toBe(true);
+  });
+});

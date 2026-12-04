@@ -815,7 +815,9 @@ describe('agent board abnahme (ask Joe)', () => {
       technik: 'commit a1b2c3d',
       ohneStand: { grund: 'Test ohne Code' },
       pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: [KOPIE.id] }],
-      refs: [{ art: 'datei', host: 'albus', pfad: '/work/l6.png', kopie: KOPIE }],
+      refs: [
+        { art: 'datei', host: 'albus', pfad: '/work/l6.png', kopie: KOPIE, ohneStand: { grund: 'Test ohne Code' } },
+      ],
     });
     expect(x.out).toEqual([
       'ok Abnahme-Anfrage (3f2a91c0) – 1 Bild(er) – 1 Prüfpunkt – Joe sieht sie unter „Wartet auf dich“',
@@ -891,7 +893,9 @@ describe('agent board abnahme (ask Joe)', () => {
       frage: 'Sind die Ringe weg?',
       ohneStand: { grund: 'Test ohne Code' },
       pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', dateien: ['/work/l6.png'] }],
-      refs: [{ art: 'datei', host: 'albus', pfad: '/work/l6.png', typ: 'image/png' }],
+      refs: [
+        { art: 'datei', host: 'albus', pfad: '/work/l6.png', typ: 'image/png', ohneStand: { grund: 'Test ohne Code' } },
+      ],
     });
     expect(x.out.join('\n')).toContain('Vorschau ok');
     const y = routed({

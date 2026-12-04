@@ -471,16 +471,38 @@ export function normalizeBildStand(raw: unknown): BildStand | { error: string } 
   for (const k of Object.keys(r)) if (!KEYS.includes(k)) return { error: `stand: unknown field "${k.slice(0, 40)}"` };
   if (r.quelle !== 'sidecar' && r.quelle !== 'git') return { error: "stand.quelle: 'sidecar' or 'git'" };
   if (r.dirty !== null && typeof r.dirty !== 'boolean') return { error: 'stand.dirty: true, false or null' };
-  const c = normalizeCommit({
+  // The state of a PICTURE has its own, wider limits for branch and repo (the platform's text limit, MAX_BILD_TEXT); `normalizeCommit` (120 / 80)
+  // stays the rule of the request's own `commit` and of the `--sha` way. A value is never trimmed: a space at the edge is refused (K30).
+  if (typeof r.sha !== 'string' || !HEX40_RE.test(r.sha)) return { error: 'stand.sha: 40 lowercase hex characters' };
+  for (const f of ['branch', 'repo'] as const) {
+    const v = r[f];
+    if (typeof v !== 'string' || !v) return { error: `stand.${f} must be text` };
+    if (v.length > MAX_BILD_TEXT) return { error: `stand.${f} is longer than ${MAX_BILD_TEXT} characters` };
+    if (v !== v.trim()) return { error: `stand.${f} must not start or end with a space` };
+    if (/[\n\r\t]/.test(v) || CONTROL_RE.test(v))
+      return { error: `stand.${f} must be one line without control characters` };
+  }
+  let devRef: string | null = null;
+  if (r.devRef !== null && r.devRef !== undefined) {
+    const why = textProblem(r.devRef, MAX_COMMIT_TEXT, 'stand.devRef');
+    if (why) return { error: why };
+    if (/[\n\r\t]/.test(r.devRef as string)) return { error: 'stand.devRef must be one line' };
+    devRef = r.devRef as string;
+  }
+  if (r.inDev !== null && r.inDev !== undefined && typeof r.inDev !== 'boolean')
+    return { error: 'stand.inDev: true, false or null' };
+  if (typeof r.geprueftAm !== 'string' || Number.isNaN(Date.parse(r.geprueftAm)) || r.geprueftAm.length > 40)
+    return { error: 'stand.geprueftAm must be a time' };
+  const out: BildStand = {
     sha: r.sha,
-    branch: r.branch,
-    repo: r.repo,
-    devRef: r.devRef ?? null,
-    inDev: r.inDev ?? null,
-    geprueftAm: r.geprueftAm,
-  });
-  if ('error' in c) return { error: c.error.replace(/^commit\./, 'stand.') };
-  const out: BildStand = { ...c, dirty: r.dirty, quelle: r.quelle };
+    branch: r.branch as string,
+    repo: r.repo as string,
+    devRef,
+    inDev: (r.inDev ?? null) as boolean | null,
+    geprueftAm: new Date(r.geprueftAm).toISOString(),
+    dirty: r.dirty,
+    quelle: r.quelle,
+  };
   if (r.head_sha !== undefined) {
     if (typeof r.head_sha !== 'string' || !HEX40_RE.test(r.head_sha))
       return { error: 'stand.head_sha: 40 lowercase hex characters' };

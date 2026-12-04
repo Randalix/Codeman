@@ -744,7 +744,7 @@ Object.assign(CodemanApp.prototype, {
       )
     );
     if (typeof boardCommitEl === 'function')
-      body.append(boardCommitEl(n.anfrage?.commit, n.anfrage?.ohneStand, n.anfrage?.stand));
+      body.append(boardCommitEl(n.anfrage?.commit, n.anfrage?.ohneStand, n.anfrage?.stand, n.refs));
     if (n.anfrage?.technik) body.append(boardEl('p', 'pb-technik', `Technik: ${n.anfrage.technik}`));
   },
 

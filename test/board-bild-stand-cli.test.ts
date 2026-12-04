@@ -527,7 +527,8 @@ describe('board abnahme', () => {
     ).toBe(0);
     const b = body(x, '/anfrage');
     expect(b.commit).toMatchObject({ sha: SHA, repo: 'neon', inDev: true });
-    expect(b.refs[0].stand).toBeUndefined();
+    // Fix S2a-1, W1: the picture carries its own state too (the agent's git data, quelle git, dirty null); the request keeps its commit.
+    expect(b.refs[0].stand).toMatchObject({ sha: SHA, repo: 'neon', quelle: 'git', dirty: null });
     expect(b.refs[0].ohneStand).toBeUndefined();
   });
   it('--sha with a sidecar picture and a plain picture: git runs for the plain one only; the request keeps the commit git gave', async () => {
@@ -544,7 +545,7 @@ describe('board abnahme', () => {
     const b = body(x, '/anfrage');
     expect(b.commit.inDev).toBe(true);
     expect(b.refs[0].stand.quelle).toBe('sidecar');
-    expect(b.refs[1].stand).toBeUndefined();
+    expect(b.refs[1].stand).toMatchObject({ quelle: 'git', dirty: null }); // W1
   });
   it("--vorschau carries the pictures' own states, uploads nothing", async () => {
     const x = stub();
@@ -631,5 +632,142 @@ describe('N5: the CLI asks the switch `stand_pflicht` (exactly one GET, only whe
     ).toBe(2);
     expect(x.err.join('\n')).toContain('nicht gesichert');
     expect(alle(x).filter((k) => k.startsWith('POST'))).toEqual([]);
+  });
+});
+
+describe('Fix S2a-1: W1 (each Abnahme picture carries its state), W2 (branch up to 1000, no commit when long), K29, K30', () => {
+  it('W1: only --sha: every picture has `stand` (quelle git, dirty null), the request keeps its commit', async () => {
+    const x = stub();
+    expect(
+      await agentBoardAbnahme(
+        x.d,
+        abn({ ...dateien('a.png', 'b.png'), pruef: pruef('a.png', 'b.png'), sha: SHA.slice(0, 7), git: fakeGit().run })
+      )
+    ).toBe(0);
+    const b = body(x, '/anfrage');
+    expect(b.commit).toMatchObject({ sha: SHA, inDev: true });
+    for (const r of b.refs)
+      expect(r.stand).toMatchObject({ sha: SHA, branch: 'feat/x', repo: 'neon', quelle: 'git', dirty: null });
+    expect(b.refs[0].stand.head_sha).toBeUndefined();
+    expect(b.refs[0].stand.bild_sha256).toBeUndefined();
+  });
+  it('W1: only --ohne-stand: every picture has `ohneStand { grund }`, the request keeps its ohneStand', async () => {
+    const x = stub();
+    expect(
+      await agentBoardAbnahme(
+        x.d,
+        abn({ ...dateien('a.png', 'b.png'), pruef: pruef('a.png', 'b.png'), ohneStand: 'Konzept' })
+      )
+    ).toBe(0);
+    const b = body(x, '/anfrage');
+    expect(b.ohneStand).toEqual({ grund: 'Konzept' });
+    expect(b.refs.map((r: any) => r.ohneStand)).toEqual([{ grund: 'Konzept' }, { grund: 'Konzept' }]);
+    expect(b.refs.every((r: any) => r.stand === undefined)).toBe(true);
+  });
+  it("W1: the preview carries the pictures' states too", async () => {
+    const x = stub();
+    expect(
+      await agentBoardAbnahme(
+        x.d,
+        abn({ ...dateien('a.png'), pruef: pruef('a.png'), ohneStand: 'Konzept', vorschau: true })
+      )
+    ).toBe(0);
+    expect(body(x, '/anfrage').refs[0].ohneStand).toEqual({ grund: 'Konzept' });
+  });
+
+  const lang = (n: number) => 'b'.repeat(n);
+  it('W2: ONE sidecar state with branch <= 120 and repo <= 80: the request gets the commit (N1 §3); a longer branch (500) or repo: NO commit, the full state stands on the picture', async () => {
+    const kurz = stub();
+    expect(
+      await agentBoardAbnahme(
+        kurz.d,
+        abn({
+          ...dateien('a.png'),
+          pruef: pruef('a.png'),
+          sidecar: io({ 'a.png': sc('a.png', { branch: lang(120), repo: 'r'.repeat(80) }) }),
+        })
+      )
+    ).toBe(0);
+    expect(body(kurz, '/anfrage').commit).toMatchObject({ branch: lang(120), repo: 'r'.repeat(80) });
+    for (const over of [{ branch: lang(500) }, { branch: lang(121) }, { repo: 'r'.repeat(81) }]) {
+      const x = stub();
+      expect(
+        await agentBoardAbnahme(
+          x.d,
+          abn({ ...dateien('a.png'), pruef: pruef('a.png'), sidecar: io({ 'a.png': sc('a.png', over) }) })
+        ),
+        JSON.stringify(Object.keys(over))
+      ).toBe(0);
+      const b = body(x, '/anfrage');
+      expect(b.commit).toBeUndefined();
+      expect(b.refs[0].stand).toMatchObject({ sha: SHA, ...over });
+    }
+  });
+  it('W2: 1000 characters are taken (in a decision), 1001 is rc 2; the --sha way is untouched (its branch comes from git, limit 120)', async () => {
+    const x = stub();
+    expect(
+      await agentBoardEntscheidung(
+        x.d,
+        ent({ ...dateien('a.png'), sidecar: io({ 'a.png': sc('a.png', { branch: lang(1000) }) }) })
+      )
+    ).toBe(0);
+    expect(body(x, '/entscheidung').refs[0].stand.branch).toHaveLength(1000);
+    const y = stub();
+    expect(
+      await agentBoardEntscheidung(
+        y.d,
+        ent({ ...dateien('a.png'), sidecar: io({ 'a.png': sc('a.png', { branch: lang(1001) }) }) })
+      )
+    ).toBe(2);
+    expect(y.err.join('\n')).toContain('branch');
+  });
+  it('K30: a space at the edge of branch or repo is rc 2 with the field name, nothing uploaded', async () => {
+    for (const over of [{ branch: ' feat/x' }, { repo: 'neon ' }]) {
+      const x = stub();
+      expect(
+        await agentBoardEntscheidung(x.d, ent({ ...dateien('a.png'), sidecar: io({ 'a.png': sc('a.png', over) }) }))
+      ).toBe(2);
+      expect(x.err.join('\n')).toContain(Object.keys(over)[0]);
+      nichtsGesendet(x);
+    }
+  });
+  it('K29: a picture whose copy could not be stored is named with the reason and "sein Stand ist damit nicht gespeichert" (decision and request); no state is sent for it', async () => {
+    const gross = { fileSize: (p: string) => (p.endsWith('gross.png') ? 20 * 1024 * 1024 : 8) };
+    const e = stub();
+    expect(
+      await agentBoardEntscheidung(
+        e.d,
+        ent({
+          ...dateien('klein.png', 'gross.png'),
+          ...gross,
+          ohneStand: 'Konzept',
+          optionBild: ['a=klein.png', 'b=gross.png'],
+        })
+      )
+    ).toBe(0);
+    expect(e.err.join('\n')).toMatch(
+      /gross\.png: nicht im Board gespeichert \(größer als 10 MB\), sein Stand ist damit nicht gespeichert/
+    );
+    expect(e.err.join('\n')).not.toContain('klein.png: nicht im Board');
+    const a = stub();
+    expect(
+      await agentBoardAbnahme(
+        a.d,
+        abn({
+          ...dateien('klein.png', 'gross.png'),
+          ...gross,
+          pruef: pruef('klein.png', 'gross.png'),
+          sha: SHA.slice(0, 7),
+          git: fakeGit().run,
+        })
+      )
+    ).toBe(0);
+    expect(a.err.join('\n')).toMatch(
+      /gross\.png: nicht im Board gespeichert \(größer als 10 MB\), sein Stand ist damit nicht gespeichert/
+    );
+    const refs = body(a, '/anfrage').refs;
+    expect(refs[0].stand).toBeDefined();
+    expect(refs[1].kopie).toBeUndefined();
+    expect(refs[1].stand).toBeUndefined();
   });
 });

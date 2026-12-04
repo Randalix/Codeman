@@ -180,7 +180,7 @@ function boardAmpelEl(ampel) {
  * ja" never stands without it), "nein" is yellow, a click on the short sha copies the full one. No commit: "Stand unklar" (an old
  * request, grey), or with `ohneStand` ("kein Code-Stand: <Grund>", the reason as text only).
  */
-function boardCommitEl(c, ohneStand, stand) {
+function boardCommitEl(c, ohneStand, stand, refs) {
   const p = boardEl('p', 'pb-commit');
   // Stand-Sperren S2a: a request whose pictures stand at several states (or say "no code" for different reasons) has no commit of its own;
   // `stand` is the server's statement about the whole (the states stand under each picture). One state for all: it reads like a commit.
@@ -216,7 +216,12 @@ function boardCommitEl(c, ohneStand, stand) {
     }
   });
   kurz.title = `Vollen Hash kopieren: ${c.sha}`;
-  const dev = c.inDev === true ? 'ja' : c.inDev === false ? 'nein' : 'unbekannt';
+  // K28: a state that came from a SIDECAR never checked "in dev" (devRef and inDev are null): "ungeprüft", like under the picture (K8), not "unbekannt".
+  const ausSidecar =
+    (stand && stand.quelle === 'sidecar') ||
+    (refs || []).some((r) => r.stand && r.stand.quelle === 'sidecar' && r.stand.sha === c.sha);
+  const ungeprueft = ausSidecar && c.devRef === null && c.inDev === null;
+  const dev = c.inDev === true ? 'ja' : c.inDev === false ? 'nein' : ungeprueft ? 'ungeprüft' : 'unbekannt';
   const zeit = String(c.geprueftAm || '')
     .slice(0, 16)
     .replace('T', ' ');

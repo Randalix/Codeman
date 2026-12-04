@@ -764,6 +764,14 @@ function standPflichtFrage(deps: AgentDeps): () => Promise<boolean> {
 /** The line on stderr when a picture goes on without a state because the switch is off. */
 const STAND_PFLICHT_AUS_ZEILE = 'Stand-Pflicht ist aus (board.json)';
 
+/** K29: a picture whose copy the board could not store has no stored state either; the CLI says so with the file and the reason. */
+function nichtGespeichertZeile(abs: string, c: unknown): string {
+  const name = abs.split('/').pop() || abs;
+  const note = c && typeof c === 'object' && 'note' in c ? String((c as { note: string }).note) : 'unbekannter Grund';
+  const grund = note.replace(/^[^:]*: /, '').replace(/, nur Verweis gespeichert$/, '');
+  return `${name}: nicht im Board gespeichert (${grund}), sein Stand ist damit nicht gespeichert`;
+}
+
 /** The picture refs of a call as the board stores them: the copy, and the picture's own state (or why it has none). */
 function bildRef(host: string, abs: string, kopie: unknown, angabe: BildAngabe | undefined): Record<string, unknown> {
   return { art: 'datei', host, pfad: abs, ...(kopie ? { kopie } : {}), ...(angabe ?? {}) };
@@ -891,7 +899,9 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     if (st.globalCommit) commit = st.globalCommit;
     else {
       const es = gemeinsamerStand(o.host ?? hostname(), st.angaben);
-      if (es && 'sha' in es)
+      // A request's own `commit` has the narrower limits of the `--sha` way (branch 120, repo 80); a longer sidecar name makes NO commit, the server
+      // then forms `anfrage.stand` from the pictures and the display is the same (Fix S2a-1, W2).
+      if (es && 'sha' in es && es.branch.length <= 120 && es.repo.length <= 80)
         commit = {
           sha: es.sha,
           branch: es.branch,
@@ -922,35 +932,46 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       commit,
       ohneStand: o.ohneStand?.trim(),
       angaben: st.angaben,
-      nurGlobal: st.nurGlobal,
     });
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
+  const k29: string[] = [];
   for (const abs of files) {
     const c = await copyToBoard(deps, o.task, abs, o);
     results.push(c);
     if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
-    // A picture covered only by the global --sha / --ohne-stand keeps the request as it was (its `commit` / `ohneStand` is its state).
+    // EVERY picture carries its own state (Fix S2a-1, W1), also one covered only by the global --sha / --ohne-stand (the agent's git data,
+    // quelle git, dirty null / the reason); the request keeps its own `commit` / `ohneStand`. A picture whose copy could not be stored has
+    // no state stored (K29: said out loud below).
+    const gespeichert = !!(c && 'kopie' in c);
     refs.push(
       bildRef(
         host,
         abs,
-        c && 'kopie' in c ? c.kopie : undefined,
-        st.nurGlobal.has(abs) ? undefined : st.angaben.get(abs)
+        gespeichert ? (c as { kopie: unknown }).kopie : undefined,
+        gespeichert ? st.angaben.get(abs) : undefined
       )
     );
+    if (!gespeichert) k29.push(nichtGespeichertZeile(abs, c));
   }
+  const sageNichtGespeichert = () => {
+    for (const z of k29) deps.io.err(palette.warn(`${GLYPH.warn} ${z}`));
+  };
   const copies = refs.filter((r) => r.kopie);
   if (!copies.length) {
     const refused = copyRefusal(deps, o.task, results);
-    if (refused !== null) return refused;
-    return failWith(
-      deps,
-      `Kein Bild und kein Video ließ sich im Board speichern (${notes.join('; ')}). Video kürzen (unter 10 MB) oder ein Standbild schicken.`,
-      BOARD_EXIT.refused
-    );
+    const rc =
+      refused ??
+      failWith(
+        deps,
+        `Kein Bild und kein Video ließ sich im Board speichern (${notes.join('; ')}). Video kürzen (unter 10 MB) oder ein Standbild schicken.`,
+        BOARD_EXIT.refused
+      );
+    sageNichtGespeichert();
+    return rc;
   }
+  sageNichtGespeichert();
   const res = await deps.request(deps.ctx, {
     method: 'POST',
     path: `/api/board/${encodeURIComponent(o.task)}/anfrage`,
@@ -1017,7 +1038,6 @@ async function vorschau(
     commit?: CommitStand;
     ohneStand?: string;
     angaben: Map<string, BildAngabe>;
-    nurGlobal: Set<string>;
   }
 ): Promise<number> {
   const lokal: string[] = [];
@@ -1048,7 +1068,7 @@ async function vorschau(
         : {}),
       pruefpunkte: a.pruef.map((x) => ({ text: x.text, dateien: x.dateien })),
       refs: a.files.map((f) => ({
-        ...bildRef(a.host, f, undefined, a.nurGlobal.has(f) ? undefined : a.angaben.get(f)),
+        ...bildRef(a.host, f, undefined, a.angaben.get(f)),
         typ: typ(f),
       })),
     },
@@ -1648,16 +1668,25 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
+  const k29: string[] = [];
   for (const abs of files) {
     const c = await copyToBoard(deps, o.task, abs, o);
     results.push(c);
     if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
     if (c && 'kopie' in c) refs.push(bildRef(host, abs, c.kopie, st.angaben.get(abs)));
+    else k29.push(nichtGespeichertZeile(abs, c));
   }
+  const sageNichtGespeichert = () => {
+    for (const z of k29) deps.io.err(palette.warn(`${GLYPH.warn} ${z}`));
+  };
   if (!refs.length) {
     const refused = copyRefusal(deps, o.task, results);
-    if (refused !== null) return refused;
+    if (refused !== null) {
+      sageNichtGespeichert();
+      return refused;
+    }
   }
+  sageNichtGespeichert();
   const res = await deps.request(deps.ctx, {
     method: 'POST',
     path: `/api/board/${encodeURIComponent(o.task)}/entscheidung`,

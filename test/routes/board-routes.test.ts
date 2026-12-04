@@ -2868,4 +2868,170 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
       });
     });
   });
+
+  describe('Fix S2a-1: W1 in verlauf/ereignis, W2 branch up to 1000, K30', () => {
+    const H40 = (c: string) => c.repeat(40);
+    const bytes = (n: string) =>
+      Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.from(n)]);
+    const hoch = async (n: string) => {
+      const m = multipartFile(`${n}.png`, 'image/png', bytes(n));
+      const r = await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/kopie',
+        payload: m.body,
+        headers: { ...asAgent, 'content-type': m.contentType },
+      });
+      return { kopie: r.json().data.kopie as { id: string }, name: n };
+    };
+    const stand = (o: Record<string, unknown> = {}) => ({
+      sha: H40('a'),
+      head_sha: H40('a'),
+      branch: 'feat/x',
+      repo: 'neon',
+      dirty: false,
+      quelle: 'sidecar',
+      devRef: null,
+      inDev: null,
+      geprueftAm: '2026-12-04T21:00:00.000Z',
+      ...o,
+    });
+    const ref = (p: { kopie: { id: string }; name: string }, own: Record<string, unknown> = {}) => ({
+      art: 'datei',
+      host: 'albus',
+      pfad: `/x/${p.name}.png`,
+      kopie: p.kopie,
+      ...own,
+    });
+    const anfrage = (refs: unknown[], pics: { kopie: { id: string } }[], extra: Record<string, unknown> = {}) =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/anfrage',
+        headers: asAgent,
+        payload: {
+          aenderung: 'Kegel ohne Ringe',
+          frage: 'Sind die Ringe weg?',
+          refs,
+          pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: pics.map((x) => x.kopie.id) }],
+          ...extra,
+        },
+      });
+    const eintrag = (station: string) => h.store.read(T1).filter((e) => e.station === station);
+    const klickAb = async (id: string, art = 'nachbessern') => {
+      h.store.append({
+        task: T1,
+        station: 'urteil',
+        text: 'p1',
+        ref: id,
+        urteil: { punkt: 'p1', wert: 'ok' },
+        klick: { quelle: 'browser-ui' },
+      } as never);
+      return h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/klick',
+        headers: asUi,
+        payload: { art, ort: 'Board', anfrage: id, text: 'weil' },
+      });
+    };
+    const verlauf = async () =>
+      (await h.app.inject({ method: 'GET', url: '/api/board/verlauf?form=ereignisse', headers: asUi })).json().data
+        .ereignisse as any[];
+
+    it('W1: an approval with the global commit and a state per picture (quelle git, dirty null): verlauf and ereignis show the state per picture, never "Stand fehlt"; the same with only the global reason', async () => {
+      const a = await hoch('a');
+      const commit = {
+        sha: H40('a'),
+        branch: 'feat/x',
+        repo: 'neon',
+        devRef: 'origin/dev',
+        inDev: true,
+        geprueftAm: '2026-12-04T21:00:00.000Z',
+      };
+      const git = stand({ head_sha: undefined, dirty: null, quelle: 'git', devRef: 'origin/dev', inDev: true });
+      const r = await anfrage([ref(a, { stand: git })], [a], { commit });
+      expect(r.statusCode).toBe(200);
+      expect((await klickAb(r.json().data.id)).statusCode).toBe(200);
+      const b = await hoch('b');
+      const r2 = await anfrage([ref(b, { ohneStand: { grund: 'Konzept' } })], [b], { ohneStand: { grund: 'Konzept' } });
+      expect(r2.statusCode).toBe(200);
+      expect((await klickAb(r2.json().data.id)).statusCode).toBe(200);
+      const ev = (await verlauf()).filter((e) => e.typ === 'nachbessern');
+      expect(ev).toHaveLength(2);
+      for (const e of ev) expect(e.stand_fehlt).toBe(false);
+      const mitCommit = ev.find((e) => e.stand && 'sha' in e.stand)!;
+      expect(mitCommit.bilder[0].stand).toMatchObject({ quelle: 'git', dirty: null, sha: H40('a') });
+      const ohne = ev.find((e) => !e.stand || !('sha' in e.stand))!;
+      expect(ohne.bilder[0].stand).toEqual({ ohneStand: 'Konzept' });
+      const einzel = (
+        await h.app.inject({ method: 'GET', url: `/api/board/ereignis/${mitCommit.ereignis_id}`, headers: asUi })
+      ).json().data;
+      expect(einzel.bilder[0].stand.quelle).toBe('git');
+      expect(einzel.stand_fehlt).toBe(false);
+    });
+    it('W1: with a global commit and a picture whose own state names ANOTHER sha: 400 (K7 stays)', async () => {
+      const a = await hoch('a');
+      const commit = {
+        sha: H40('a'),
+        branch: 'feat/x',
+        repo: 'neon',
+        devRef: null,
+        inDev: null,
+        geprueftAm: '2026-12-04T21:00:00.000Z',
+      };
+      expect((await anfrage([ref(a, { stand: stand({ sha: H40('c') }) })], [a], { commit })).statusCode).toBe(400);
+    });
+    it('W2: a state with branch 500 and NO commit: taken; `anfrage.stand` is the full state (branch 500); the click reads it; 1000 is fine, 1001 and a space at the edge are 400', async () => {
+      const a = await hoch('a');
+      const lang = 'b'.repeat(500);
+      const r = await anfrage([ref(a, { stand: stand({ branch: lang }) })], [a]);
+      expect(r.statusCode).toBe(200);
+      const e = eintrag('anfrage')[0];
+      expect(e.anfrage?.commit).toBeUndefined();
+      expect(e.anfrage?.stand).toMatchObject({ sha: H40('a'), branch: lang });
+      expect(e.refs[0]).toMatchObject({ stand: { branch: lang } });
+      expect((await klickAb(r.json().data.id)).statusCode).toBe(200);
+      const node = (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' }))
+        .json()
+        .data.flow.nodes.find((n: { title: string; autor?: unknown }) => n.title === 'Nachbessern' && !n.autor);
+      expect(node.stand).toMatchObject({ sha: H40('a'), branch: lang });
+      const b = await hoch('b');
+      expect(
+        (await anfrage([ref(b, { stand: stand({ branch: 'b'.repeat(1000), repo: 'r'.repeat(1000) }) })], [b]))
+          .statusCode
+      ).toBe(200);
+      const c = await hoch('c');
+      for (const bad of [{ branch: 'b'.repeat(1001) }, { repo: 'r'.repeat(1001) }, { branch: ' x' }, { repo: 'x ' }]) {
+        const x = await anfrage([ref(c, { stand: stand(bad) })], [c]);
+        expect(x.statusCode, JSON.stringify(Object.keys(bad))).toBe(400);
+        expect(x.json().error).toContain(Object.keys(bad)[0]);
+      }
+    });
+    it("W2: the state of the whole of a DECISION (`entscheidung.stand`) takes branch 500 too; the request's own `commit` keeps its 120 / 80 (`normalizeCommit` is untouched)", async () => {
+      const a = await hoch('a');
+      const r = await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/entscheidung',
+        headers: asAgent,
+        payload: {
+          frage: 'Welche Farbe?',
+          optionen: [
+            { key: 'a', text: 'Blau' },
+            { key: 'b', text: 'Rot' },
+          ],
+          refs: [ref(a, { stand: stand({ branch: 'b'.repeat(500) }) })],
+        },
+      });
+      expect(r.statusCode).toBe(200);
+      expect(eintrag('entscheidung')[0].entscheidung?.stand).toMatchObject({ branch: 'b'.repeat(500) });
+      const c = await hoch('c');
+      const zuLang = {
+        sha: H40('a'),
+        branch: 'b'.repeat(121),
+        repo: 'neon',
+        devRef: null,
+        inDev: null,
+        geprueftAm: '2026-12-04T21:00:00.000Z',
+      };
+      expect((await anfrage([ref(c, {})], [c], { commit: zuLang })).statusCode).toBe(400);
+    });
+  });
 });

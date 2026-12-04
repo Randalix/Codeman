@@ -14,6 +14,7 @@
  */
 import {
   MAX_BILD_EXTRA_KEYS,
+  MAX_BILD_TEXT,
   bildTextProblem,
   normalizeBildExtra,
   normalizeBildStand,
@@ -36,9 +37,9 @@ const EIGENE = new Set(['sha', 'head_sha', 'branch', 'repo', 'dirty', 'patch_sha
 const TEXT_PFLICHT = ['profil', 'werkzeug', 'repro_cmd', 'geraet'] as const;
 const HEX64_PFLICHT = ['schalterwerte_sha256'] as const;
 
-/** `branch` and `repo` end up in the commit shape of a request (`normalizeCommit`): their own, smaller limits. */
-const MAX_BRANCH = 120;
-const MAX_REPO = 80;
+/** `branch` and `repo` of a picture's state: the platform's text limit (1000), like every text; not trimmed (a space at the edge is refused, K30). */
+const MAX_BRANCH = MAX_BILD_TEXT;
+const MAX_REPO = MAX_BILD_TEXT;
 
 export interface SidecarErgebnis {
   stand: BildStand;
@@ -74,6 +75,8 @@ export function pruefeSidecar(raw: unknown, jetzt: Date = new Date()): SidecarEr
       );
     if ((r[f] as string).length > max) return { error: `Sidecar: ${f} ist länger als ${max} Zeichen` };
     if (/[\n\r\t]/.test(r[f] as string)) return { error: `Sidecar: ${f} muss einzeilig sein` };
+    if (r[f] !== (r[f] as string).trim())
+      return { error: `Sidecar: ${f} darf nicht mit einem Leerzeichen beginnen oder enden` };
   }
   if (typeof r.dirty !== 'boolean') return fehlt('dirty');
   if (r.dirty === true && (typeof r.patch_sha256 !== 'string' || !HEX64.test(r.patch_sha256)))
@@ -113,8 +116,8 @@ export function pruefeSidecar(raw: unknown, jetzt: Date = new Date()): SidecarEr
   const stand = normalizeBildStand({
     sha: r.sha,
     head_sha: r.head_sha,
-    branch: (r.branch as string).trim(),
-    repo: (r.repo as string).trim(),
+    branch: r.branch,
+    repo: r.repo,
     dirty: r.dirty,
     ...(r.patch_sha256 !== undefined ? { patch_sha256: r.patch_sha256 } : {}),
     bild_sha256: r.bild_sha256,

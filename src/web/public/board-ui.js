@@ -1603,7 +1603,7 @@ Object.assign(CodemanApp.prototype, {
     }
     // Check points (board-pruef-ui.js): only read here; Joe judges them in "Für dich".
     if (n.pruefpunkte?.length && this._boardPruefFuer) box.append(this._boardPruefFuer(d, n, { nurLesen: true }));
-    if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit, a.ohneStand, a.stand));
+    if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit, a.ohneStand, a.stand, n.refs));
     // The state of each picture that has one of its own (a sidecar, --stand ...); a request's pictures are held by its own line above.
     if (typeof boardBilderStandEl === 'function' && !(a.teile && a.teile.length)) {
       const bs = boardBilderStandEl(n.refs, { fehlt: !(a.commit || a.ohneStand || a.stand) });
