@@ -31,7 +31,9 @@
  *   `seit` an ISO time (default: 30 days back), `n` 1-500 (default 50), newest first; any other value is 400. Who sees which line (W1):
  *   in single-user mode every caller sees everything, as a peek does today; in multi-user mode a line is visible when the caller may see
  *   the OWNER of its receiver OR of its sender as recorded at post time (so it stays visible, or hidden, after a session is deleted),
- *   and an admin sees all.
+ *   and an admin sees all. Lines of the one-time backfill (`nachgetragen.jsonl`, no owners) are therefore for an admin only in multi-user
+ *   mode; they carry `herkunft: "nachgetragen"`, `belegt: false`, `zeit_genau: false`, `an_quelle` and `quelle`, and the answer has
+ *   `hinweis` (the gap notice) whenever one is in it.
  *
  * Nothing here writes to a pane. Downstream (Randalix fork) additions, marked below: a
  * post schedules the inbox nudger (`nudge: false` opts out; the nudger types one short

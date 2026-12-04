@@ -60,7 +60,7 @@ other's post are visible instead of silently stalled (HTTP:
 `POST/GET /api/v1/sessions/:id/inbox`, `POST …/inbox/ack`). Every message ever posted, also an
 acknowledged one, is kept in a read-only **archive** (secrets masked):
 `codeman agent archiv suche <text> [--von <id>] [--an <id>] [--seit <ISO>] [--n <k>] [--json]`
-(`GET /api/v1/agent-inbox/archiv`); it shows all messages you may see and cannot change or delete anything. Prefer it over `input` for
+(`GET /api/v1/agent-inbox/archiv`); it shows all messages you may see and cannot change or delete anything. Lines filled in later from Claude session logs (a one-time backfill) are marked "(nachgetragen, nicht belegt)": not proven, the time is an estimate, `--json` adds `herkunft`, `belegt`, `zeit_genau`, `an_quelle` (`claude-sitzung`: the receiver is the Claude session id of the log, which can differ from the Codeman id) and `quelle`; a notice about the gaps (`hinweis`) follows when one is in the answer. Prefer it over `input` for
 anything that is a message rather than a prompt — it never starts a billed turn and
 never risks a control byte in a fullscreen TUI.
 

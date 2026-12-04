@@ -779,7 +779,7 @@ reasons behind each rule: [discussion #558](https://github.com/Ark0N/Codeman/dis
 | `GET` | `/api/v1/sessions/:id/inbox` | `?wait=<ms>` (optional) | `{ sessionId, receiver, messages, pending, unseen, wait? }` |
 | `POST` | `/api/v1/sessions/:id/inbox/ack` | `{ ids: string[] }` (1 to 200) | `{ sessionId, removed, pending, unseen }` |
 | `GET` | `/api/v1/agent-inbox/summary` | | `{ sessions: { [id]: { pending, unseen, oldestUnseenAt, parked } } }` |
-| `GET` | `/api/v1/agent-inbox/archiv` | `?suche=&von=&an=&seit=&n=` | `{ zeilen: [{ id, von, an, zeit, text, maskiert, quiet?, abgelehnt? }], kaputt, dateien }` (the mailbox archive, read only, newest first) |
+| `GET` | `/api/v1/agent-inbox/archiv` | `?suche=&von=&an=&seit=&n=` | `{ zeilen: [{ id, von, an, zeit, text, maskiert, quiet?, abgelehnt?, herkunft?, belegt?, zeit_genau?, an_quelle?, quelle? }], hinweis?, kaputt, dateien }` (the mailbox archive, read only, newest first; backfilled lines carry `herkunft: "nachgetragen"`, `belegt: false`, `zeit_genau: false`, and `hinweis` is the gap notice while one is in the answer) |
 
 A message is `{ id, from, text, createdAt, seen }`. `from` is a session id or
 `null` (the user); `seen` says whether the receiver had read it before this read.

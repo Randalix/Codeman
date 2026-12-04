@@ -19,6 +19,14 @@
  * READING. `lesenArchiv` streams the month files from newest to oldest, skips a broken line (and counts it), applies the filters and stops
  * as soon as the newest `n` are in hand. The text it returns is the stored, masked text (masked once more: idempotent). It never writes.
  *
+ * NACHGETRAGEN (postfach-nachtrag-protokolle-plan.md, Teil 5; review K3): next to the month files there may be ONE more file,
+ * `nachgetragen.jsonl`, written once by a script from what Claude sessions read from their mailbox with the CLI (not by this service). It does
+ * not match the month pattern, so it is read ON PURPOSE: always IN FULL (it holds lines of any time, so the "older months hold older lines"
+ * stop does not apply to it), filtered by `seit` and the other filters like a month, with the same guards (a link is never followed, a line
+ * over the limit is skipped and counted), and sorted together with the month lines. Every line of it counts as `herkunft: "nachgetragen"`,
+ * `belegt: false`, `zeit_genau: false` whatever it says itself (the reader never claims proof). It has no owners, so in multi-user mode only
+ * an admin sees it (`canAccessOwned(user, undefined)`). The answer carries `hinweis` (the gap notice) whenever at least one such line is in it.
+ *
  * @module web/agent-inbox-archiv
  */
 
@@ -59,7 +67,34 @@ export interface ArchivZeile {
   bytes?: number;
   anOwner?: string;
   vonOwner?: string;
+  /** Only on lines of `nachgetragen.jsonl` (the reader sets the first three itself; `an_quelle` and `quelle` are passed through as stored). */
+  herkunft?: 'nachgetragen';
+  belegt?: false;
+  zeit_genau?: false;
+  /** What `an` is: `claude-sitzung` = the Claude session id of the log, which can differ from the Codeman id after /clear or a resume (K4). */
+  an_quelle?: string;
+  /** The log file the line was read from (no path). */
+  quelle?: string;
 }
+
+/** The lines the reader built itself from `nachgetragen.jsonl`: only these may carry the backfill marks (a month line that claims them has them stripped). */
+const AUS_NACHGETRAGEN = new WeakSet<ArchivZeile>();
+
+/** A month line never carries the backfill marks (only the reader sets them, on lines of `nachgetragen.jsonl`). */
+function stripNachgetragen<T extends Partial<ArchivZeile>>(z: T): T {
+  const { herkunft: _h, belegt: _b, zeit_genau: _z, an_quelle: _a, quelle: _q, ...rest } = z;
+  return rest as unknown as T;
+}
+
+/** The file of the one-time backfill (see the header); it does not match `MONAT_DATEI_RE`. */
+export const NACHGETRAGEN_DATEI = 'nachgetragen.jsonl';
+
+/**
+ * The gap notice of a search that shows at least one backfilled line (plan, part 5; K4 adds the last sentence). Word for word; the CLI prints
+ * it as one line at the end and `--json` carries it as `hinweis`.
+ */
+export const NACHGETRAGEN_HINWEIS =
+  'Nachgetragen aus Sitzungsprotokollen: nur von Claude-Sitzungen per CLI gelesene Nachrichten, Absender 8 Zeichen, Zeit geschätzt; abgelehnte und ungelesen abgelaufene fehlen. Empfänger ist die Claude-Sitzungs-Id des Protokolls; sie kann von der Codeman-Id abweichen.';
 
 /** The month a time belongs to, UTC: `2026-12`. */
 export const monatVon = (ms: number): string => new Date(ms).toISOString().slice(0, 7);
@@ -306,6 +341,8 @@ export type ArchivAusgabe = Omit<ArchivZeile, 'anOwner' | 'vonOwner'>;
 
 export interface ArchivAntwort {
   zeilen: ArchivAusgabe[];
+  /** Present only when at least one line of the answer is a backfilled one: the gap notice (NACHGETRAGEN_HINWEIS). */
+  hinweis?: string;
   /** Lines that could not be read (broken JSON, wrong shape, too long). */
   kaputt: number;
   /** Month files looked at. */
@@ -355,9 +392,74 @@ export async function lesenArchiv(f: ArchivFrage): Promise<ArchivAntwort> {
     // Older months hold only older lines (a line is filed by its own time): enough in hand, stop.
     if (treffer.length >= f.n) break;
   }
-  const zeilen = treffer
+  // The backfill file: ALWAYS read in full (it holds lines of every time, so the stop above never applies to it), then sorted in with the months.
+  const nach = await lesenNachgetragen(ordner, f, nadel, von, an, neuerZuerst);
+  kaputt += nach.kaputt;
+  dateien += nach.gelesen ? 1 : 0;
+  // A line that is in a month file as well is the proven one: the backfilled twin is dropped.
+  const ids = new Set(treffer.map((z) => z.id));
+  const alle = treffer.concat(nach.zeilen.filter((z) => !ids.has(z.id)));
+  const zeilen = alle
     .sort(neuerZuerst)
     .slice(0, f.n)
-    .map(({ anOwner: _a, vonOwner: _v, ...rest }) => ({ ...rest, text: archivMaske(rest.text).text }));
-  return { zeilen, kaputt, dateien };
+    .map((z) => {
+      const { anOwner: _a, vonOwner: _v, ...rest } = z;
+      const eigen = AUS_NACHGETRAGEN.has(z) ? rest : stripNachgetragen(rest);
+      return { ...eigen, text: archivMaske(rest.text).text };
+    });
+  return {
+    zeilen,
+    ...(zeilen.some((z) => z.herkunft === 'nachgetragen') ? { hinweis: NACHGETRAGEN_HINWEIS } : {}),
+    kaputt,
+    dateien,
+  };
+}
+
+/**
+ * `nachgetragen.jsonl` in full: the same guards as a month file (`zeilenVon` refuses a link and skips a line over the limit), the same filters,
+ * the newest `n` kept as it goes. A line that is not a backfilled one (no `herkunft: "nachgetragen"`) is counted as broken, never trusted.
+ * The reader sets `herkunft`, `belegt` and `zeit_genau` itself.
+ */
+async function lesenNachgetragen(
+  ordner: string,
+  f: ArchivFrage,
+  nadel: string | undefined,
+  von: string | undefined,
+  an: string | undefined,
+  neuerZuerst: (a: ArchivZeile, b: ArchivZeile) => number
+): Promise<{ zeilen: ArchivZeile[]; kaputt: number; gelesen: boolean }> {
+  const datei = join(ordner, NACHGETRAGEN_DATEI);
+  const st = await lstat(datei).catch(() => null);
+  if (!st || !st.isFile() || st.isSymbolicLink()) return { zeilen: [], kaputt: 0, gelesen: false };
+  let kaputt = 0;
+  let treffer: ArchivZeile[] = [];
+  for await (const roh of zeilenVon(datei)) {
+    const z = roh === null ? null : parseZeile(roh);
+    if (!z || (z as { herkunft?: unknown }).herkunft !== 'nachgetragen') {
+      kaputt++;
+      continue;
+    }
+    if (Date.parse(z.zeit) < f.seit) continue;
+    if (!passt(z.von, von) || !passt(z.an, an)) continue;
+    if (nadel && !z.text.toLowerCase().includes(nadel)) continue;
+    const eigen: ArchivZeile = {
+      v: 1,
+      id: z.id,
+      von: z.von,
+      an: z.an,
+      zeit: z.zeit,
+      text: z.text,
+      maskiert: typeof z.maskiert === 'number' ? z.maskiert : 0,
+      herkunft: 'nachgetragen',
+      belegt: false,
+      zeit_genau: false,
+      ...(typeof z.an_quelle === 'string' && z.an_quelle.length <= 40 ? { an_quelle: z.an_quelle } : {}),
+      ...(typeof z.quelle === 'string' && z.quelle.length <= 255 ? { quelle: z.quelle } : {}),
+    };
+    if (f.sichtbar && !f.sichtbar(eigen)) continue;
+    AUS_NACHGETRAGEN.add(eigen);
+    treffer.push(eigen);
+    if (treffer.length > f.n * 4 + 64) treffer = treffer.sort(neuerZuerst).slice(0, f.n);
+  }
+  return { zeilen: treffer.sort(neuerZuerst).slice(0, f.n), kaputt, gelesen: true };
 }

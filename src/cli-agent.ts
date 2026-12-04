@@ -2222,6 +2222,12 @@ interface ArchivRow {
   quiet?: boolean;
   abgelehnt?: string;
   maskiert?: number;
+  /** `nachgetragen`: filled in later from session logs (not proven, the time is an estimate). */
+  herkunft?: string;
+  belegt?: boolean;
+  zeit_genau?: boolean;
+  an_quelle?: string;
+  quelle?: string;
 }
 
 /**
@@ -2244,7 +2250,7 @@ export async function agentArchivSuche(
     query: { suche: o.text, von: o.von, an: o.an, seit: o.seit, n },
   });
   if (!res.json?.success) return fail(deps, describeFailure(res), res.status === 400 ? 2 : EXIT.error);
-  const data = res.json.data as { zeilen?: ArchivRow[]; kaputt?: number } | undefined;
+  const data = res.json.data as { zeilen?: ArchivRow[]; kaputt?: number; hinweis?: string } | undefined;
   const zeilen = data?.zeilen ?? [];
   if (deps.json) {
     emitJson(deps, data ?? {});
@@ -2255,9 +2261,13 @@ export async function agentArchivSuche(
     const eine = terminalSafeText(z.text).replace(/\s+/g, ' ').trim();
     const text = eine.length > 200 ? `${eine.slice(0, 199)}…` : eine;
     const marke = z.abgelehnt ? `‹abgelehnt: ${z.abgelehnt}› ` : '';
-    deps.io.out(`${z.zeit} ${kurz(z.von)} → ${kurz(z.an)} [${z.id.slice(0, 8)}] ${marke}${text}`);
+    // A backfilled line (from a session log, not proven, the time an estimate) says so on the line itself.
+    const nach = z.herkunft === 'nachgetragen' ? ' (nachgetragen, nicht belegt)' : '';
+    deps.io.out(`${z.zeit} ${kurz(z.von)} → ${kurz(z.an)} [${z.id.slice(0, 8)}] ${marke}${text}${nach}`);
   }
   if (zeilen.length === 0) deps.io.out(palette.muted('keine Treffer'));
+  // The gap notice (the server's own words), once, as the last line, when a backfilled line is in the output.
+  if (data?.hinweis && zeilen.some((z) => z.herkunft === 'nachgetragen')) deps.io.out(palette.muted(data.hinweis));
   if (data?.kaputt) deps.io.err(palette.muted(`${data.kaputt} unlesbare Zeile(n) im Archiv übersprungen`));
   return EXIT.ok;
 }
@@ -3610,7 +3620,7 @@ export function registerAgentCommands(program: Command): Command {
   archiv
     .command('suche [text...]')
     .description(
-      'Search the archive (newest first, default the last 30 days). The text is a case-insensitive part of the message. Shows all messages you may see; read only'
+      'Search the archive (newest first, default the last 30 days). The text is a case-insensitive part of the message. Shows all messages you may see; read only. Lines filled in later from Claude session logs (one-time backfill) carry "(nachgetragen, nicht belegt)"; --json adds herkunft, belegt, zeit_genau, an_quelle (claude-sitzung: the Claude session id of the log, which can differ from the Codeman id) and quelle, and a notice about the gaps (field hinweis) follows the lines'
     )
     .option('--von <id>', 'Only messages from this session (8+ characters of its id) or `user`')
     .option('--an <id>', 'Only messages to this session (8+ characters of its id) or `user`')
