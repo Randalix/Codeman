@@ -236,10 +236,16 @@ describe('(5) the template `standard-look`', () => {
       [],
     ];
     for (const s of seiten)
-      for (const art of ['meilenstein', 'unterpunkt', 'punkt', 'stelle', undefined])
-        expect(win.__lf(JSON.parse(JSON.stringify(s)), art), `${JSON.stringify(s)?.slice(0, 40)} ${art}`).toBe(
-          s ? seiteLookFuer(s, art as string) : false
-        );
+      for (const art of ['meilenstein', 'unterpunkt', 'punkt', 'stelle', undefined]) {
+        // A kind the node does not carry (K6): the browser does not guess and leaves the decision to the server's answer (`look`); on a
+        // page without `nur-unterpunkte` there is nothing to guess, so it agrees with the server then as well.
+        const nurUnter = !!s?.some((x) => x.baustein === 'kopf' && x.look === 'nur-unterpunkte');
+        if (art === undefined && nurUnter) expect(win.__lf(JSON.parse(JSON.stringify(s)), art)).toBe(true);
+        else
+          expect(win.__lf(JSON.parse(JSON.stringify(s)), art), `${JSON.stringify(s)?.slice(0, 40)} ${art}`).toBe(
+            s ? seiteLookFuer(s, art as string) : false
+          );
+      }
   });
   it('K1 the RENDERED head: the milestone of the area has no look line, its sub-point has one', () => {
     const win = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/', runScripts: 'outside-only' })
