@@ -233,18 +233,20 @@ export type KartenDatei =
  * comes from a client (`choreo` joins it when Joe has chosen, one line here). K13: a layer name must contain NO `_`: `NAMEN` splits
  * `${ebene}_png` / `${ebene}_json` at the underscore (a test checks every layer).
  */
-export const EBENEN = ['lauf'] as const;
+export const EBENEN = ['lauf', 'choreo'] as const;
 export type Ebene = (typeof EBENEN)[number];
 export const istEbene = (x: unknown): x is Ebene => typeof x === 'string' && (EBENEN as readonly string[]).includes(x);
 /** What a layer's JSON may weigh. */
 export const MAX_KENNZAHLEN_BYTES = 64 * 1024;
 
-export type KartenArt = 'json' | 'transform' | 'png' | `${Ebene}_png` | `${Ebene}_json`;
+/** `choreo_band`: the strip `Lxx_choreo_band.png` under the choreography map (a fixed name too; it has no layer of its own). */
+export type KartenArt = 'json' | 'transform' | 'png' | `${Ebene}_png` | `${Ebene}_json` | 'choreo_band';
 
 const NAMEN = (lv: string, art: KartenArt): string => {
   if (art === 'json') return `${lv}.json`;
   if (art === 'png') return `${lv}.png`;
   if (art === 'transform') return 'transform.json';
+  if (art === 'choreo_band') return `${lv}_choreo_band.png`;
   const [ebene, ende] = art.split('_') as [Ebene, 'png' | 'json'];
   return `${lv}_${ebene}.${ende}`;
 };
@@ -302,20 +304,73 @@ export async function leseBegrenzt(pfad: string, size: number, max: number): Pro
 
 const PNG_SIGNATUR = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** Width and height of a PNG from its first 24 bytes (signature, then the IHDR chunk); null when it is no PNG. Never reads more. */
+/** The colour types a PNG may have (K14): anything else is "no PNG". */
+const PNG_FARBTYPEN = new Set([0, 2, 3, 4, 6]);
+/** The chunk search for a `tRNS` chunk goes at most this far, over at most `PNG_MAX_CHUNKS` chunk heads (K15). */
+const PNG_SUCHE_BYTES = 1024 * 1024;
+const PNG_MAX_CHUNKS = 64;
+
+/**
+ * Width and height of a PNG from its first 26 bytes (signature, the IHDR chunk with the length 13, and the colour type at byte 25);
+ * null when it is no PNG: no signature, no IHDR of length 13, size zero or a colour type other than 0, 2, 3, 4, 6 (K14). Never reads more.
+ */
 export async function pngKopf(pfad: string): Promise<{ breite: number; hoehe: number } | null> {
+  const k = await pngKopfMitFarbtyp(pfad);
+  return k ? { breite: k.breite, hoehe: k.hoehe } : null;
+}
+
+async function pngKopfMitFarbtyp(pfad: string): Promise<{ breite: number; hoehe: number; farbtyp: number } | null> {
   let fh;
   try {
     fh = await open(pfad, 'r');
-    const buf = Buffer.alloc(24);
-    const { bytesRead } = await fh.read(buf, 0, 24, 0);
-    if (bytesRead < 24) return null;
+    const buf = Buffer.alloc(26);
+    const { bytesRead } = await fh.read(buf, 0, 26, 0);
+    if (bytesRead < 26) return null;
     if (!buf.subarray(0, 8).equals(PNG_SIGNATUR) || buf.toString('latin1', 12, 16) !== 'IHDR') return null;
+    if (buf.readUInt32BE(8) !== 13) return null;
+    const farbtyp = buf[25];
+    if (!PNG_FARBTYPEN.has(farbtyp)) return null;
     const breite = buf.readUInt32BE(16);
     const hoehe = buf.readUInt32BE(20);
-    return breite > 0 && hoehe > 0 ? { breite, hoehe } : null;
+    return breite > 0 && hoehe > 0 ? { breite, hoehe, farbtyp } : null;
   } catch {
     return null;
+  } finally {
+    await fh?.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Whether a PNG has transparency (BK ae93f09f): the colour type is 4 (grey + alpha) or 6 (RGBA), or a `tRNS` chunk stands before the first
+ * `IDAT`. The search reads only chunk HEADS (8 bytes each, by position), at most 64 of them and not beyond byte 1 MiB; a length that
+ * does not fit into that rest, a type that is not four ASCII letters or the end of the head chunks (`IDAT`, `IEND`) is "no alpha".
+ * Never throws; a file that is no PNG has none.
+ */
+export async function pngHatAlpha(pfad: string): Promise<boolean> {
+  const kopf = await pngKopfMitFarbtyp(pfad);
+  if (!kopf) return false;
+  if (kopf.farbtyp === 4 || kopf.farbtyp === 6) return true;
+  let fh;
+  try {
+    fh = await open(pfad, 'r');
+    let pos = 8 + 12 + 13; // signature, then the IHDR chunk (length, type, 13 bytes of data, CRC)
+    const kopfBuf = Buffer.alloc(8);
+    for (let i = 0; i < PNG_MAX_CHUNKS; i++) {
+      if (pos + 8 > PNG_SUCHE_BYTES) return false;
+      const { bytesRead } = await fh.read(kopfBuf, 0, 8, pos);
+      if (bytesRead < 8) return false;
+      const laenge = kopfBuf.readUInt32BE(0);
+      const typ = kopfBuf.toString('latin1', 4, 8);
+      if (!/^[A-Za-z]{4}$/.test(typ)) return false;
+      if (typ === 'tRNS') return true;
+      if (typ === 'IDAT' || typ === 'IEND') return false;
+      // the length must fit into the rest up to 1 MiB (K15)
+      if (laenge > PNG_SUCHE_BYTES - (pos + 8)) return false;
+      pos += 12 + laenge;
+    }
+    return false;
+  } catch {
+    return false;
   } finally {
     await fh?.close().catch(() => undefined);
   }

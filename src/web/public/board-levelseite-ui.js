@@ -137,7 +137,7 @@ Object.assign(CodemanApp.prototype, {
         // The layer "Letzter Lauf": read before the map is drawn, so the switch starts on the right side; it never breaks the map.
         if (e.z === 'ok') {
           e.z = 'laedt';
-          e.lauf = await this._boardLevelLauf(lv);
+          [e.lauf, e.choreo] = await Promise.all([this._boardLevelLauf(lv), this._boardLevelEbene(lv, 'choreo')]);
           if (cache.map.get(lv) !== e) return;
           e.z = 'ok';
         }
@@ -147,16 +147,25 @@ Object.assign(CodemanApp.prototype, {
     return e;
   },
 
+  /** The state of the layer "Letzter Lauf" of level `lv` (see `_boardLevelEbene`). */
+  _boardLevelLauf(lv) {
+    return this._boardLevelEbene(lv, 'lauf');
+  },
+
   /**
-   * The state of the layer "Letzter Lauf" of level `lv`: `{ z: 'ok'|'fehlt'|'unlesbar'|'groesse'|'kein-png'|'zu-gross'|'fehler', info?, bildUrl }`.
-   * 'ok' carries `info` (stand, standKennzahlen, kennzahlen, ungueltig; a figures file that cannot be read gives `kennzahlenFehler` and the
-   * picture still shows). Never throws.
+   * The state of a layer (`lauf` or `choreo`) of level `lv`:
+   * `{ z: 'ok'|'fehlt'|'unlesbar'|'groesse'|'kein-png'|'zu-gross'|'fehler', info?, bildUrl, bandUrl? }`.
+   * 'ok' carries `info` (the answer of the info route: stand, standKennzahlen, kennzahlen or `choreo`, ungueltig, alpha, abgleich, band; a
+   * figures file that cannot be read gives `kennzahlenFehler` and the picture still shows). The call waits at most 4 s (an AbortController
+   * and setTimeout, NOT AbortSignal.timeout: fake timers drive these; K11/K17), else the state is 'fehler'. Never throws.
    */
-  async _boardLevelLauf(lv) {
-    const basis = `/api/board/levelkarte/${lv}/ebene/lauf`;
-    const aus = { z: 'fehler', bildUrl: boardUrl(`${basis}/bild`) };
-    // K11/K17: the info call waits at most 4 s (an AbortController and setTimeout, NOT AbortSignal.timeout: fake timers drive these),
-    // else the card would stay in 'laedt'. An abort makes `_api` answer null: state 'fehler', the map as before, no switch.
+  async _boardLevelEbene(lv, ebene) {
+    const basis = `/api/board/levelkarte/${lv}/ebene/${ebene}`;
+    const aus = {
+      z: 'fehler',
+      bildUrl: boardUrl(`${basis}/bild`),
+      ...(ebene === 'choreo' ? { bandUrl: boardUrl(`${basis}/band`) } : {}),
+    };
     const ac = new AbortController();
     const frist = setTimeout(() => ac.abort(), 4000);
     try {
@@ -186,7 +195,16 @@ Object.assign(CodemanApp.prototype, {
         return {
           ...aus,
           z: 'ok',
-          info: { stand: b.stand, standKennzahlen: null, kennzahlen: null, ungueltig: [], kennzahlenFehler: true },
+          info: {
+            stand: b.stand,
+            standKennzahlen: null,
+            kennzahlen: null,
+            ungueltig: [],
+            kennzahlenFehler: true,
+            ...(b.alpha !== undefined ? { alpha: b.alpha } : {}),
+            ...(b.abgleich !== undefined ? { abgleich: b.abgleich } : {}),
+            ...(b.band !== undefined ? { band: b.band } : {}),
+          },
         };
       return aus;
     } catch {

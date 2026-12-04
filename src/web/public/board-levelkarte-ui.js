@@ -296,12 +296,24 @@ function boardLkAdresseM(lv) {
 }
 
 /**
- * The extra pictures of a map ("Letzter Lauf"): the fixed list the server knows (EBENEN, board-levelkarte.ts); a button exists only for
- * a name in it. `choreo` joins here and there when Joe has chosen.
+ * The three tabs over the level map (Nachtrag 5, Joe's choice "echte Reiter, je eine Ansicht"): Karte | Letzter Lauf | Choreografie, one
+ * tab of them is always active, never two layers at once. A tab exists for every layer of the server's list (EBENEN, board-levelkarte.ts),
+ * also without a file (then it shows the map and one sentence).
  */
-const BOARD_LK_EBENEN = [{ id: 'lauf', name: 'Letzter Lauf' }];
+const BOARD_LK_REITER = [
+  { id: 'karte', name: 'Karte' },
+  { id: 'lauf', name: 'Letzter Lauf' },
+  { id: 'choreo', name: 'Choreografie' },
+];
 /** The figures file counts as older than the picture when the picture came this long after it (file times only). */
 const BOARD_LK_LAUF_ALT_MS = 10 * 60 * 1000;
+/** The check "is a new run there" (Nachtrag 6, point 3): every 15 s while the tab and the page are visible; 10 s for the second file; 60 s after 3 failures. */
+const BOARD_LK_ABGLEICH_MS = 15000;
+const BOARD_LK_ABGLEICH_TEIL_MS = 10000;
+const BOARD_LK_ABGLEICH_LANGSAM_MS = 60000;
+const BOARD_LK_ABGLEICH_FEHLER = 3;
+/** Long lists (gaps, braking points, hints …) show this many entries, then "+N weitere" (never cut quietly). */
+const BOARD_LK_LISTE_MAX = 50;
 
 /** What the page says instead of a picture, per state of the layer (never an error dialog; the map stays). */
 function boardLkLaufSatz(z, lv) {
@@ -313,10 +325,28 @@ function boardLkLaufSatz(z, lv) {
   return 'Lauf-Bild konnte nicht geladen werden.';
 }
 
-/** `2026-12-04T09:30:00+01:00` as `04.12.2026 09:30`, read from the text itself (the start of the drive in its own zone). */
+function boardLkChoreoSatz(z, lv) {
+  if (z === 'fehlt') return `Noch keine Choreo-Karte für ${lv}.`;
+  if (z === 'unlesbar') return 'Choreo-Karte gerade nicht lesbar.';
+  if (z === 'groesse') return 'Choreo-Karte passt nicht zur Karte (Größe).';
+  if (z === 'kein-png') return 'Choreo-Karte ist keine gültige PNG-Datei.';
+  if (z === 'zu-gross') return 'Choreo-Karte ist zu groß.';
+  return 'Choreo-Karte konnte nicht geladen werden.';
+}
+
+const boardLkEbenenSatz = (id, z, lv) => (id === 'choreo' ? boardLkChoreoSatz(z, lv) : boardLkLaufSatz(z, lv));
+
+/**
+ * `2026-12-04T09:30:00+01:00` as `04.12.2026 09:30 (+01:00)`: the time in the drive's own zone, with the zone from the text (nothing is
+ * converted; `Z` reads `UTC`). Joe's choice (w1): the zone always stands next to the time.
+ */
 function boardLkDatum(iso) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso ?? ''));
-  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.exec(
+    String(iso ?? '')
+  );
+  if (!m) return '';
+  const zone = m[6] === 'Z' ? 'UTC' : m[6].length === 5 ? `${m[6].slice(0, 3)}:${m[6].slice(3)}` : m[6];
+  return `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]} (${zone})`;
 }
 
 /** A moment in ms as `04.12.2026 09:30` (the viewer's own time). */
@@ -328,6 +358,14 @@ function boardLkZeit(ms) {
 }
 
 const boardLkZahl = (n) => String(Math.round(n * 10) / 10).replace('.', ',');
+
+/** German number format with a fixed number of decimals: `1.234,5` (thousands point, decimal comma), the same in every browser. */
+function boardLkDe(n, dez = 0) {
+  const s = Math.abs(n).toFixed(dez);
+  const [g, d] = s.split('.');
+  const mit = g.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${n < 0 ? '−' : ''}${mit}${d ? `,${d}` : ''}`;
+}
 
 /**
  * The band under the map for the layer "Letzter Lauf": drive, device, length, time, crashes, build, the speed scale as text, the
@@ -367,80 +405,695 @@ function boardLkLaufBand(info) {
   return band;
 }
 
+// ─── The legends (Nachtrag 6, point 1 and 2; Nachtrag 7): fixed values in ONE place, a JSON `legende` of the choreography goes before them ───
+
+/** The colour stops of the run's speed scale (levelkarte `legenden-quellen.md`, "Letzter Lauf"; linear per channel, clamped at 200 km/h). */
+const BOARD_LK_LAUF_LEGENDE = {
+  tempo: {
+    von: 0,
+    bis: 200,
+    einheit: 'km/h',
+    stuetzen: [
+      { t: 0, farbe: '#3c78ff' },
+      { t: 100, farbe: '#ffeb3c' },
+      { t: 200, farbe: '#ff5a28' },
+    ],
+  },
+  spur: { rand: '#000000', randPx: 16, tempoPx: 10, luecke_m: 60 },
+  crash: { ring: '#eb1e1e', r: 14, strich: 3, aussen: '#000000', aussenR: 16, aussenStrich: 7 },
+};
+
 /**
- * The switch above the map: "Karte" and one button per layer of BOARD_LK_EBENEN, a radio group with the arrow keys. The layer's picture
- * is a second <img> in the zoom element; a sentence or the band below the map tells what is shown. Start on the layer when the server
- * had its picture and figures (`lauf.z === 'ok'`), else on the map. Returns the pieces for the caller to place.
+ * The fixed legend of the choreography (`legenden-quellen.md`, "Choreografie"), in the shape of an entry of the JSON field `legende`
+ * (Nachtrag 7), so that both go through the same renderer. `akzent` (the arrow colour of the oncoming traffic) exists only here.
  */
-function boardLkUmschalter(k, lauf, zoomEl, img, svg) {
-  const lv = k.lv ?? '';
-  const img2 = boardEl('img', 'pb-lk-bild pb-lk-lauf');
-  img2.alt = `Letzter Lauf ${lv}`.trim();
-  img2.decoding = 'async';
-  img2.draggable = false;
-  img2.hidden = true;
-  img2.onerror = () => {
-    img2.hidden = true;
-    satz.textContent = boardLkLaufSatz('fehler', lv);
-    satz.hidden = false;
+const BOARD_LK_CHOREO_LEGENDE = [
+  {
+    art: 'linie_tempo',
+    farbe: '#3c78ff',
+    farbe_bis: '#ff9614',
+    text: 'Linie: Tempo (ab 200 km/h gleiche Farbe)',
+    symbol: 'linie',
+    typ: null,
+    von: 0,
+    bis: 200,
+    einheit: 'km/h',
+  },
+  {
+    art: 'linie_gegenspur',
+    farbe: '#ffffff',
+    text: 'Linie: Abschnitt auf der Gegenspur',
+    symbol: 'linie',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  {
+    art: 'bremsstelle',
+    farbe: '#ff2828',
+    text: 'Bremsstelle (Abfall ≥ 10 km/h auf 100 m, Text −n km/h)',
+    symbol: 'kreis',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  { art: 'typ', farbe: '#4696ff', text: 'Umfahren', symbol: 'quadrat', typ: 'U', von: null, bis: null, einheit: null },
+  {
+    art: 'typ',
+    farbe: '#3cd278',
+    text: 'Einscheren / ferne Spur',
+    symbol: 'quadrat',
+    typ: 'E',
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  {
+    art: 'typ',
+    farbe: '#ff4646',
+    text: 'Brems-Slalom',
+    symbol: 'quadrat',
+    typ: 'B',
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  { art: 'typ', farbe: '#c878ff', text: 'Speeding', symbol: 'quadrat', typ: 'V', von: null, bis: null, einheit: null },
+  {
+    art: 'typ',
+    farbe: '#ffc83c',
+    text: 'Rhythmus-Gasse',
+    symbol: 'quadrat',
+    typ: 'R',
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  { art: 'typ', farbe: '#ffffff', text: 'gepinnt', symbol: 'quadrat', typ: 'P', von: null, bis: null, einheit: null },
+  { art: 'typ', farbe: '#c8c8c8', text: 'unbekannt', symbol: 'quadrat', typ: '?', von: null, bis: null, einheit: null },
+  {
+    art: 'auto',
+    farbe: '#ebebf0',
+    text: 'Auto (Rechteck in der Farbe des Abschnittstyps, Pfeil = Fahrtrichtung, Schweif etwa 3 s)',
+    symbol: 'rechteck',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  {
+    art: 'gegenverkehr',
+    farbe: '#ff3c3c',
+    akzent: '#ff6e6e',
+    text: 'Gegenverkehr (roter Rahmen, Pfeil)',
+    symbol: 'pfeil',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  {
+    art: 'ohne_gegenverkehr',
+    farbe: '#ff9600',
+    text: 'ohne Gegenverkehr (länger als 250 m, orange gestrichelt)',
+    symbol: 'gestrichelt',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  {
+    art: 'luecke',
+    farbe: '#7d808c',
+    text: 'Lücke ohne Szene',
+    symbol: 'linie',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  {
+    art: 'luecke_lang',
+    farbe: '#ffd728',
+    text: 'Lücke ohne Szene, länger als 250 m',
+    symbol: 'linie',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+  { art: 'start', farbe: '#3ce678', text: 'Start', symbol: 'kreis', typ: null, von: null, bis: null, einheit: null },
+  { art: 'ziel', farbe: '#ffcd28', text: 'Ziel', symbol: 'kreis', typ: null, von: null, bis: null, einheit: null },
+  {
+    art: 'polizei',
+    farbe: '#3c78ff',
+    text: 'Polizei / Sperre (blaues Quadrat, weißer Rand, Kürzel)',
+    symbol: 'quadrat',
+    typ: null,
+    von: null,
+    bis: null,
+    einheit: null,
+  },
+];
+
+/** A small inline SVG symbol (28 x 16) for a legend entry; colours exactly as given; the letter of a type goes in as text. */
+function boardLkSymbolEl(e) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 28 16');
+  svg.setAttribute('width', '28');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('class', 'pb-lk-leg-symbol');
+  svg.setAttribute('aria-hidden', 'true');
+  const el = (name, attrs) => {
+    const n = document.createElementNS(NS, name);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    svg.append(n);
+    return n;
   };
-  zoomEl.append(img, img2, svg);
-  const satz = boardEl('p', 'pb-note pb-lk-lauf-fehlt');
-  satz.hidden = true;
-  satz.setAttribute('role', 'status');
-  const band = lauf.z === 'ok' ? boardLkLaufBand(lauf.info) : boardEl('div', 'pb-lk-band');
-  band.hidden = true;
-  const umschalter = boardEl('div', 'pb-lk-umschalter');
-  umschalter.setAttribute('role', 'radiogroup');
-  umschalter.setAttribute('aria-label', 'Kartenansicht');
-  const eintraege = [{ id: 'karte', name: 'Karte' }, ...BOARD_LK_EBENEN];
-  const knoepfe = new Map();
-  const waehle = (id, fokus) => {
+  const s = e.symbol;
+  if (s === 'linie') {
+    el('line', { x1: 2, y1: 8, x2: 26, y2: 8, stroke: '#000000', 'stroke-width': 8, 'stroke-linecap': 'round' });
+    el('line', { x1: 2, y1: 8, x2: 26, y2: 8, stroke: e.farbe, 'stroke-width': 4, 'stroke-linecap': 'round' });
+  } else if (s === 'kreis') el('circle', { cx: 14, cy: 8, r: 6, fill: 'none', stroke: e.farbe, 'stroke-width': 3 });
+  else if (s === 'rechteck')
+    el('rect', { x: 4, y: 3, width: 20, height: 10, fill: e.farbe, stroke: '#000000', 'stroke-width': 1.5 });
+  else if (s === 'pfeil') {
+    el('rect', { x: 2, y: 2, width: 24, height: 12, fill: 'none', stroke: e.farbe, 'stroke-width': 2 });
+    el('polygon', { points: '8,5 18,5 18,3 24,8 18,13 18,11 8,11', fill: e.akzent || e.farbe });
+  } else if (s === 'gestrichelt')
+    el('line', { x1: 2, y1: 8, x2: 26, y2: 8, stroke: e.farbe, 'stroke-width': 3, 'stroke-dasharray': '5 3' });
+  else if (s === 'quadrat') {
+    el('rect', {
+      x: 6,
+      y: 1,
+      width: 14,
+      height: 14,
+      fill: e.farbe,
+      stroke: e.art === 'polizei' ? '#ffffff' : '#000000',
+      'stroke-width': e.art === 'polizei' ? 2 : 1,
+    });
+    if (e.typ) {
+      const t = el('text', {
+        x: 13,
+        y: 12,
+        'text-anchor': 'middle',
+        'font-size': 10,
+        'font-weight': 700,
+        fill: '#000000',
+      });
+      t.textContent = e.typ;
+    }
+  }
+  return svg;
+}
+
+/** One entry of a legend as a row: the symbol (or, for the speed line, the colour bar with its ends) and the text, set as text. */
+function boardLkLegendeZeile(e) {
+  const li = boardEl('li', `pb-lk-leg-zeile pb-lk-leg-${String(e.art).replace(/_/g, '-')}`);
+  li.dataset.art = e.art;
+  if (e.art === 'linie_tempo' && e.farbe_bis) {
+    const balken = boardEl('span', 'pb-lk-leg-balken');
+    balken.style.background = `linear-gradient(to right, ${e.farbe}, ${e.farbe_bis})`;
+    li.append(balken);
+    const u = e.einheit ? ` ${e.einheit}` : '';
+    const ende = boardEl(
+      'span',
+      'pb-lk-leg-enden',
+      `${e.von === null ? '' : boardLkZahl(e.von)}${u} – ${e.bis === null ? '' : boardLkZahl(e.bis)}${u}`.trim()
+    );
+    li.append(ende);
+  } else if (e.symbol) li.append(boardLkSymbolEl(e));
+  else {
+    const punkt = boardEl('span', 'pb-lk-leg-farbe');
+    punkt.style.background = e.farbe;
+    li.append(punkt);
+  }
+  li.append(boardEl('span', 'pb-lk-leg-text', e.text));
+  return li;
+}
+
+/** The legend of the layer "Letzter Lauf": the speed scale 0-200 km/h (or the file's own), the track symbol, the crash ring. */
+function boardLkLaufLegende(info) {
+  const f = BOARD_LK_LAUF_LEGENDE;
+  const box = boardEl('div', 'pb-lk-legende pb-lk-legende-lauf');
+  box.append(boardEl('p', 'pb-lk-leg-titel', 'Legende'));
+  const ul = boardEl('ul', 'pb-lk-leg-liste');
+  const t = info?.kennzahlen?.tempo_skala ?? null;
+  const eigene = !!t && !(t.min === f.tempo.von && t.max === f.tempo.bis && t.einheit === f.tempo.einheit);
+  const von = eigene ? t.min : f.tempo.von;
+  const bis = eigene ? t.max : f.tempo.bis;
+  const einheit = eigene ? t.einheit : f.tempo.einheit;
+  const li = boardEl('li', 'pb-lk-leg-zeile pb-lk-leg-skala');
+  const balken = boardEl('span', 'pb-lk-leg-balken');
+  balken.style.background = `linear-gradient(to right, ${f.tempo.stuetzen.map((s) => s.farbe).join(', ')})`;
+  li.append(balken);
+  const mitte = (von + bis) / 2;
+  li.append(
+    boardEl('span', 'pb-lk-leg-enden', `${boardLkZahl(von)} · ${boardLkZahl(mitte)} · ${boardLkZahl(bis)} ${einheit}`)
+  );
+  li.append(
+    boardEl('span', 'pb-lk-leg-text', eigene ? 'Tempo (Skala aus der Lauf-Datei)' : 'Tempo, ab 200 km/h gleiche Farbe')
+  );
+  ul.append(li);
+  ul.append(
+    boardLkLegendeZeile({
+      art: 'spur',
+      farbe: '#ffeb3c',
+      symbol: 'linie',
+      typ: null,
+      text: `Spur: Tempofarbe auf schwarzem Rand; Lücken über ${f.spur.luecke_m} m sind nicht verbunden`,
+    })
+  );
+  const crash = boardEl('li', 'pb-lk-leg-zeile pb-lk-leg-crash');
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 40 40');
+  svg.setAttribute('width', '20');
+  svg.setAttribute('height', '20');
+  svg.setAttribute('class', 'pb-lk-leg-symbol');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [r, farbe, w] of [
+    [f.crash.aussenR, f.crash.aussen, f.crash.aussenStrich],
+    [f.crash.r, f.crash.ring, f.crash.strich],
+  ]) {
+    const c = document.createElementNS(NS, 'circle');
+    for (const [k, v] of Object.entries({ cx: 20, cy: 20, r, fill: 'none', stroke: farbe, 'stroke-width': w }))
+      c.setAttribute(k, String(v));
+    svg.append(c);
+  }
+  crash.append(svg, boardEl('span', 'pb-lk-leg-text', 'Crash'));
+  ul.append(crash);
+  if (eigene)
+    box.append(
+      boardEl(
+        'p',
+        'pb-note pb-lk-band-klein pb-lk-leg-hinweis',
+        `Die Skala weicht von 0–200 km/h ab: ${boardLkZahl(von)}–${boardLkZahl(bis)} ${einheit} laut Lauf-Datei.`
+      )
+    );
+  box.append(ul);
+  return box;
+}
+
+/** The legend of the choreography: the entries of the file's `legende` in their order, else the fixed values; the notes about the file's list. */
+function boardLkChoreoLegende(choreo) {
+  const l = choreo?.legende ?? { z: 'fehlt', eintraege: [], ungueltig: [], mehr: 0 };
+  const box = boardEl('div', 'pb-lk-legende pb-lk-legende-choreo');
+  box.append(boardEl('p', 'pb-lk-leg-titel', 'Legende'));
+  const ausDatei = l.z === 'ok' && l.eintraege.length > 0;
+  // A list without any valid entry shows the fixed values (the notes below say why).
+  const eintraege = ausDatei ? l.eintraege : BOARD_LK_CHOREO_LEGENDE;
+  const ul = boardEl('ul', 'pb-lk-leg-liste');
+  for (const e of eintraege) ul.append(boardLkLegendeZeile(e));
+  box.append(ul);
+  if (l.z === 'unlesbar')
+    box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-leg-hinweis', 'Legende im JSON unlesbar'));
+  for (const n of l.ungueltig ?? [])
+    box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-leg-hinweis', `Legenden-Eintrag ${n} unlesbar`));
+  if (l.mehr > 0) box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-leg-hinweis', `+${l.mehr} weitere`));
+  return box;
+}
+
+/** Colour and name of a section type (U, E, B, V, R, P, ?) from the legend that is shown (the file's entries first, else the fixed ones). */
+function boardLkTypInfo(choreo, typ) {
+  const l = choreo?.legende;
+  const aus = l?.z === 'ok' && l.eintraege.length ? l.eintraege : [];
+  return (
+    aus.find((e) => e.art === 'typ' && e.typ === typ) ??
+    BOARD_LK_CHOREO_LEGENDE.find((e) => e.art === 'typ' && e.typ === typ) ??
+    null
+  );
+}
+
+/** The head of the choreography (Nachtrag 6, 7): one line, "veraltet" in red, the file's hints in red, "Linie: …", a grey note for each missing field. */
+function boardLkChoreoKopf(choreo, lv) {
+  const box = boardEl('div', 'pb-lk-choreo-kopf');
+  const k = choreo?.kopf ?? {};
+  const nr = Number.isInteger(k.level) ? String(k.level).padStart(2, '0') : String(lv ?? '').replace(/^L/, '');
+  let zeile = `Choreografie L${nr}`;
+  if (k.karte) zeile += ` – ${k.karte}`;
+  const teile = [];
+  if (k.erzeugt)
+    teile.push(`erzeugt ${k.erzeugt}${typeof k.dauer_s === 'number' ? ` (${boardLkZahl(k.dauer_s)} s)` : ''}`);
+  else if (typeof k.dauer_s === 'number') teile.push(`(${boardLkZahl(k.dauer_s)} s)`);
+  if (k.dev_sha) teile.push(`Stand ${String(k.dev_sha).slice(0, 9)}`);
+  if (teile.length) zeile += `, ${teile.join(', ')}`;
+  box.append(boardEl('p', 'pb-lk-choreo-zeile', zeile));
+  if (k.veraltet === true) {
+    const sh = [];
+    if (k.input_sha_gespeichert) sh.push(`gespeichert ${k.input_sha_gespeichert}`);
+    if (k.input_sha_berechnet) sh.push(`berechnet ${k.input_sha_berechnet}`);
+    box.append(
+      boardEl('p', 'pb-lk-rot pb-lk-veraltet', `veraltet: Eingabe geändert${sh.length ? ` (${sh.join(', ')})` : ''}`)
+    );
+  }
+  const h = k.hinweise ?? [];
+  for (const t of h.slice(0, BOARD_LK_LISTE_MAX)) box.append(boardEl('p', 'pb-lk-rot pb-lk-hinweis-rot', t));
+  if (h.length > BOARD_LK_LISTE_MAX)
+    box.append(boardEl('p', 'pb-lk-rot pb-lk-hinweis-rot', `+${h.length - BOARD_LK_LISTE_MAX} weitere`));
+  if (k.linie_quelle)
+    box.append(
+      boardEl(
+        'p',
+        'pb-lk-choreo-linie',
+        `Linie: ${k.linie_quelle.datei} (Eingabe ${String(k.linie_quelle.input_sha).slice(0, 12)})`
+      )
+    );
+  for (const f of ['level', 'karte', 'erzeugt', 'dauer_s', 'dev_sha'])
+    if (k[f] === undefined && !(choreo?.ungueltig ?? []).includes(f))
+      box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-feld-fehlt', `Feld ${f} fehlt`));
+  return box;
+}
+
+/** The figures of the choreography as definition lists in groups; unknown fields of `kennzahlen` raw under "weitere". Text only. */
+function boardLkChoreoKennzahlen(choreo) {
+  const w = choreo?.werte ?? {};
+  const box = boardEl('div', 'pb-lk-choreo-kennzahlen');
+  const gruppe = (titel, zeilen) => {
+    const rows = zeilen.filter(Boolean);
+    if (!rows.length) return;
+    const sec = boardEl('section', 'pb-lk-gruppe');
+    sec.append(boardEl('h4', 'pb-lk-gruppe-titel', titel));
+    const dl = boardEl('dl', 'pb-lk-dl');
+    for (const [name, wert] of rows) {
+      dl.append(boardEl('dt', null, name));
+      const dd = boardEl('dd');
+      if (Array.isArray(wert)) {
+        const ul = boardEl('ul', 'pb-lk-liste');
+        for (const t of wert.slice(0, BOARD_LK_LISTE_MAX)) ul.append(boardEl('li', null, t));
+        if (wert.length > BOARD_LK_LISTE_MAX)
+          ul.append(boardEl('li', 'pb-lk-mehr', `+${wert.length - BOARD_LK_LISTE_MAX} weitere`));
+        dd.append(ul);
+      } else if (wert instanceof Node) dd.append(wert);
+      else dd.textContent = wert;
+      dl.append(dd);
+    }
+    sec.append(dl);
+    box.append(sec);
+  };
+  const m = (v) => `${boardLkDe(v, 0)} m`;
+  const z = (v) => (typeof v === 'number' ? v : null);
+  const eintrag = (name, v, fmt) => (z(v) === null ? null : [name, fmt(v)]);
+  const liste = (name, l, fmt) => (Array.isArray(l) && l.length ? [name, l.map(fmt)] : null);
+  gruppe('Strecke', [
+    eintrag('Länge', w.laenge_m, m),
+    eintrag('Szene', w.szene_m, m),
+    eintrag('Abschnitte', w.abschnitte, (v) => boardLkDe(v, 0)),
+    eintrag('Autos', w.autos, (v) => boardLkDe(v, 0)),
+  ]);
+  gruppe('Lücken', [
+    eintrag('Lücken', w.luecken, (v) => boardLkDe(v, 0)),
+    eintrag('Summe', w.luecken_summe_m, m),
+    eintrag('Größte', w.luecke_max_m, m),
+    liste('Über 250 m', w.luecken_ueber_250, ([a, b]) => `${boardLkDe(a, 0)}–${boardLkDe(b, 0)} m`),
+  ]);
+  gruppe('Linie', [
+    z(w.linie_kmh_min) !== null && z(w.linie_kmh_max) !== null
+      ? ['Tempo', `${boardLkDe(w.linie_kmh_min, 0)}–${boardLkDe(w.linie_kmh_max, 0)} km/h`]
+      : (eintrag('Tempo (kleinstes)', w.linie_kmh_min, (v) => `${boardLkDe(v, 0)} km/h`) ??
+        eintrag('Tempo (größtes)', w.linie_kmh_max, (v) => `${boardLkDe(v, 0)} km/h`)),
+  ]);
+  gruppe('Bremsen', [
+    eintrag('Bremsstellen', w.bremsstellen, (v) => boardLkDe(v, 0)),
+    eintrag('Zeit im Bremsen', w.zeit_im_bremsen_pct, (v) => `${boardLkDe(v, 1)} %`),
+    liste(
+      'Liste',
+      w.bremsstellen_liste,
+      ([a, b, c]) => `${boardLkDe(a, 0)}–${boardLkDe(b, 0)} m: −${boardLkDe(c, 0)} km/h`
+    ),
+  ]);
+  gruppe('Verkehr', [
+    eintrag('Aktive Bots (höchstens)', w.aktive_bots_max, (v) => boardLkDe(v, 0)),
+    eintrag('Autos Gegenrichtung', w.autos_gegenrichtung, (v) => boardLkDe(v, 0)),
+    liste('Ohne Gegenverkehr', w.ohne_gegenverkehr_strecken, ([a, b]) => `${boardLkDe(a, 0)}–${boardLkDe(b, 0)} m`),
+    eintrag('Längste Strecke ohne Gegenverkehr', w.ohne_gegenverkehr_laengste_m, m),
+  ]);
+  if (w.muster) {
+    const zeilen = [];
+    for (const typ of ['U', 'E', 'B', 'V', 'R', 'P', '?']) {
+      if (!Number.isInteger(w.muster[typ])) continue;
+      const t = boardLkTypInfo(choreo, typ);
+      const span = boardEl('span', 'pb-lk-muster');
+      const farbe = boardEl('span', 'pb-lk-leg-farbe');
+      farbe.style.background = t?.farbe ?? '#c8c8c8';
+      span.append(
+        farbe,
+        document.createTextNode(`${typ}${t?.text ? ` ${t.text}` : ''}: ${boardLkDe(w.muster[typ], 0)}`)
+      );
+      zeilen.push(['', span]);
+    }
+    gruppe(
+      'Muster',
+      zeilen.map(([, s]) => ['Typ', s])
+    );
+  }
+  const weitere = choreo?.weitere ?? [];
+  if (weitere.length) {
+    gruppe(
+      'weitere',
+      weitere.slice(0, BOARD_LK_LISTE_MAX).map(([k, v]) => [k, v])
+    );
+    if (weitere.length > BOARD_LK_LISTE_MAX)
+      box.append(boardEl('p', 'pb-note pb-lk-band-klein', `+${weitere.length - BOARD_LK_LISTE_MAX} weitere`));
+  }
+  if (choreo?.ungueltig?.length)
+    box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-ungueltig', `ungültig: ${choreo.ungueltig.join(', ')}`));
+  return box;
+}
+
+/** The area below the map for one layer: head, figures and legend (choreography) or band and legend (run), from the layer's state. Text only. */
+function boardLkFlaeche(id, st, lv) {
+  const f = boardEl('div', 'pb-lk-flaeche');
+  f.dataset.ebene = id;
+  const name = id === 'choreo' ? 'Choreografie' : 'Letzter Lauf';
+  if (!st || st.z !== 'ok') {
+    const satz = boardEl('p', 'pb-note pb-lk-ebene-fehlt', boardLkEbenenSatz(id, st?.z ?? 'fehler', lv));
+    satz.setAttribute('role', 'status');
+    f.append(satz);
+    return f;
+  }
+  const info = st.info ?? {};
+  // No transparency in the picture: shown half covering, with one sentence (Nachtrag 4, point 5; no change of the file).
+  if (info.alpha === false)
+    f.append(boardEl('p', 'pb-note pb-lk-alpha', `${name}: Bild ohne Durchsichtigkeit, halb deckend gezeigt.`));
+  if (id === 'lauf') {
+    f.append(boardLkLaufBand(info), boardLkLaufLegende(info));
+    return f;
+  }
+  if (info.band && st.bandUrl) {
+    const band = boardEl('img', 'pb-lk-streckenband');
+    band.alt = `Streckenband Choreografie ${lv}`.trim();
+    band.decoding = 'async';
+    band.loading = 'lazy';
+    band.onerror = () => band.remove();
+    band.src = `${st.bandUrl}${st.bandUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(String(info.stand ?? ''))}`;
+    f.append(band);
+  }
+  if (info.choreo) f.append(boardLkChoreoKopf(info.choreo, lv));
+  if (Number.isFinite(info.stand))
+    f.append(boardEl('p', 'pb-lk-band-bild', `Choreografie vom ${boardLkZeit(info.stand)}`));
+  if (info.kennzahlenFehler) f.append(boardEl('p', 'pb-note pb-lk-band-klein', 'Kennzahlen nicht lesbar'));
+  else if (!info.choreo) f.append(boardEl('p', 'pb-note pb-lk-band-klein', 'Keine Kennzahlen zu diesem Bild'));
+  if (info.choreo) {
+    f.append(boardLkChoreoKennzahlen(info.choreo));
+    if (info.choreo.autosAbschnittePresent)
+      f.append(
+        boardEl(
+          'p',
+          'pb-note pb-lk-band-klein pb-lk-autos-hinweis',
+          'Auto- und Abschnittsliste aus der Datei werden noch nicht gelesen'
+        )
+      );
+  }
+  f.append(boardLkChoreoLegende(info.choreo ?? null));
+  return f;
+}
+
+/** The two parts of a layer's `abgleich` (picture, figures); a server that does not send it: the file times. */
+function boardLkAbgleichTeile(info) {
+  if (typeof info?.abgleich === 'string' && info.abgleich.includes('|')) return info.abgleich.split('|');
+  return [String(info?.stand ?? ''), String(info?.standKennzahlen ?? '-')];
+}
+
+/**
+ * The tabs above the map: "Karte", "Letzter Lauf", "Choreografie" (role tablist, roving tabindex, arrows / Home / End). The layer pictures
+ * are two more <img> in the zoom element, in the order map, choreography, run, under the SVG layers (so pins, comments, marks and the click
+ * stay the same in every tab; zoom and panning count for map and layer together). Below the map one area per layer (boardLkFlaeche). Start:
+ * "Letzter Lauf" when its info answered ok, else "Karte" (the choice is not stored).
+ *
+ * `holen(id)` asks the server again for the state of a layer (the page's loader, 4 s limit, never throws; `z: 'fehler'` = no answer). While
+ * the page is visible and a layer tab is shown it is asked every 15 s: when the picture AND the figures file are new (or 10 s after the first
+ * of them changed, with the note "Lauf-Daten unvollständig"), the area and the picture are rebuilt; the map, the pins and an open comment are
+ * not touched. After 3 failures in a row it says "Abgleich unterbrochen" and asks every 60 s; the first answer clears that.
+ */
+function boardLkReiter(k, zustaende, holen, zoomEl, img, svg) {
+  const lv = k.lv ?? '';
+  const stand = { lauf: zustaende.lauf ?? { z: 'fehler' }, choreo: zustaende.choreo ?? { z: 'fehler' } };
+  const bilder = {};
+  for (const id of ['choreo', 'lauf']) {
+    const b = boardEl('img', `pb-lk-bild pb-lk-ebene-bild pb-lk-${id}`);
+    b.alt = `${id === 'choreo' ? 'Choreografie' : 'Letzter Lauf'} ${lv}`.trim();
+    b.decoding = 'async';
+    b.draggable = false;
+    b.hidden = true;
+    bilder[id] = b;
+  }
+  zoomEl.append(img, bilder.choreo, bilder.lauf, svg);
+  const flaechen = boardEl('div', 'pb-lk-flaechen');
+  flaechen.setAttribute('role', 'tabpanel');
+  const hinweise = boardEl('div', 'pb-lk-abgleich-hinweise');
+  let aktiv = 'karte';
+  let flaeche = null;
+  const zeige = (id, fokus) => {
     for (const [e, b] of knoepfe) {
       const an = e === id;
-      b.setAttribute('aria-checked', an ? 'true' : 'false');
+      b.setAttribute('aria-selected', an ? 'true' : 'false');
       b.tabIndex = an ? 0 : -1;
       b.classList.toggle('aktiv', an);
       if (an && fokus) b.focus();
     }
-    const lauf_an = id === 'lauf';
-    satz.hidden = true;
-    band.hidden = true;
-    img2.hidden = true;
-    if (!lauf_an) return;
-    if (lauf.z !== 'ok') {
-      satz.textContent = boardLkLaufSatz(lauf.z, lv);
-      satz.hidden = false;
-      return;
-    }
-    // The stand of the picture's file is the cache key; a new file shows without a hard reload.
-    const src = `${lauf.bildUrl}${lauf.bildUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(String(lauf.info?.stand ?? ''))}`;
-    if (img2.getAttribute('src') !== src) img2.src = src;
-    img2.hidden = false;
-    band.hidden = false;
+    aktiv = id;
+    teilSeit = false;
+    fuelle();
   };
-  for (const e of eintraege) {
-    const b = boardEl('button', 'pb-btn pb-lk-umschalt', e.name);
+  // The picture and the area of the active tab, from the state of its layer (also called again after a new run was found).
+  function fuelle() {
+    for (const b of Object.values(bilder)) b.hidden = true;
+    flaeche?.remove();
+    flaeche = null;
+    flaechen.hidden = aktiv === 'karte';
+    flaechen.setAttribute('aria-labelledby', `pb-lk-reiter-${lv}-${aktiv}`);
+    if (aktiv === 'karte') return;
+    const st = stand[aktiv];
+    flaeche = boardLkFlaeche(aktiv, st, lv);
+    flaechen.prepend(flaeche);
+    if (st.z !== 'ok') return;
+    const b = bilder[aktiv];
+    // The stand of the picture's file is the cache key; a new file shows without a hard reload.
+    const src = `${st.bildUrl}${st.bildUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(String(st.info?.stand ?? ''))}`;
+    if (b.getAttribute('src') !== src) b.src = src;
+    b.classList.toggle('pb-lk-halb', st.info?.alpha === false);
+    b.onerror = () => {
+      b.hidden = true;
+      const f = flaeche;
+      if (f && !f.querySelector('.pb-lk-bild-fehler'))
+        f.prepend(boardEl('p', 'pb-note pb-lk-ebene-fehlt pb-lk-bild-fehler', boardLkEbenenSatz(aktiv, 'fehler', lv)));
+    };
+    b.hidden = false;
+  }
+  const reiter = boardEl('div', 'pb-lk-umschalter');
+  reiter.setAttribute('role', 'tablist');
+  reiter.setAttribute('aria-label', 'Kartenansicht');
+  const knoepfe = new Map();
+  for (const e of BOARD_LK_REITER) {
+    const b = boardEl('button', 'pb-btn pb-lk-reiter pb-lk-umschalt', e.name);
     b.type = 'button';
-    b.setAttribute('role', 'radio');
+    b.id = `pb-lk-reiter-${lv}-${e.id}`;
+    b.setAttribute('role', 'tab');
     b.dataset.ebene = e.id;
-    b.onclick = () => waehle(e.id, false);
+    b.onclick = () => zeige(e.id, false);
     b.onkeydown = (ev) => {
-      const i = eintraege.findIndex((x) => x.id === e.id);
+      const i = BOARD_LK_REITER.findIndex((x) => x.id === e.id);
+      const n = BOARD_LK_REITER.length;
       let j = null;
-      if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') j = (i + 1) % eintraege.length;
-      else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') j = (i + eintraege.length - 1) % eintraege.length;
+      if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') j = (i + 1) % n;
+      else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') j = (i + n - 1) % n;
       else if (ev.key === 'Home') j = 0;
-      else if (ev.key === 'End') j = eintraege.length - 1;
+      else if (ev.key === 'End') j = n - 1;
       if (j === null) return;
       ev.preventDefault();
-      waehle(eintraege[j].id, true);
+      zeige(BOARD_LK_REITER[j].id, true);
     };
     knoepfe.set(e.id, b);
-    umschalter.append(b);
+    reiter.append(b);
   }
-  waehle(lauf.z === 'ok' ? 'lauf' : 'karte', false);
-  return { umschalter, satz, band };
+
+  // ─── The check for a new run (Nachtrag 6, point 3) ───
+  let timer = null;
+  let fehlerZahl = 0;
+  let teilSeit = false;
+  const notiz = (klasse, text) => {
+    let p = hinweise.querySelector(`.${klasse}`);
+    if (!text) {
+      p?.remove();
+      return;
+    }
+    if (!p) {
+      p = boardEl('p', `pb-note pb-lk-band-klein ${klasse}`);
+      hinweise.append(p);
+    }
+    p.textContent = text;
+  };
+  const planen = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(pruefen, ms);
+  };
+  async function pruefen() {
+    if (!zoomEl.isConnected) return; // the page was drawn anew: this tab strip is gone, no more checks
+    const sichtbar = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+    if (aktiv === 'karte' || !sichtbar) {
+      planen(fehlerZahl >= BOARD_LK_ABGLEICH_FEHLER ? BOARD_LK_ABGLEICH_LANGSAM_MS : BOARD_LK_ABGLEICH_MS);
+      return;
+    }
+    const id = aktiv;
+    const alt = stand[id];
+    let neu = null;
+    try {
+      neu = await holen(id);
+    } catch {
+      neu = null;
+    }
+    if (!zoomEl.isConnected) return;
+    if (!neu || neu.z === 'fehler') {
+      fehlerZahl++;
+      if (fehlerZahl >= BOARD_LK_ABGLEICH_FEHLER) notiz('pb-lk-unterbrochen', 'Abgleich unterbrochen');
+      planen(fehlerZahl >= BOARD_LK_ABGLEICH_FEHLER ? BOARD_LK_ABGLEICH_LANGSAM_MS : BOARD_LK_ABGLEICH_MS);
+      return;
+    }
+    fehlerZahl = 0;
+    notiz('pb-lk-unterbrochen', '');
+    let weiter = BOARD_LK_ABGLEICH_MS;
+    if (aktiv === id) {
+      if (alt.z !== neu.z) {
+        // The layer appeared or went away.
+        stand[id] = neu;
+        teilSeit = false;
+        notiz('pb-lk-unvollstaendig', '');
+        fuelle();
+      } else if (neu.z === 'ok') {
+        const [ap, aj] = boardLkAbgleichTeile(alt.info);
+        const [np, nj] = boardLkAbgleichTeile(neu.info);
+        const pngNeu = np !== ap;
+        const jsonNeu = nj !== aj;
+        if (pngNeu && jsonNeu) {
+          stand[id] = neu;
+          teilSeit = false;
+          notiz('pb-lk-unvollstaendig', '');
+          fuelle();
+        } else if (pngNeu || jsonNeu) {
+          // One file is new, the other not yet: wait 10 s more (no clock, the second look is the 10 s timer), then show it anyway.
+          if (!teilSeit) {
+            teilSeit = true;
+            weiter = BOARD_LK_ABGLEICH_TEIL_MS;
+          } else {
+            // The second file did not follow within 10 s: shown anyway, with the note.
+            stand[id] = neu;
+            teilSeit = false;
+            fuelle();
+            notiz('pb-lk-unvollstaendig', 'Lauf-Daten unvollständig');
+          }
+        } else teilSeit = false;
+      }
+    }
+    planen(weiter);
+  }
+  if (typeof holen === 'function') planen(BOARD_LK_ABGLEICH_MS);
+  flaechen.append(hinweise);
+  zeige(stand.lauf.z === 'ok' ? 'lauf' : 'karte', false);
+  return { reiter, flaechen };
 }
 
 /**
@@ -448,7 +1101,16 @@ function boardLkUmschalter(k, lauf, zoomEl, img, svg) {
  * map itself (not after a drag, not on a mark); `m` is null when no route point is within 40 m. The returned
  * element carries `boardLk = { hervor(nr, an) }`.
  */
-function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover, lauf = null }) {
+function boardLevelkarteEl({
+  karte: k,
+  bildUrl,
+  ebenen = [],
+  onKlick,
+  onHover,
+  lauf = null,
+  choreo = null,
+  holen = null,
+}) {
   const wrap = boardEl('div', 'pb-lk');
   wrap.dataset.lv = k.lv ?? '';
   if (k.platzhalter || k.kartenversion?.stand_hinweis) {
@@ -528,10 +1190,14 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover, l
     stage.classList.add('fehlt');
   };
   img.src = bildUrl;
-  // "Letzter Lauf": a second picture exactly over the map's, in the same zoom element (so zoom and panning count for it); the SVG
-  // layers (route, marks, pins) stay above both.
-  // A layer that could not even be asked (`fehler`: no answer, a server error) offers nothing: the plain map, as before.
-  const lauf2 = lauf && lauf.z !== 'fehler' ? boardLkUmschalter(k, lauf, zoomEl, img, svg) : null;
+  // The tabs "Karte | Letzter Lauf | Choreografie": a layer's picture lies exactly over the map's, in the same zoom element (so zoom and
+  // panning count for it); the SVG layers (route, marks, pins) stay above. K18: they show as soon as AT LEAST ONE layer could be asked; the
+  // plain map without tabs only when every layer failed (`fehler`: no answer, a server error) or none was given (an old caller).
+  const frage = [lauf, choreo].filter(Boolean);
+  const lauf2 =
+    frage.length && frage.some((x) => x.z !== 'fehler')
+      ? boardLkReiter(k, { lauf, choreo }, holen, zoomEl, img, svg)
+      : null;
   if (!lauf2) zoomEl.append(img, svg);
   stage.append(zoomEl);
   stage.addEventListener('click', (ev) => {
@@ -549,7 +1215,7 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover, l
       fy: (ev.clientY - r.top) / r.height,
     });
   });
-  if (lauf2) wrap.append(lauf2.umschalter, leiste, stage, lauf2.satz, lauf2.band);
+  if (lauf2) wrap.append(lauf2.reiter, leiste, stage, lauf2.flaechen);
   else wrap.append(leiste, stage);
   wrap.boardLk = {
     /** Zoom in on metre `m` of the route (3x, centred where the layout is known). */

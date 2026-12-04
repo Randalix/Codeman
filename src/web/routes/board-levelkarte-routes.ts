@@ -17,7 +17,9 @@ import {
   LEVEL_RE,
   MAX_JSON_BYTES,
   MAX_KENNZAHLEN_BYTES,
+  EBENEN,
   istEbene,
+  pngHatAlpha,
   pngKopf,
   pruefeKennzahlen,
   type Ebene,
@@ -29,6 +31,7 @@ import {
   pruefeLevelkarte,
   type DateiFehler,
 } from '../../board/board-levelkarte.js';
+import { MAX_CHOREO_JSON_BYTES, pruefeChoreo } from '../../board/board-levelkarte-choreo.js';
 import { sendFileBody } from './file-routes.js';
 
 export interface LevelkartenDeps {
@@ -79,7 +82,7 @@ async function ebenenBild(
 export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: LevelkartenDeps): void {
   const ebeneWurzel = (reply: FastifyReply, lv: string, ebene: string): { root: string; ebene: Ebene } | null => {
     if (!istEbene(ebene)) {
-      reply.code(400).send({ error: 'ebene: nur lauf' });
+      reply.code(400).send({ error: `ebene: ${EBENEN.join(' oder ')}` });
       return null;
     }
     const root = wurzel(reply, lv);
@@ -159,6 +162,31 @@ export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: Levelk
     return reply;
   });
 
+  // The strip under the choreography map (`Lxx_choreo_band.png`): the same guards as a layer picture, but no size check against the map
+  // (it is a strip). Only `choreo` has one: `lauf/band` and every other layer is 400, and it never falls through to `/bild`.
+  app.get('/api/board/levelkarte/:lv/ebene/:ebene/band', async (req, reply) => {
+    const { lv, ebene: e } = req.params as { lv: string; ebene: string };
+    const w = ebeneWurzel(reply, lv, e);
+    if (!w) return reply;
+    if (w.ebene !== 'choreo') return reply.code(400).send({ error: 'band: nur choreo' });
+    const p = await oeffneKartendatei(w.root, lv, 'choreo_band');
+    if (!p.ok) {
+      if (p.fehler === 'unlesbar') return reply.code(503).send({ error: 'levelkarten nicht lesbar' });
+      return reply.code(404).send({ error: 'band fehlt', lv });
+    }
+    if (p.size > MAX_PNG_BYTES) return reply.code(413).send({ error: 'zu gross' });
+    if (!(await pngKopf(p.pfad))) return reply.code(422).send({ error: 'kein png' });
+    const etag = `W/"${Math.round(p.mtimeMs).toString(16)}-${p.size.toString(16)}"`;
+    reply
+      .header('Content-Type', 'image/png')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('ETag', etag)
+      .header('Cache-Control', 'private, no-cache');
+    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+    sendFileBody(reply, p.size, req.headers.range, (range) => ({ content: createReadStream(p.pfad, range) }));
+    return reply;
+  });
+
   app.get('/api/board/levelkarte/:lv/ebene/:ebene', async (req, reply) => {
     const { lv, ebene: e } = req.params as { lv: string; ebene: string };
     const w = ebeneWurzel(reply, lv, e);
@@ -169,21 +197,61 @@ export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: Levelk
     reply.header('Cache-Control', 'private, no-cache');
     const j = await oeffneKartendatei(w.root, lv, `${w.ebene}_json`);
     if (!j.ok && j.fehler === 'unlesbar') return reply.code(503).send({ error: 'levelkarten nicht lesbar' });
+    // What every answer says about the layer's two files (K19): `abgleich` is "<png mtime ms>-<png size>|<json mtime ms>-<json size>"
+    // ("-" for no figures file), the page's cheap check for "a new run is there". `stand` / `standKennzahlen` stay the file times (K10).
+    const abgleich = `${stand}-${p.size}|${j.ok ? `${Math.round(j.mtimeMs)}-${j.size}` : '-'}`;
+    const alpha = await pngHatAlpha(p.pfad);
+    // `choreo` also says whether its strip `Lxx_choreo_band.png` is there (a failing check is "not there": the page just shows no strip).
+    const band =
+      w.ebene === 'choreo'
+        ? { band: (await oeffneKartendatei(w.root, lv, 'choreo_band')).ok }
+        : ({} as { band?: boolean });
+    const basis = { stand, alpha, abgleich, ...band };
     // No figures file (or one that leaves the folder): the picture still shows; the page says so.
-    if (!j.ok) return { lv, ebene: w.ebene, stand, standKennzahlen: null, kennzahlen: null, ungueltig: [] };
+    if (!j.ok)
+      return {
+        lv,
+        ebene: w.ebene,
+        stand,
+        standKennzahlen: null,
+        kennzahlen: null,
+        ungueltig: [],
+        alpha,
+        abgleich,
+        ...band,
+      };
     // The picture stays visible in every case: the answer names the time of the picture with each refusal.
-    if (j.size > MAX_KENNZAHLEN_BYTES) return reply.code(413).send({ error: 'kennzahlen zu gross', stand });
-    const text = await leseBegrenzt(j.pfad, j.size, MAX_KENNZAHLEN_BYTES);
+    // The run's file may weigh 64 KiB, the choreography's 256 KiB: two constants, not to be mixed up (K21).
+    const grenze = w.ebene === 'choreo' ? MAX_CHOREO_JSON_BYTES : MAX_KENNZAHLEN_BYTES;
+    if (j.size > grenze) return reply.code(413).send({ error: 'kennzahlen zu gross', ...basis });
+    const text = await leseBegrenzt(j.pfad, j.size, grenze);
     // K12: the file grew between the size check and the read: the same answer as the size check, never "ungueltig".
-    if (text === 'zu gross') return reply.code(413).send({ error: 'kennzahlen zu gross', stand });
+    if (text === 'zu gross') return reply.code(413).send({ error: 'kennzahlen zu gross', ...basis });
     let raw: unknown;
     try {
       raw = JSON.parse(text);
     } catch {
       raw = null;
     }
+    // `choreo`: its own schema (head, figures, legend: board-levelkarte-choreo.ts); the answer carries it as `choreo`, `kennzahlen` stays null.
+    if (w.ebene === 'choreo') {
+      const c = pruefeChoreo(raw);
+      if (!c) return reply.code(422).send({ error: 'kennzahlen ungueltig', ...basis });
+      return {
+        lv,
+        ebene: w.ebene,
+        stand,
+        standKennzahlen: Math.round(j.mtimeMs),
+        kennzahlen: null,
+        ungueltig: c.ungueltig,
+        choreo: c,
+        alpha,
+        abgleich,
+        ...band,
+      };
+    }
     const k = pruefeKennzahlen(raw);
-    if (!k) return reply.code(422).send({ error: 'kennzahlen ungueltig', stand });
+    if (!k) return reply.code(422).send({ error: 'kennzahlen ungueltig', ...basis });
     return {
       lv,
       ebene: w.ebene,
@@ -191,6 +259,9 @@ export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: Levelk
       standKennzahlen: Math.round(j.mtimeMs),
       kennzahlen: k.kennzahlen,
       ungueltig: k.ungueltig,
+      alpha,
+      abgleich,
+      ...band,
     };
   });
 }

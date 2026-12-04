@@ -83,6 +83,8 @@ Object.assign(CodemanApp.prototype, {
         karte: e.k,
         bildUrl: e.bildUrl,
         lauf: e.lauf,
+        choreo: e.choreo,
+        holen: (ebene) => this._boardLevelEbene(level.lv, ebene),
         ebenen,
         onKlick: d && this._boardKmKarteKlick ? (p) => this._boardKmKarteKlick(getKarte(), p) : undefined,
       });

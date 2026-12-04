@@ -6,7 +6,17 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync, readFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -85,8 +95,8 @@ describe('level map layer "lauf" routes', () => {
   const INFO = '/api/board/levelkarte/L07/ebene/lauf';
   const BILD = `${INFO}/bild`;
 
-  it("the layer list is exactly [lauf] (choreo comes with Joe's choice)", () => {
-    expect([...EBENEN]).toEqual(['lauf']);
+  it('the layer list is exactly [lauf, choreo] (Nachtrag 4: choreo joined)', () => {
+    expect([...EBENEN]).toEqual(['lauf', 'choreo']);
   });
 
   it('serves the picture (PNG, nosniff, no-cache, ETag) and 304 for the same ETag', async () => {
@@ -116,12 +126,14 @@ describe('level map layer "lauf" routes', () => {
       ebene: 'lauf',
       stand: t.getTime(),
       standKennzahlen: t2.getTime(),
+      alpha: false, // the fixture picture is a plain map without transparency (Nachtrag 4, point 5)
+      abgleich: `${t.getTime()}-${statSync(png()).size}|${t2.getTime()}-${statSync(jsn()).size}`, // K19
       kennzahlen: GUELTIG,
       ungueltig: [],
     });
   });
 
-  it.each(['choreo', 'lauf.png', '..%2Fx', 'LAUF', 'x'])('the layer %s is 400, for both routes', async (e) => {
+  it.each(['lauf.png', '..%2Fx', 'LAUF', 'x'])('the layer %s is 400, for both routes', async (e) => {
     lege();
     expect((await get(`/api/board/levelkarte/L07/ebene/${e}`)).statusCode).toBe(400);
     expect((await get(`/api/board/levelkarte/L07/ebene/${e}/bild`)).statusCode).toBe(400);

@@ -3866,15 +3866,18 @@ button.pb-bild-tile:focus-visible {
   height: 100%;
   user-select: none;
 }
-.pb-lk-bild.pb-lk-lauf {
-  /* The run picture lies exactly over the map picture, in the same zoom element. */
+.pb-lk-bild.pb-lk-ebene-bild {
+  /* A layer picture (run, choreography) lies exactly over the map picture, in the same zoom element. */
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
-.pb-lk-lauf[hidden],
-.pb-lk-lauf-fehlt[hidden],
-.pb-lk-band[hidden] {
+.pb-lk-ebene-bild.pb-lk-halb {
+  /* A layer picture without transparency: shown half covering (the page says so). */
+  opacity: 0.5;
+}
+.pb-lk-ebene-bild[hidden],
+.pb-lk-flaechen[hidden] {
   display: none;
 }
 .pb-lk-umschalter {
@@ -3905,6 +3908,113 @@ button.pb-bild-tile:focus-visible {
 }
 .pb-lk-band-klein {
   font-size: 0.85em;
+}
+.pb-lk-flaechen {
+  margin-top: 6px;
+  min-width: 0;
+}
+.pb-lk-flaeche {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.pb-lk-streckenband {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.pb-lk-choreo-kopf p,
+.pb-lk-abgleich-hinweise p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pb-lk-rot {
+  color: #c62828;
+}
+.pb-lk-choreo-zeile {
+  font-weight: 600;
+}
+.pb-lk-choreo-kennzahlen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.pb-lk-gruppe {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.pb-lk-gruppe-titel {
+  margin: 0 0 2px;
+  font-size: 0.9em;
+}
+.pb-lk-dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 10px;
+  margin: 0;
+  font-size: 0.9em;
+}
+.pb-lk-dl dt {
+  color: var(--pb-muted, #666);
+}
+.pb-lk-dl dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pb-lk-liste {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pb-lk-muster {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pb-lk-legende {
+  font-size: 0.85em;
+  min-width: 0;
+}
+.pb-lk-leg-titel {
+  margin: 0 0 2px;
+  font-weight: 600;
+}
+.pb-lk-leg-liste {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 2px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pb-lk-leg-zeile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pb-lk-leg-text {
+  overflow-wrap: anywhere;
+}
+.pb-lk-leg-symbol {
+  flex: none;
+}
+.pb-lk-leg-balken {
+  flex: none;
+  width: 96px;
+  height: 10px;
+  border: 1px solid #000;
+  border-radius: 2px;
+}
+.pb-lk-leg-farbe {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1px solid #000;
+  border-radius: 2px;
+  display: inline-block;
 }
 .pb-lk-svg {
   position: absolute;

@@ -56,33 +56,40 @@ const lauf = (z = 'ok', i: unknown = info()) => ({
   info: z === 'ok' ? i : undefined,
   bildUrl: '/api/board/levelkarte/L07/ebene/lauf/bild',
 });
-const bau = (l: unknown = lauf()) => {
+// The layer "Choreografie" has its own tab (Nachtrag 5); here it is a layer with no file (the tests of the lauf tab do not need more).
+const choreoFehlt = {
+  z: 'fehlt',
+  bildUrl: '/api/board/levelkarte/L07/ebene/choreo/bild',
+  bandUrl: '/api/board/levelkarte/L07/ebene/choreo/band',
+};
+const bau = (l: unknown = lauf(), c: unknown = choreoFehlt) => {
   const { win, doc } = boot();
-  const wrap: HTMLElement = win.__karte({ karte: karte(), bildUrl: '/x/bild.png', lauf: l });
+  const wrap: HTMLElement = win.__karte({ karte: karte(), bildUrl: '/x/bild.png', lauf: l, choreo: c });
   doc.body.append(wrap);
   const q = <T extends Element = HTMLElement>(s: string) => wrap.querySelector(s) as T;
-  const radios = () => [...wrap.querySelectorAll<HTMLButtonElement>('.pb-lk-umschalt')];
+  const radios = () => [...wrap.querySelectorAll<HTMLButtonElement>('.pb-lk-reiter')];
   return { win, doc, wrap, q, radios };
 };
-const an = (r: HTMLButtonElement[]) => r.find((b) => b.getAttribute('aria-checked') === 'true')?.dataset.ebene;
+const an = (r: HTMLButtonElement[]) => r.find((b) => b.getAttribute('aria-selected') === 'true')?.dataset.ebene;
 
-describe('the switch', () => {
-  it('a radio group over the map with exactly "Karte" and "Letzter Lauf" (no choreo button before Joe chooses)', () => {
+describe('the tabs', () => {
+  it('a tablist over the map with exactly "Karte", "Letzter Lauf" and "Choreografie" (Nachtrag 5: real tabs, one view each)', () => {
     const { q, radios, wrap } = bau();
     const g = q('.pb-lk-umschalter');
-    expect(g.getAttribute('role')).toBe('radiogroup');
+    expect(g.getAttribute('role')).toBe('tablist');
     expect(g.getAttribute('aria-label')).toBe('Kartenansicht');
     expect(radios().map((b) => [b.dataset.ebene, b.textContent])).toEqual([
       ['karte', 'Karte'],
       ['lauf', 'Letzter Lauf'],
+      ['choreo', 'Choreografie'],
     ]);
-    expect(radios().every((b) => b.getAttribute('role') === 'radio')).toBe(true);
+    expect(radios().every((b) => b.getAttribute('role') === 'tab')).toBe(true);
     // it sits above the map (before the bar and the stage)
     const kinder = [...wrap.children];
     expect(kinder.indexOf(g)).toBeLessThan(kinder.indexOf(q('.pb-lk-stage')));
   });
 
-  it('without `lauf` (an old caller, the mini map) there is no switch and no second picture', () => {
+  it('without `lauf` and `choreo` (an old caller, the mini map) there is no switch and no second picture', () => {
     const { win, doc } = boot();
     const wrap: HTMLElement = win.__karte({ karte: karte(), bildUrl: '/x/bild.png' });
     doc.body.append(wrap);
@@ -91,32 +98,45 @@ describe('the switch', () => {
     expect(wrap.querySelectorAll('.pb-lk-zoom > img')).toHaveLength(1);
   });
 
-  it('a layer that could not even be asked (`fehler`) offers nothing: the plain map, no switch, no second picture', () => {
-    const b = bau(lauf('fehler'));
+  it('K18: the plain map without tabs only when EVERY layer could not be asked (`fehler`)', () => {
+    const b = bau(lauf('fehler'), lauf('fehler'));
     expect(b.wrap.querySelector('.pb-lk-umschalter')).toBeNull();
     expect(b.wrap.querySelector('.pb-lk-lauf')).toBeNull();
     expect(b.wrap.querySelectorAll('.pb-lk-zoom > img')).toHaveLength(1);
   });
+  it('K18: the tabs show as soon as AT LEAST ONE layer answered (the other one says so on its tab)', () => {
+    const a = bau(lauf('fehler'), choreoFehlt);
+    expect(a.radios()).toHaveLength(3);
+    expect(an(a.radios())).toBe('karte');
+    a.radios()[1].click();
+    expect(a.q('.pb-lk-ebene-fehlt').textContent).toBe('Lauf-Bild konnte nicht geladen werden.');
+    const b = bau(lauf('ok'), lauf('fehler'));
+    expect(b.radios()).toHaveLength(3);
+    expect(an(b.radios())).toBe('lauf');
+    b.radios()[2].click();
+    expect(b.q('.pb-lk-ebene-fehlt').textContent).toBe('Choreo-Karte konnte nicht geladen werden.');
+  });
 
-  it('start: "Letzter Lauf" when the layer answered ok, else "Karte" (missing, unreadable, size, no png, too big)', () => {
+  it('start: "Letzter Lauf" when its layer answered ok (also when Choreografie did not), else "Karte" (missing, unreadable, size, no png, too big)', () => {
     expect(an(bau(lauf('ok')).radios())).toBe('lauf');
     for (const z of ['fehlt', 'unlesbar', 'groesse', 'kein-png', 'zu-gross'])
       expect(an(bau(lauf(z)).radios()), z).toBe('karte');
   });
 
-  it('roving tabindex: only the chosen button is in the tab order', () => {
+  it('roving tabindex: only the chosen tab is in the tab order; aria-selected on exactly one', () => {
     const { radios } = bau();
-    expect(radios().map((b) => b.tabIndex)).toEqual([-1, 0]);
+    expect(radios().map((b) => b.tabIndex)).toEqual([-1, 0, -1]);
+    expect(radios().filter((b) => b.getAttribute('aria-selected') === 'true')).toHaveLength(1);
   });
 });
 
-describe('the second picture', () => {
-  it('lies in the SAME zoom element as the map picture, after it and before the SVG layers (zoom and panning count for it)', () => {
+describe('the layer pictures', () => {
+  it('lie in the SAME zoom element as the map picture, after it (map, choreography, run) and before the SVG layers (zoom and panning count for them)', () => {
     const { q } = bau();
     const zoom = q('.pb-lk-zoom');
     expect(
       [...zoom.children].map((c) => c.tagName.toLowerCase() + '.' + (c.getAttribute('class') ?? '').split(' ').pop())
-    ).toEqual(['img.pb-lk-bild', 'img.pb-lk-lauf', 'svg.pb-lk-svg']);
+    ).toEqual(['img.pb-lk-bild', 'img.pb-lk-choreo', 'img.pb-lk-lauf', 'svg.pb-lk-svg']);
   });
 
   it('its address is the layer route with ?v=<stand of the file> (a new file is a new address)', () => {
@@ -129,18 +149,21 @@ describe('the second picture', () => {
     expect(b.q<HTMLImageElement>('.pb-lk-lauf').getAttribute('src')).not.toContain(String(T0) + '&');
   });
 
-  it('visible on "Letzter Lauf", hidden on "Karte"; the click switches both ways', () => {
+  it('visible on "Letzter Lauf", hidden on "Karte"; the click switches both ways (the band is in the area of the run tab only)', () => {
     const { q, radios } = bau();
     const img = q<HTMLImageElement>('.pb-lk-lauf');
     expect(img.hidden).toBe(false);
+    expect(q('.pb-lk-band')).toBeTruthy();
     radios()[0].click();
     expect(img.hidden).toBe(true);
     expect(an(radios())).toBe('karte');
-    expect(q('.pb-lk-band').hidden).toBe(true);
+    expect(q('.pb-lk-band')).toBeNull();
+    expect(q('.pb-lk-flaechen').hidden).toBe(true);
     radios()[1].click();
     expect(img.hidden).toBe(false);
     expect(an(radios())).toBe('lauf');
-    expect(q('.pb-lk-band').hidden).toBe(false);
+    expect(q('.pb-lk-band')).toBeTruthy();
+    expect(q('.pb-lk-flaechen').hidden).toBe(false);
   });
 
   it('the map picture stays (a transparent overlay needs it; an opaque one covers it)', () => {
@@ -158,14 +181,13 @@ describe('the second picture', () => {
     const { q, win } = bau();
     q<HTMLImageElement>('.pb-lk-lauf').dispatchEvent(new win.Event('error'));
     expect(q<HTMLImageElement>('.pb-lk-lauf').hidden).toBe(true);
-    expect(q('.pb-lk-lauf-fehlt').hidden).toBe(false);
-    expect(q('.pb-lk-lauf-fehlt').textContent).toBe('Lauf-Bild konnte nicht geladen werden.');
+    expect(q('.pb-lk-ebene-fehlt').textContent).toBe('Lauf-Bild konnte nicht geladen werden.');
     expect(q('.pb-lk-stage')).toBeTruthy();
   });
 
   it('the stylesheet: absolute over the map picture, and [hidden] really hides it', () => {
-    expect(css).toMatch(/\.pb-lk-bild\.pb-lk-lauf \{[^}]*position: absolute;[^}]*inset: 0;/);
-    expect(css).toMatch(/\.pb-lk-lauf\[hidden\][^{]*\{\s*display: none;/);
+    expect(css).toMatch(/\.pb-lk-bild\.pb-lk-ebene-bild \{[^}]*position: absolute;[^}]*inset: 0;/);
+    expect(css).toMatch(/\.pb-lk-ebene-bild\[hidden\][^{]*\{\s*display: none;/);
   });
 });
 
@@ -178,40 +200,41 @@ describe('a layer that is not there: one sentence, the map stays', () => {
     ['zu-gross', 'Lauf-Bild ist zu groß.'],
   ])('%s', (z, satz) => {
     const { q, radios } = bau(lauf(z));
-    expect(q('.pb-lk-lauf-fehlt').hidden).toBe(true); // on "Karte" at the start
+    expect(q('.pb-lk-ebene-fehlt')).toBeNull(); // on "Karte" at the start
     radios()[1].click();
-    expect(q('.pb-lk-lauf-fehlt').textContent).toBe(satz);
-    expect(q('.pb-lk-lauf-fehlt').hidden).toBe(false);
+    expect(q('.pb-lk-ebene-fehlt').textContent).toBe(satz);
     expect(q<HTMLImageElement>('.pb-lk-lauf').hidden).toBe(true);
     expect(q('.pb-lk-lauf').getAttribute('src')).toBeNull(); // nothing is requested for a layer that is not there
     expect(q('.pb-lk-stage')).toBeTruthy();
     radios()[0].click();
-    expect(q('.pb-lk-lauf-fehlt').hidden).toBe(true);
+    expect(q('.pb-lk-ebene-fehlt')).toBeNull();
   });
 });
 
 describe('keyboard', () => {
-  it('arrows move and choose (right/down next, left/up before, with wrap), Home and End jump, the focus follows', () => {
+  it('arrows move and choose (right/down next, left/up before, with wrap over the three tabs), Home and End jump, the focus follows', () => {
     const { radios, win } = bau();
     const key = (b: HTMLElement, k: string) =>
       b.dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     key(radios()[1], 'ArrowRight');
-    expect(an(radios())).toBe('karte');
-    expect(win.document.activeElement).toBe(radios()[0]);
+    expect(an(radios())).toBe('choreo');
+    expect(win.document.activeElement).toBe(radios()[2]);
+    key(radios()[2], 'ArrowRight');
+    expect(an(radios())).toBe('karte'); // wraps
     key(radios()[0], 'ArrowLeft');
-    expect(an(radios())).toBe('lauf');
-    key(radios()[1], 'Home');
+    expect(an(radios())).toBe('choreo'); // wraps back
+    key(radios()[2], 'Home');
     expect(an(radios())).toBe('karte');
     key(radios()[0], 'End');
+    expect(an(radios())).toBe('choreo');
+    key(radios()[2], 'ArrowUp');
     expect(an(radios())).toBe('lauf');
-    key(radios()[1], 'ArrowUp');
-    expect(an(radios())).toBe('karte');
-    key(radios()[0], 'ArrowDown');
-    expect(an(radios())).toBe('lauf');
+    key(radios()[1], 'ArrowDown');
+    expect(an(radios())).toBe('choreo');
     const ev = new win.KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true });
-    radios()[1].dispatchEvent(ev);
+    radios()[2].dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(false);
-    expect(an(radios())).toBe('lauf');
+    expect(an(radios())).toBe('choreo');
   });
 });
 
@@ -220,7 +243,7 @@ describe('the band under the map', () => {
   it('drive, device, length, time, crashes, build as one line; the speed scale as text; the picture time', () => {
     const b = bau();
     expect(b.q('.pb-lk-band-zeile').textContent).toBe(
-      'Lauf vom 04.12.2026 09:30 · Pixel 8 · 1,2 km · 5 min 10 s · 2 Crashes · Stand abcdef1'
+      'Lauf vom 04.12.2026 09:30 (+01:00) · Pixel 8 · 1,2 km · 5 min 10 s · 2 Crashes · Stand abcdef1'
     );
     expect(b.q('.pb-lk-band-tempo').textContent).toBe('Tempo 0–120,5 km/h');
     expect(b.q('.pb-lk-band-bild').textContent).toMatch(/^Bild vom \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/);
@@ -293,8 +316,8 @@ describe('"Kennzahlen evtl. von einem älteren Lauf" (N3: only the FILE times)',
   });
 });
 
-describe('the phone: the switch wraps', () => {
-  it('flex with wrap and a gap (the buttons never run out of the picture); the touch size of the buttons', () => {
+describe('the phone: the tabs wrap', () => {
+  it('flex with wrap and a gap (the tabs never run out of the picture); the touch size of the tabs', () => {
     expect(css).toMatch(/\.pb-lk-umschalter \{[^}]*display: flex;[^}]*flex-wrap: wrap;/);
     expect(css).toMatch(/\.pb-lk-umschalt \{[^}]*min-height: 36px;/);
     expect(css).toMatch(/\.pb-lk-band p \{[^}]*overflow-wrap: anywhere;/);
@@ -449,6 +472,7 @@ describe('the REAL layer routes through the REAL hook of a WebServer, into the l
   it('a picture of another size is `groesse`, a file without PNG head is `kein-png`', async () => {
     const kopf = Buffer.alloc(33);
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(kopf, 0);
+    kopf.writeUInt32BE(13, 8); // K14: the IHDR length must be 13
     kopf.write('IHDR', 12, 'latin1');
     kopf.writeUInt32BE(9, 16);
     kopf.writeUInt32BE(9, 20);
