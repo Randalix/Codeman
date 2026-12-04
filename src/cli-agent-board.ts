@@ -28,17 +28,21 @@ import { ankerText, type KommentarAnker } from './board/board-ms-kommentar.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  linkSync,
   lstatSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { join, resolve as resolvePath, sep } from 'node:path';
+import { basename, dirname, join, resolve as resolvePath, sep } from 'node:path';
 import type { Command } from 'commander';
 import { describeFailure, terminalSafeText, type AgentDeps, type RequestOptions } from './cli-agent.js';
 import { GLYPH, palette } from './cli-style.js';
@@ -2681,6 +2685,96 @@ export async function agentBoardPunktKommentarZeichnung(
   return BOARD_EXIT.ok;
 }
 
+/**
+ * `board kopie <karte> <kopie-id> --ziel <datei> [--sha256 <64hex>]`: fetches a stored picture of a card (the route the browser uses, the same rights) into a file
+ * of the caller's, for the platform's picture check (Nachtrag 1 F3, K7). NEVER overwrites: the bytes go into a temporary file beside the target (`O_EXCL`, 0600), their
+ * sha256 is formed from that file, a given `--sha256` must equal it, and only then `link(temp, ziel)` puts them in place (it fails with EEXIST when the target
+ * appeared meanwhile) and the temporary file is removed. Exit codes: 0 ok, 1 hash or transport, 2 usage or the target exists, 4 unknown card or copy.
+ */
+export async function agentBoardKopie(
+  deps: AgentDeps,
+  o: {
+    karte: string;
+    kopie: string;
+    ziel: string;
+    sha256?: string;
+    cwd?: string;
+    /** Tests: runs between the check "the target is free" and the `link` (the target may appear there). */
+    zwischen?: () => void;
+  }
+): Promise<number> {
+  const karte = (o.karte ?? '').trim();
+  const kopie = (o.kopie ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f-]{4,36}$/i.test(karte)) return failWith(deps, `${karte || '(leer)'}: die Id der Karte`, RC_AUFRUF);
+  if (!UUID_RE.test(kopie)) return failWith(deps, `${o.kopie ?? ''}: die Id einer Kopie (UUID)`, RC_AUFRUF);
+  if (!o.ziel?.trim()) return failWith(deps, '--ziel <datei> fehlt', RC_AUFRUF);
+  if (o.sha256 !== undefined && !/^[0-9a-f]{64}$/i.test(o.sha256))
+    return failWith(deps, `--sha256 ${o.sha256}: 64 Hex-Zeichen`, RC_AUFRUF);
+  const ziel = resolvePath(o.cwd ?? process.cwd(), o.ziel.trim());
+  const gibtEs = (p: string) => {
+    try {
+      lstatSync(p);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (gibtEs(ziel)) return failWith(deps, `${ziel} gibt es schon (nie überschrieben). Nichts geschrieben.`, RC_AUFRUF);
+  const r = await deps.request(deps.ctx, {
+    method: 'GET',
+    path: `/api/board/${encodeURIComponent(karte)}/kopie/${encodeURIComponent(kopie)}`,
+  });
+  if (r.status !== 200 || !r.body) {
+    // 404: an unknown card or a copy this card does not hold; the exit code of the "refused" family, as the order says.
+    if (r.status === 404)
+      return failWith(deps, `Karte ${karte}: keine solche Kopie ${kopie.slice(0, 8)}`, BOARD_EXIT.refused);
+    return failWith(
+      deps,
+      r.json ? describeFailure(r) : `HTTP ${r.status}`,
+      r.status === 403 ? BOARD_EXIT.refused : BOARD_EXIT.error
+    );
+  }
+  const bytes = r.body;
+  const tmp = join(dirname(ziel), `.${basename(ziel)}.${randomBytes(6).toString('hex')}.tmp`);
+  let fd: number | null = null;
+  try {
+    fd = openSync(tmp, 'wx', 0o600);
+    writeFileSync(fd, bytes);
+    closeSync(fd);
+    fd = null;
+    const sha = createHash('sha256').update(readFileSync(tmp)).digest('hex');
+    if (o.sha256 && sha !== o.sha256.toLowerCase()) {
+      rmSync(tmp, { force: true });
+      return failWith(
+        deps,
+        `Kopie passt nicht: sha256 ${sha}, erwartet ${o.sha256.toLowerCase()}. Nichts geschrieben.`,
+        BOARD_EXIT.error
+      );
+    }
+    o.zwischen?.();
+    try {
+      linkSync(tmp, ziel);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST')
+        return failWith(deps, `${ziel} gibt es schon (nie überschrieben). Nichts geschrieben.`, RC_AUFRUF);
+      throw err;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+    if (deps.json) deps.io.out(JSON.stringify({ datei: ziel, sha256: sha, bytes: bytes.length, kopie }));
+    else deps.io.out(`${GLYPH.ok} Kopie ${kopie.slice(0, 8)} → ${ziel} (sha256 ${sha}, ${bytes.length} Byte)`);
+    return BOARD_EXIT.ok;
+  } catch (err) {
+    if (fd !== null) closeSync(fd);
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* gone already */
+    }
+    return failWith(deps, `${ziel}: ${err instanceof Error ? err.message : String(err)}`, BOARD_EXIT.error);
+  }
+}
+
 /** Where the lead's wiki lives; the CLI reads it, the service never does. */
 export const WIKI_ROOT = '/home/j/wiki';
 const WIKI_AUSZUG_MAX = 4000;
@@ -5138,6 +5232,25 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           })
         );
       }
+    );
+
+  board
+    .command('kopie [rest...]')
+    .description(
+      'Fetch a stored picture of a card into a file: `board kopie <karte> <kopie-id> --ziel <datei> [--sha256 <64hex>]`. Never overwrites (a target that exists is exit 2); with --sha256 the bytes must have exactly that hash (else exit 1, nothing written); an unknown card or copy is exit 4; an unknown option exit 2'
+    )
+    .option('--ziel <datei>', 'The file to write (must not exist)')
+    .option('--sha256 <hex>', 'The expected sha256 (64 hex characters)')
+    .option('--json', 'Machine-readable output: { datei, sha256, bytes, kopie }')
+    .allowUnknownOption()
+    .action((rest: string[], opts: { ziel?: string; sha256?: string; json?: boolean }) =>
+      run(Boolean(opts.json), async (deps) => {
+        const unbekannt = rest.find((x) => x.startsWith('-'));
+        if (unbekannt)
+          return failWith(deps, `unbekannte Option ${unbekannt} (erlaubt: --ziel, --sha256, --json)`, RC_AUFRUF);
+        if (rest.length !== 2) return failWith(deps, 'board kopie <karte> <kopie-id> --ziel <datei>', RC_AUFRUF);
+        return agentBoardKopie(deps, { karte: rest[0], kopie: rest[1], ziel: opts.ziel ?? '', sha256: opts.sha256 });
+      })
     );
 
   board
