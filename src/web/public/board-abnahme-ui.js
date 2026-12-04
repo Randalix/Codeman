@@ -289,7 +289,9 @@ Object.assign(CodemanApp.prototype, {
       hinweis(`ohne Prüfpunkte: ${h.ohnePruefpunkte.map((x) => x.name || x.key).join(', ')}`);
     if (h.fremdeKinder?.length)
       hinweis(`kein Prüfpunkt-Schlüssel (nicht als Spalte gezählt): ${h.fremdeKinder.map((x) => x.key).join(', ')}`);
-    if (h.spaltenGekappt > 0) hinweis(`${h.spaltenGekappt} weitere Spalten werden nicht gezeigt.`);
+    if (h.spaltenGekappt?.length)
+      // 12 = MAX_ABNAHME_SPALTEN of src/board/board-abnahme.ts (the server cuts there and names what it left out).
+      hinweis(`Nicht gezeigt (mehr als 12 Spalten): ${h.spaltenGekappt.join(', ')}`);
     if (d.zeilen.length && !d.lookStufe)
       hinweis('Die Seite dieses Bereichs hat keine Look-Stufe: hier lässt sich nichts abnehmen.');
     return sec;

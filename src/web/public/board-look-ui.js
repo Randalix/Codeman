@@ -14,7 +14,7 @@
  * Everything from the server goes in through textContent, never as an HTML string.
  *
  * @mixin Extends CodemanApp.prototype via Object.assign
- * @dependency board-ui.js (boardEl), board-media-ui.js (boardUrl), board-seite-ui.js (boardSeiteHatLook, boardSeiteBilder,
+ * @dependency board-ui.js (boardEl), board-media-ui.js (boardUrl), board-seite-ui.js (boardSeiteHatLook, boardSeiteLookFuer, boardSeiteBilder,
  *   _boardSeiteListe, _boardSeiteBereichKey), board-levelkommentar-ui.js (_boardKmZu, _boardKmPlatz, _boardKopieSrc),
  *   board-steckbrief-ui.js (_boardSteckbriefLoad)
  * @loadorder after board-seite-level-ui.js
@@ -70,7 +70,7 @@ Object.assign(CodemanApp.prototype, {
     const key = n?.id?.startsWith('punkt:') ? n.id.slice(6) : '';
     if (!key) return null;
     const seite = this._boardSeiteListe?.(key, this._boardSeiteBereichKey?.(n, hit));
-    if (!boardSeiteHatLook(seite)) return null;
+    if (!boardSeiteLookFuer(seite, n?.punktArt)) return null;
     const look = this._boardLookDaten(key);
     if (!look) return null;
     const box = boardEl('div', 'pb-look');
@@ -224,8 +224,8 @@ Object.assign(CodemanApp.prototype, {
    * The marks at one picture of the `bilder` block: "Kandidat" for the candidate's, "✓ abgenommen" for the approved one
    * (the older approval: "abgenommen (älter)"). A picture without a mark, or a page without a look, gives null.
    */
-  _boardLookBildMarke(bildId, seite) {
-    if (!boardSeiteHatLook(seite)) return null;
+  _boardLookBildMarke(bildId, seite, art) {
+    if (!boardSeiteLookFuer(seite, art)) return null;
     const key = this._board?.steckbrief?.key;
     const look = key ? this._boardLookDaten(key) : null;
     if (!look) return null;

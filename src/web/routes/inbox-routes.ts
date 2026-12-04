@@ -25,6 +25,14 @@
  *   `parked` per session the caller can see. Counts only, never text, and kept out of
  *   `toState()` so a post does not fan out a `session:updated` to every browser.
  *
+ * - `GET /api/agent-inbox/archiv?suche=&von=&an=&seit=&n=` (downstream, Joe 04.12.) reads the mailbox ARCHIVE (agent-inbox-archiv.ts):
+ *   every message ever posted, also acknowledged ones, masked. Read only: there is no way to write or delete through a route. `suche` at
+ *   most 200 characters (case-insensitive, in the stored masked text), `von`/`an` `user` or at least 8 characters of a session id,
+ *   `seit` an ISO time (default: 30 days back), `n` 1-500 (default 50), newest first; any other value is 400. Who sees which line (W1):
+ *   in single-user mode every caller sees everything, as a peek does today; in multi-user mode a line is visible when the caller may see
+ *   the OWNER of its receiver OR of its sender as recorded at post time (so it stays visible, or hidden, after a session is deleted),
+ *   and an admin sees all.
+ *
  * Nothing here writes to a pane. Downstream (Randalix fork) additions, marked below: a
  * post schedules the inbox nudger (`nudge: false` opts out; the nudger types one short
  * prompt into an idle receiver), `?peek=1` reads as a peek even for the receiver, an ack
@@ -49,13 +57,20 @@ import {
   resolveParentSessionId,
   waitCapacityResponse,
 } from '../route-helpers.js';
-import { agentInbox, MAX_INBOX_BYTES, MAX_MESSAGE_BYTES, MAX_MESSAGES_PER_INBOX } from '../agent-inbox.js';
+import {
+  agentInbox,
+  INBOX_POST_BODY_LIMIT,
+  MAX_INBOX_BYTES,
+  MAX_MESSAGE_BYTES,
+  MAX_MESSAGES_PER_INBOX,
+} from '../agent-inbox.js';
 import { sessionWaits, WaitCapacityError, type InboxWaitResult } from '../session-wait-registry.js';
 import { clampWaitMs } from '../../config/agent-wait.js';
 import type { SessionPort } from '../ports/index.js';
 import type { InboxNudger } from '../inbox-nudger.js';
 import { suspendRegistryOf } from '../../session-suspend.js';
 import { loadInboxRouting, routingLeadFor, type InboxRouting } from '../inbox-routing.js';
+import { ARCHIV_N_MAX, ARCHIV_N_STANDARD, ARCHIV_SEIT_STANDARD_TAGE, lesenArchiv } from '../agent-inbox-archiv.js';
 
 /** Per-session counts the summary route reports. */
 export interface InboxSessionSummary {
@@ -78,7 +93,7 @@ export function registerInboxRoutes(
   const callerIsReceiver = (req: Parameters<typeof resolveParentSessionId>[1], id: string, owner?: string) =>
     resolveParentSessionId(ctx, req, undefined, owner) === id;
 
-  app.post('/api/sessions/:id/inbox', async (req) => {
+  app.post('/api/sessions/:id/inbox', { bodyLimit: INBOX_POST_BODY_LIMIT }, async (req) => {
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
     const { text, nudge, direct } = parseBody(InboxPostSchema, req.body, 'Invalid inbox message');
@@ -249,5 +264,51 @@ export function registerInboxRoutes(
       };
     }
     return { success: true, data: { sessions } };
+  });
+
+  // Downstream: the mailbox archive, read only.
+  app.get('/api/agent-inbox/archiv', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const q = req.query as Record<string, unknown>;
+    const bad = (error: string) => reply.code(400).send({ success: false, error, errorCode: 'INVALID_INPUT' });
+    const einzeln = (v: unknown): string | null | undefined =>
+      v === undefined ? undefined : typeof v === 'string' ? v : null;
+    const suche = einzeln(q.suche);
+    const von = einzeln(q.von);
+    const an = einzeln(q.an);
+    const seitRoh = einzeln(q.seit);
+    const nRoh = einzeln(q.n);
+    if (suche === null || von === null || an === null || seitRoh === null || nRoh === null)
+      return bad('each parameter once, as text');
+    if (suche !== undefined && suche.length > 200) return bad('suche: at most 200 characters');
+    for (const [name, v] of [
+      ['von', von],
+      ['an', an],
+    ] as const)
+      if (v !== undefined && v !== 'user' && !/^[0-9a-fA-F-]{8,36}$/.test(v))
+        return bad(`${name}: "user" or at least 8 characters of a session id`);
+    let seit = Date.now() - ARCHIV_SEIT_STANDARD_TAGE * 24 * 3_600_000;
+    if (seitRoh !== undefined) {
+      const t = Date.parse(seitRoh);
+      if (!Number.isFinite(t) || !/^\d{4}-\d{2}-\d{2}/.test(seitRoh)) return bad('seit: an ISO date or time');
+      seit = t;
+    }
+    let n = ARCHIV_N_STANDARD;
+    if (nRoh !== undefined) {
+      if (!/^\d{1,3}$/.test(nRoh) || Number(nRoh) < 1 || Number(nRoh) > ARCHIV_N_MAX)
+        return bad(`n: 1 to ${ARCHIV_N_MAX}`);
+      n = Number(nRoh);
+    }
+    const user = getAuthUser(req);
+    const antwort = await lesenArchiv({
+      ...(suche ? { suche } : {}),
+      ...(von ? { von } : {}),
+      ...(an ? { an } : {}),
+      seit,
+      n,
+      // W1: the owners recorded at post time decide; single-user mode has no owners and `canAccessOwned` lets everyone in.
+      sichtbar: (z) => canAccessOwned(user, z.anOwner) || canAccessOwned(user, z.vonOwner),
+    });
+    return { success: true, data: antwort };
   });
 }

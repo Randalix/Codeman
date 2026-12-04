@@ -49,7 +49,7 @@ describe('template names', () => {
     }
   });
   it('the templates are the only place that lists them', () => {
-    expect(Object.keys(SEITE_VORLAGEN).sort()).toEqual(['kapitel', 'level', 'standard']); // C-2: + kapitel
+    expect(Object.keys(SEITE_VORLAGEN).sort()).toEqual(['kapitel', 'level', 'standard', 'standard-look']); // C-2: + kapitel; Q1: + standard-look
   });
 });
 

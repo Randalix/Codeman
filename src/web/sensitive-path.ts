@@ -108,6 +108,9 @@ const SENSITIVE_PATTERNS: RegExp[] = [
   /\/\.codeman[^/]*\/intents\.json$/,
   // Pending agent-inbox messages (opt-in snapshot): same text as prompts, same 0600.
   /\/\.codeman[^/]*\/agent-inbox\.json$/,
+  // The mailbox ARCHIVE (agent-inbox-archiv.ts): every message ever posted, masked but still prompts and plans; 0700/0600, read only
+  // through its own route (which filters by owner), never through the file viewer or /api/search.
+  /\/\.codeman[^/]*\/agent-inbox-archiv(?:\/|$)/,
   // The edit history panel's stores (edit-history-store.ts) hold every diff an
   // agent wrote, keys and .env contents included; written 0600 and kept out of
   // /api/search for the same reason as intents.json.

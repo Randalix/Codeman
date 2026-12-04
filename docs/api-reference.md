@@ -779,6 +779,7 @@ reasons behind each rule: [discussion #558](https://github.com/Ark0N/Codeman/dis
 | `GET` | `/api/v1/sessions/:id/inbox` | `?wait=<ms>` (optional) | `{ sessionId, receiver, messages, pending, unseen, wait? }` |
 | `POST` | `/api/v1/sessions/:id/inbox/ack` | `{ ids: string[] }` (1 to 200) | `{ sessionId, removed, pending, unseen }` |
 | `GET` | `/api/v1/agent-inbox/summary` | | `{ sessions: { [id]: { pending, unseen, oldestUnseenAt, parked } } }` |
+| `GET` | `/api/v1/agent-inbox/archiv` | `?suche=&von=&an=&seit=&n=` | `{ zeilen: [{ id, von, an, zeit, text, maskiert, quiet?, abgelehnt? }], kaputt, dateien }` (the mailbox archive, read only, newest first) |
 
 A message is `{ id, from, text, createdAt, seen }`. `from` is a session id or
 `null` (the user); `seen` says whether the receiver had read it before this read.
@@ -831,6 +832,15 @@ can see that has mail or a parked receiver: `pending`, `unseen`,
 receiver itself is waiting on `?wait=` right now). Counts only, never text. It
 is not part of the session object, so a post does not broadcast
 `session:updated`.
+
+**Archive.** Every post, also an acknowledged or expired one and one refused for a full inbox (marked `abgelehnt`), is appended
+to `<data dir>/agent-inbox-archiv/YYYY-MM.jsonl` (one file per month, UTC; folder 0700, files 0600, append only; nothing is ever
+removed, renamed or rewritten by Codeman, and there is no setting: it is always on). Secrets (tokens, `Authorization` lines, webhook
+URLs, `token=`/`key=`/`secret=` in a query, `user:secret@` in a URL) are masked before a line is written. `GET
+/api/v1/agent-inbox/archiv` reads it (`suche` ≤ 200 characters, `von`/`an` = `user` or 8+ characters of a session id, `seit` an ISO
+time, default 30 days, `n` 1-500, default 50; anything else is 400). In single-user mode every caller sees every line; in multi-user
+mode a line is visible when the caller may see the owner of its receiver or of its sender as recorded at post time, an admin sees
+all. The folder is on the sensitive-path list (no file viewer, no `/api/search`) and not in the config backups. A refused message (too large for the mailbox) is archived whole, masked. `POST /api/v1/sessions/:id/inbox` takes a body of at most 388 KiB (`INBOX_POST_BODY_LIMIT` = 6 x 4 x 16 KiB + 4 KiB, derived from the text schema; a bigger one is 413 before anything is stored or archived); a month file over 200 MiB gets one log warning per process, nothing is ever deleted or cut.
 
 **Lifetime.** An inbox is deleted with its session (`DELETE
 /api/v1/sessions/:id` and every other delete path), not when a session is

@@ -104,6 +104,11 @@ export interface MsInfoEntry {
   felder: Record<string, string>;
   /** Where a field's text came from (C-2): `aus Wiki <seite>#<abschnitt>`; only for fields set from a stored wiki extract. */
   quellen?: Record<string, string>;
+  /**
+   * The WHOLE text of a field whose value has line breaks (Q1 (8)); `felder[k]` then holds its first line and " …", so an older reader that
+   * knows no `felderLang` still keeps the entry and shows the first line. Read ONLY through `feldWert`.
+   */
+  felderLang?: Record<string, string>;
   joe?: string;
   refs: BoardRef[];
   teile?: BoardTeil[];
@@ -123,6 +128,41 @@ export interface MsInfoInput {
   teile?: unknown;
   uebersteuert?: string[];
   autor: BoardAuthor;
+}
+
+/**
+ * THE one reader of a field's value in a stored entry (Q1 (8), K3): the whole text of a multi-line field (`felderLang`) before the first line
+ * `felder` holds for older readers. Every place that reads a field's text out of an entry goes through here, none reads `e.felder[k]` itself.
+ * `undefined` when the entry sets no such field; '' when it clears it.
+ */
+export function feldWert(e: Pick<MsInfoEntry, 'felder' | 'felderLang'>, k: string): string | undefined {
+  if (!Object.hasOwn(e.felder, k)) return undefined;
+  const lang = e.felderLang && Object.hasOwn(e.felderLang, k) ? e.felderLang[k] : undefined;
+  return lang ?? e.felder[k];
+}
+
+/** The first line of a multi-line value with " …" (one line, at most the hard ceiling): what `felder[k]` holds beside `felderLang[k]`. */
+function ersteZeileKurz(t: string): string {
+  const erste = (t.split('\n').find((z) => z.trim()) ?? '').trim();
+  const kurz = `${erste} …`;
+  return kurz.length > MAX_MS_FELD_HARD ? `${kurz.slice(0, MAX_MS_FELD_HARD - 2)} …`.slice(0, MAX_MS_FELD_HARD) : kurz;
+}
+
+/**
+ * `felderLang` as a stored line carries it, kept only where it is well-formed: the field is set (not cleared) in `felder`, it may have line
+ * breaks BY NAME (the reader's rule, as everywhere on read), the text has line breaks and no tab and fits the hard ceiling. Anything else is
+ * dropped and `felder[k]` stands.
+ */
+function pruefeFelderLang(raw: unknown, felder: Record<string, string>): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, MAX_MS_FELDER)) {
+    if (!MS_FELD_KEY_RE.test(k) || !felder[k] || !MS_MEHRZEILIG.has(k) || typeof v !== 'string') continue;
+    const t = v.trim();
+    if (!t || !t.includes('\n') || /\t/.test(t) || textProblem(t, MAX_MS_FELD_HARD, k)) continue;
+    out[k] = t;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /**
@@ -149,7 +189,10 @@ export function normalizeFelder(
       const max = allowed ? (allowed.find((f) => f.key === k)?.max ?? MAX_MS_FELD_CHARS) : MAX_MS_FELD_HARD;
       const why = textProblem(t, Math.min(max, MAX_MS_FELD_HARD), k);
       if (why) return { error: why };
-      if (MS_MEHRZEILIG.has(k) ? /\t/.test(t) : /[\n\t]/.test(t)) return { error: `${k} must be one line` };
+      // Writing (`allowed` set): the field's DEFINITION says whether it takes line breaks (K15). Reading stored lines: by name, so nothing
+      // stored is read differently than before.
+      const mehrzeilig = allowed ? !!allowed.find((f) => f.key === k)?.mehrzeilig : MS_MEHRZEILIG.has(k);
+      if (mehrzeilig ? /\t/.test(t) : /[\n\t]/.test(t)) return { error: `${k} must be one line` };
     }
     out[k] = t;
   }
@@ -622,10 +665,27 @@ export class MsInfoStore {
   }
 }
 
-function buildEntry(input: MsInfoInput, id: string, ts: string): MsInfoEntry | { error: string } {
+function buildEntry(
+  input: MsInfoInput,
+  id: string,
+  ts: string,
+  gelesen?: { felderLang: unknown }
+): MsInfoEntry | { error: string } {
   const nf = normalizeFelder(input.felder);
   if ('error' in nf) return nf;
-  const felder = nf.felder;
+  let felder = nf.felder;
+  let felderLang: Record<string, string> | undefined;
+  if (gelesen) felderLang = pruefeFelderLang(gelesen.felderLang, felder);
+  else {
+    // Writing: a value with line breaks is stored whole in `felderLang`, its first line in `felder` (an older reader keeps the entry).
+    felder = {};
+    for (const [k, v] of Object.entries(nf.felder)) {
+      if (v.includes('\n')) {
+        (felderLang ??= {})[k] = v;
+        felder[k] = ersteZeileKurz(v);
+      } else felder[k] = v;
+    }
+  }
   let joe: string | undefined;
   if (input.joe !== undefined) {
     const why = textProblem(input.joe, MAX_JOE_SATZ_CHARS, 'joe');
@@ -666,6 +726,7 @@ function buildEntry(input: MsInfoInput, id: string, ts: string): MsInfoEntry | {
   if (joe) e.joe = joe;
   const q = normalizeQuellen(input.quellen, felder);
   if (q) e.quellen = q;
+  if (felderLang) e.felderLang = felderLang;
   if (teile) e.teile = teile;
   if (input.uebersteuert?.length) e.uebersteuert = input.uebersteuert.slice(0, 8).map((x) => x.slice(0, 80));
   return e;
@@ -727,7 +788,8 @@ function parseMsLine(line: string, projekt: string, key: string): MsInfoEntry | 
       autor: { session: a.session, name: a.name },
     },
     raw.id,
-    raw.ts
+    raw.ts,
+    { felderLang: raw.felderLang }
   );
   return 'error' in e ? null : e;
 }
@@ -795,7 +857,7 @@ export function deriveSteckbrief(
   const felder = defs.map(({ key, label, max, mehrzeilig }) => {
     const verlauf = newest
       .filter((e) => Object.prototype.hasOwnProperty.call(e.felder, key))
-      .map((e) => wert(e, e.felder[key], e.quellen?.[key]));
+      .map((e) => wert(e, feldWert(e, key) ?? '', e.quellen?.[key]));
     const top = verlauf[0];
     return {
       key,

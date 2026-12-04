@@ -15,7 +15,7 @@ import type { BoardEntry, BoardAuthor } from './board-store.js';
 import type { Entscheid } from './board-entscheide.js';
 import { bezugFeld, bezugOhneFeld } from './board-entscheide.js';
 import { antwortKette, type AntwortGlied } from './board-decisions.js';
-import type { MsFeldDef, MsInfoEntry } from './board-ms-info.js';
+import { feldWert, type MsFeldDef, type MsInfoEntry } from './board-ms-info.js';
 import { type MsKonzeptEntry, konzeptTeile } from './board-ms-konzept.js';
 import {
   elternGrund,
@@ -381,7 +381,8 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
   const vorher = new Map<string, string>();
   for (const l of q.msInfo) {
     const wer = werVon(l.autor);
-    for (const [feld, wert] of Object.entries(l.felder)) {
+    for (const feld of Object.keys(l.felder)) {
+      const wert = feldWert(l, feld) ?? '';
       const gleich = vorher.get(feld) === wert;
       vorher.set(feld, wert);
       add({
@@ -647,7 +648,7 @@ export function deriveVerlauf(q: VerlaufQuellen): Verlauf {
     for (let i = q.msInfo.length - 1; i >= 0; i--) {
       const l = q.msInfo[i];
       if (!Object.prototype.hasOwnProperty.call(l.felder, d.key)) continue;
-      if (l.felder[d.key]) feldTs.set(d.key, l.ts);
+      if (feldWert(l, d.key)) feldTs.set(d.key, l.ts);
       break;
     }
   }

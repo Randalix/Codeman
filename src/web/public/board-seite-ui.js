@@ -74,6 +74,21 @@ function boardSeiteHatLook(seite) {
   return Array.isArray(seite) && seite.some((a) => a?.baustein === 'kopf' && a.stand === 'look');
 }
 
+/**
+ * Whether a point of kind `art` (`punktArt` of the tree node: `meilenstein`, `unterpunkt`, …) has a look stage on this page: the twin of
+ * `seiteLookFuer` in board-seite.ts. The page carries one, and with `kopf.look: 'nur-unterpunkte'` only a sub-point does.
+ * Where the kind is NOT known (`art` absent: a node that carries none) the browser does not guess: the server decides, and its decision
+ * is the profile answer itself, which carries `look` only for a point that has a stage (`lookDienst.fuer`, from the kind in the point store).
+ * A page opens only through a tree node (`_boardPunktOeffnen`) and every point node carries `punktArt` (board-baum.ts), so this is the
+ * safety net, not the usual path.
+ */
+function boardSeiteLookFuer(seite, art) {
+  if (!boardSeiteHatLook(seite)) return false;
+  const nurUnter = seite.some((a) => a?.baustein === 'kopf' && a.stand === 'look' && a.look === 'nur-unterpunkte');
+  if (!nurUnter) return true;
+  return art === undefined || art === null ? true : art === 'unterpunkt';
+}
+
 /** The level number of a point (`L07` for `lv-07`) when it is a level milestone, else null (no level files needed). */
 function boardSeiteLevelNr(n) {
   if (!n || n.art !== 'meilenstein' || n.haupt === false || !n.id?.startsWith('punkt:')) return null;
@@ -294,7 +309,7 @@ const BOARD_BAUSTEINE = {
         if (x.bildart)
           kopf.append(boardEl('span', `pb-pill pb-lv-art ${x.bildart}`, x.bildart === 'spiel' ? 'Spiel' : 'Schema'));
         // The look stage (G2a): the candidate's and the approved picture carry a mark (board-look-ui.js).
-        const marke = ctx.app._boardLookBildMarke?.(x.id, ctx.seite);
+        const marke = ctx.app._boardLookBildMarke?.(x.id, ctx.seite, ctx.n?.punktArt);
         if (marke) kopf.append(marke);
         cap.append(kopf);
         if (x.text) cap.append(boardEl('p', 'pb-seite-satz', x.text));
