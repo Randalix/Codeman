@@ -709,6 +709,8 @@ function boardLkChoreoLegende(choreo) {
   const ul = boardEl('ul', 'pb-lk-leg-liste');
   for (const e of eintraege) ul.append(boardLkLegendeZeile(e));
   box.append(ul);
+  if (l.z === 'leer')
+    box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-leg-hinweis', 'Legende in der Datei leer'));
   if (l.z === 'unlesbar')
     box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-leg-hinweis', 'Legende im JSON unlesbar'));
   for (const n of l.ungueltig ?? [])
@@ -796,8 +798,11 @@ function boardLkChoreoKennzahlen(choreo) {
   };
   const m = (v) => `${boardLkDe(v, 0)} m`;
   const z = (v) => (typeof v === 'number' ? v : null);
-  const eintrag = (name, v, fmt) => (z(v) === null ? null : [name, fmt(v)]);
-  const liste = (name, l, fmt) => (Array.isArray(l) && l.length ? [name, l.map(fmt)] : null);
+  // `null` in the file = the producer says "no value": a dash, no note. A field that is not in the file is simply not here (it is named in
+  // `choreo.fehlend`, W3). An empty list is shown as "–" too.
+  const eintrag = (name, v, fmt) => (v === null ? [name, '–'] : z(v) === null ? null : [name, fmt(v)]);
+  const liste = (name, l, fmt) =>
+    l === null ? [name, '–'] : Array.isArray(l) ? (l.length ? [name, l.map(fmt)] : [name, '–']) : null;
   gruppe('Strecke', [
     eintrag('Länge', w.laenge_m, m),
     eintrag('Szene', w.szene_m, m),
@@ -813,8 +818,13 @@ function boardLkChoreoKennzahlen(choreo) {
   gruppe('Linie', [
     z(w.linie_kmh_min) !== null && z(w.linie_kmh_max) !== null
       ? ['Tempo', `${boardLkDe(w.linie_kmh_min, 0)}–${boardLkDe(w.linie_kmh_max, 0)} km/h`]
-      : (eintrag('Tempo (kleinstes)', w.linie_kmh_min, (v) => `${boardLkDe(v, 0)} km/h`) ??
-        eintrag('Tempo (größtes)', w.linie_kmh_max, (v) => `${boardLkDe(v, 0)} km/h`)),
+      : null,
+    z(w.linie_kmh_min) !== null && z(w.linie_kmh_max) !== null
+      ? null
+      : eintrag('Tempo (kleinstes)', w.linie_kmh_min, (v) => `${boardLkDe(v, 0)} km/h`),
+    z(w.linie_kmh_min) !== null && z(w.linie_kmh_max) !== null
+      ? null
+      : eintrag('Tempo (größtes)', w.linie_kmh_max, (v) => `${boardLkDe(v, 0)} km/h`),
   ]);
   gruppe('Bremsen', [
     eintrag('Bremsstellen', w.bremsstellen, (v) => boardLkDe(v, 0)),
@@ -831,7 +841,8 @@ function boardLkChoreoKennzahlen(choreo) {
     liste('Ohne Gegenverkehr', w.ohne_gegenverkehr_strecken, ([a, b]) => `${boardLkDe(a, 0)}–${boardLkDe(b, 0)} m`),
     eintrag('Längste Strecke ohne Gegenverkehr', w.ohne_gegenverkehr_laengste_m, m),
   ]);
-  if (w.muster) {
+  if (w.muster === null) gruppe('Muster', [['Typ', '–']]);
+  else if (w.muster) {
     const zeilen = [];
     for (const typ of ['U', 'E', 'B', 'V', 'R', 'P', '?']) {
       if (!Number.isInteger(w.muster[typ])) continue;
@@ -861,6 +872,9 @@ function boardLkChoreoKennzahlen(choreo) {
   }
   if (choreo?.ungueltig?.length)
     box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-ungueltig', `ungültig: ${choreo.ungueltig.join(', ')}`));
+  // A known field that is not in the file is a delivery error (W3): one grey note each. (`null` is a dash above, never a note.)
+  for (const f of choreo?.fehlend ?? [])
+    box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-feld-fehlt', `Feld ${f} fehlt`));
   return box;
 }
 

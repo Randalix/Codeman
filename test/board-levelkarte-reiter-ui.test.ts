@@ -326,6 +326,33 @@ describe('the choreography tab: strip, head, figures', () => {
     expect(weitere.textContent).toContain('wert"x"');
     expect(b.q('.pb-lk-ungueltig').textContent).toBe('ungültig: kennzahlen.laenge_m');
   });
+  it('W3: a figure that is not in the file gets a grey "Feld <name> fehlt"; `null` is a dash and no note; nothing says "undefined"', () => {
+    const g = ROH() as any;
+    delete g.kennzahlen.szene_m;
+    delete g.kennzahlen.muster;
+    g.kennzahlen.laenge_m = null;
+    g.kennzahlen.luecken_ueber_250 = null;
+    const b = bau(laufSt(), choreoSt({ choreo: pruefeChoreo(g) }));
+    b.tab('choreo').click();
+    expect(b.qa('.pb-lk-feld-fehlt').map((e) => e.textContent)).toEqual(['Feld szene_m fehlt', 'Feld muster fehlt']);
+    expect(b.qa('.pb-lk-feld-fehlt').every((e) => e.classList.contains('pb-note'))).toBe(true);
+    const strecke = b.qa('.pb-lk-gruppe').find((x) => x.querySelector('h4')!.textContent === 'Strecke')!;
+    expect(strecke.textContent).toContain('Länge–');
+    expect(strecke.textContent).not.toContain('Szene');
+    const luecken = b.qa('.pb-lk-gruppe').find((x) => x.querySelector('h4')!.textContent === 'Lücken')!;
+    expect(luecken.textContent).toContain('Über 250 m–');
+    expect(b.qa('.pb-lk-feld-fehlt').some((e) => /laenge_m|luecken_ueber_250/.test(e.textContent ?? ''))).toBe(false);
+    expect(text(b)).not.toContain('undefined');
+    // a null pattern is a dash too
+    const m = ROH() as any;
+    m.kennzahlen.muster = null;
+    const c = bau(laufSt(), choreoSt({ choreo: pruefeChoreo(m) }));
+    c.tab('choreo').click();
+    expect(c.qa('.pb-lk-gruppe').find((x) => x.querySelector('h4')!.textContent === 'Muster')!.textContent).toContain(
+      'Typ–'
+    );
+    expect(c.qa('.pb-lk-feld-fehlt')).toHaveLength(0);
+  });
   it('K23: autos/abschnitte in the file → a grey note and nothing of them shown; absent → no note', () => {
     const a = bau(
       laufSt(),
@@ -456,6 +483,12 @@ describe('the legends (Nachtrag 6, 7)', () => {
     const b = legende(mitDaten({ legende: Array.from({ length: 65 }, () => e()) }));
     expect(b.qa('.pb-lk-legende-choreo .pb-lk-leg-zeile')).toHaveLength(64);
     expect(b.q('.pb-lk-leg-hinweis').textContent).toBe('+1 weitere');
+  });
+  it('K24: an empty `legende` list: the fixed values WITH the grey note "Legende in der Datei leer"', () => {
+    const b = legende(mitDaten({ legende: [] }));
+    expect(b.qa('.pb-lk-legende-choreo .pb-lk-leg-zeile')).toHaveLength(18);
+    expect(b.qa('.pb-lk-leg-hinweis').map((n) => n.textContent)).toEqual(['Legende in der Datei leer']);
+    expect(b.q('.pb-lk-leg-hinweis').classList.contains('pb-note')).toBe(true);
   });
   it('the run legend: the speed bar 0-100-200 km/h with the fixed stops, the track symbol, the crash ring (red on black)', () => {
     const b = bau();

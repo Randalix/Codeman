@@ -62,30 +62,37 @@ export interface ChoreoKopf {
   linie_quelle?: { datei: string; input_sha: string };
 }
 
+/**
+ * The figures of `kennzahlen`. A field that is NOT in the file is absent here (and named in `ChoreoDaten.fehlend`: a delivery error, W3); a field
+ * that is `null` in the file stays `null` (the producer says "no value": the page shows "–", no note).
+ */
 export interface ChoreoWerte {
-  laenge_m?: number;
-  szene_m?: number;
-  abschnitte?: number;
-  autos?: number;
-  luecken?: number;
-  luecken_summe_m?: number;
-  luecke_max_m?: number;
-  luecken_ueber_250?: [number, number][];
-  linie_kmh_min?: number;
-  linie_kmh_max?: number;
-  bremsstellen?: number;
-  zeit_im_bremsen_pct?: number;
-  bremsstellen_liste?: [number, number, number][];
-  aktive_bots_max?: number;
-  autos_gegenrichtung?: number;
-  ohne_gegenverkehr_strecken?: [number, number][];
-  ohne_gegenverkehr_laengste_m?: number;
-  muster?: Partial<Record<(typeof ABSCHNITT_TYPEN)[number], number>>;
+  laenge_m?: number | null;
+  szene_m?: number | null;
+  abschnitte?: number | null;
+  autos?: number | null;
+  luecken?: number | null;
+  luecken_summe_m?: number | null;
+  luecke_max_m?: number | null;
+  luecken_ueber_250?: [number, number][] | null;
+  linie_kmh_min?: number | null;
+  linie_kmh_max?: number | null;
+  bremsstellen?: number | null;
+  zeit_im_bremsen_pct?: number | null;
+  bremsstellen_liste?: [number, number, number][] | null;
+  aktive_bots_max?: number | null;
+  autos_gegenrichtung?: number | null;
+  ohne_gegenverkehr_strecken?: [number, number][] | null;
+  ohne_gegenverkehr_laengste_m?: number | null;
+  muster?: Partial<Record<(typeof ABSCHNITT_TYPEN)[number], number>> | null;
 }
 
 export interface ChoreoLegende {
-  /** `ok`: a valid list (entries in the given order); `fehlt`: no field (the fixed values, no note); `unlesbar`: there but no list (fixed values + note). */
-  z: 'ok' | 'fehlt' | 'unlesbar';
+  /**
+   * `ok`: a valid list (entries in the given order); `fehlt`: no field (the fixed values, no note); `unlesbar`: there but no list (fixed values +
+   * note); `leer`: a list without any entry (fixed values + the note "Legende in der Datei leer", K24).
+   */
+  z: 'ok' | 'fehlt' | 'unlesbar' | 'leer';
   eintraege: LegendeEintrag[];
   /** The 1-based positions of entries that were left out ("Legenden-Eintrag N unlesbar"). */
   ungueltig: number[];
@@ -103,6 +110,8 @@ export interface ChoreoDaten {
   autosAbschnittePresent: boolean;
   /** Names (no values) of the fields that were there but invalid and are left out. */
   ungueltig: string[];
+  /** The known fields of `kennzahlen` that are not in the file at all (a delivery error, W3: "Feld <name> fehlt"); `null` is not missing. */
+  fehlend: string[];
 }
 
 // eslint-disable-next-line no-control-regex
@@ -180,6 +189,7 @@ function pruefeLegende(raw: unknown, vorhanden: boolean): ChoreoLegende {
       ...(r.farbe_bis !== undefined ? { farbe_bis: r.farbe_bis as string } : {}),
     });
   });
+  if (raw.length === 0) return { z: 'leer', eintraege: [], ungueltig: [], mehr: 0 };
   return { z: 'ok', eintraege, ungueltig, mehr: Math.max(0, raw.length - MAX_LEGENDE_EINTRAEGE) };
 }
 
@@ -236,13 +246,15 @@ export function pruefeChoreo(raw: unknown): ChoreoDaten | null {
       const w = werte as Record<string, unknown>;
       const prueft = (f: string, ok: boolean) => {
         if (!kk(f)) return;
-        if (ok) w[f] = k[f];
+        if (k[f] === null) w[f] = null;
+        else if (ok) w[f] = k[f];
         else ungueltig.push(`kennzahlen.${f}`);
       };
       for (const f of ZAHL_FELDER) prueft(f, zahl(k[f]));
       for (const f of GANZ_FELDER) prueft(f, ganz(k[f]));
       for (const [f, n] of Object.entries(LISTEN_FELDER)) prueft(f, paare(k[f], n));
-      if (kk('muster')) {
+      if (kk('muster') && k.muster === null) werte.muster = null;
+      else if (kk('muster')) {
         const m = k.muster as Record<string, unknown> | null;
         if (
           m &&
@@ -271,6 +283,15 @@ export function pruefeChoreo(raw: unknown): ChoreoDaten | null {
     werte,
     weitere,
     legende: pruefeLegende(r.legende, has('legende')),
+    fehlend:
+      has('kennzahlen') && r.kennzahlen && typeof r.kennzahlen === 'object' && !Array.isArray(r.kennzahlen)
+        ? [...BEKANNT].filter(
+            (f) =>
+              !Object.hasOwn(r.kennzahlen as object, f) || (r.kennzahlen as Record<string, unknown>)[f] === undefined
+          )
+        : has('kennzahlen')
+          ? []
+          : ['kennzahlen'],
     autosAbschnittePresent: has('autos') || has('abschnitte'),
     ungueltig,
   };

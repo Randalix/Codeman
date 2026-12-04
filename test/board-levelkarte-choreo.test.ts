@@ -130,7 +130,6 @@ describe('pruefeChoreo: head and figures', () => {
     ['muster', { Z: 1 }],
     ['muster', { U: 1.5 }],
     ['muster', [1]],
-    ['zeit_im_bremsen_pct', null],
   ])('figure %s with a wrong value %j is left out and named as kennzahlen.<name>', (feld, wert) => {
     const g = GUT();
     (g.kennzahlen as Record<string, unknown>)[feld] = wert;
@@ -138,6 +137,28 @@ describe('pruefeChoreo: head and figures', () => {
     expect(c.ungueltig).toEqual([`kennzahlen.${feld}`]);
     expect((c.werte as Record<string, unknown>)[feld]).toBeUndefined();
     expect(c.werte.szene_m).toBe(5000);
+  });
+  it('W3: a known figure that is NOT in the file is named in `fehlend` (a delivery error); `null` is no value, kept, not missing', () => {
+    expect(pruefeChoreo(GUT())!.fehlend).toEqual([]);
+    const g = GUT();
+    delete (g.kennzahlen as Record<string, unknown>).szene_m;
+    delete (g.kennzahlen as Record<string, unknown>).muster;
+    (g.kennzahlen as Record<string, unknown>).laenge_m = null;
+    (g.kennzahlen as Record<string, unknown>).luecken_ueber_250 = null;
+    (g.kennzahlen as Record<string, unknown>).muster = undefined;
+    const c = pruefeChoreo(g)!;
+    expect(c.fehlend).toEqual(['szene_m', 'muster']);
+    expect(c.werte.laenge_m).toBeNull();
+    expect(c.werte.luecken_ueber_250).toBeNull();
+    expect(c.ungueltig).toEqual([]); // null is valid, never "ungueltig"
+    const m = GUT();
+    (m.kennzahlen as Record<string, unknown>).muster = null;
+    expect(pruefeChoreo(m)!.werte.muster).toBeNull();
+    expect(pruefeChoreo(m)!.fehlend).toEqual([]);
+  });
+  it('W3: no `kennzahlen` at all is ONE missing field "kennzahlen"; a `kennzahlen` that is no object is invalid, not missing', () => {
+    expect(pruefeChoreo({ level: 1 })!.fehlend).toEqual(['kennzahlen']);
+    expect(pruefeChoreo({ ...GUT(), kennzahlen: [1] })!.fehlend).toEqual([]);
   });
   it('`kennzahlen` that is no object: named, the head still stands', () => {
     const c = pruefeChoreo({ ...GUT(), kennzahlen: [1, 2] })!;
@@ -230,6 +251,13 @@ describe('pruefeChoreo: legende (Nachtrag 7) and autos/abschnitte (K23)', () => 
   it('missing: z "fehlt" (no note, the page uses the fixed values); there but no list: z "unlesbar" (fixed values + note)', () => {
     expect(pruefeChoreo(GUT())!.legende.z).toBe('fehlt');
     for (const x of ['text', 12, { a: 1 }, null]) expect(mit(x).legende.z, JSON.stringify(x)).toBe('unlesbar');
+  });
+  it('K24: an EMPTY list is "leer" (fixed values and a note), not "ok"; a list whose entries are all bad stays "ok" with the numbers of the bad ones', () => {
+    const l = mit([]).legende;
+    expect(l).toEqual({ z: 'leer', eintraege: [], ungueltig: [], mehr: 0 });
+    const alleSchlecht = mit([{ art: 'x' }]).legende;
+    expect(alleSchlecht.z).toBe('ok');
+    expect(alleSchlecht.ungueltig).toEqual([1]);
   });
   it('K23: `autos` / `abschnitte` are NOT read (nothing of them in the answer), only that they are there', () => {
     const c = pruefeChoreo({ ...GUT(), autos: [{ id: 1, v_kmh: 50 }], abschnitte: [{ typ: 'U' }] })!;

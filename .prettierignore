@@ -30,3 +30,5 @@ scripts/remotion/
 CLAUDE.md
 src/web/CLAUDE.md
 docs/releasing.md
+# A byte-exact copy of a source note (the test compares its hash); never reformatted
+test/fixtures/legenden-quellen.md
