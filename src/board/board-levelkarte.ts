@@ -228,8 +228,25 @@ export type KartenDatei =
   | { ok: true; pfad: string; size: number; mtimeMs: number }
   | { ok: false; fehler: DateiFehler };
 
-const NAMEN = (lv: string, art: 'json' | 'transform' | 'png'): string =>
-  art === 'json' ? `${lv}.json` : art === 'png' ? `${lv}.png` : 'transform.json';
+/**
+ * The extra layers of a map: fixed names `Lxx_<ebene>.png` / `Lxx_<ebene>.json` next to `Lxx.png`. A fixed list, so no file name ever
+ * comes from a client (`choreo` joins it when Joe has chosen, one line here).
+ */
+export const EBENEN = ['lauf'] as const;
+export type Ebene = (typeof EBENEN)[number];
+export const istEbene = (x: unknown): x is Ebene => typeof x === 'string' && (EBENEN as readonly string[]).includes(x);
+/** What a layer's JSON may weigh. */
+export const MAX_KENNZAHLEN_BYTES = 64 * 1024;
+
+export type KartenArt = 'json' | 'transform' | 'png' | `${Ebene}_png` | `${Ebene}_json`;
+
+const NAMEN = (lv: string, art: KartenArt): string => {
+  if (art === 'json') return `${lv}.json`;
+  if (art === 'png') return `${lv}.png`;
+  if (art === 'transform') return 'transform.json';
+  const [ebene, ende] = art.split('_') as [Ebene, 'png' | 'json'];
+  return `${lv}_${ebene}.${ende}`;
+};
 
 /** `levelkarten` as configured: an absolute path or nothing (relative, empty or missing switch the way off). */
 export function levelkartenRoot(wert: unknown): string | null {
@@ -243,11 +260,7 @@ const innerhalb = (kind: string, root: string): boolean =>
  * One of the three fixed files of map `lv`, resolved safely: folder probed bounded, then real paths of
  * the folder and the file must lie under the real path of `root`, and the file must be a regular one.
  */
-export async function oeffneKartendatei(
-  root: string,
-  lv: string,
-  art: 'json' | 'transform' | 'png'
-): Promise<KartenDatei> {
+export async function oeffneKartendatei(root: string, lv: string, art: KartenArt): Promise<KartenDatei> {
   if (!LEVEL_RE.test(lv)) return { ok: false, fehler: 'fehlt' };
   const rk = await probePathKind(root, { pastCap: true });
   if (rk === 'unknown') return { ok: false, fehler: 'unlesbar' };
@@ -284,4 +297,84 @@ export async function leseBegrenzt(pfad: string, size: number, max: number): Pro
   } finally {
     await fh.close();
   }
+}
+
+const PNG_SIGNATUR = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Width and height of a PNG from its first 24 bytes (signature, then the IHDR chunk); null when it is no PNG. Never reads more. */
+export async function pngKopf(pfad: string): Promise<{ breite: number; hoehe: number } | null> {
+  let fh;
+  try {
+    fh = await open(pfad, 'r');
+    const buf = Buffer.alloc(24);
+    const { bytesRead } = await fh.read(buf, 0, 24, 0);
+    if (bytesRead < 24) return null;
+    if (!buf.subarray(0, 8).equals(PNG_SIGNATUR) || buf.toString('latin1', 12, 16) !== 'IHDR') return null;
+    const breite = buf.readUInt32BE(16);
+    const hoehe = buf.readUInt32BE(20);
+    return breite > 0 && hoehe > 0 ? { breite, hoehe } : null;
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => undefined);
+  }
+}
+
+export interface Kennzahlen {
+  datum?: string;
+  geraet?: string;
+  strecke_m?: number;
+  fahrzeit_s?: number;
+  crashes?: number;
+  sha?: string;
+  tempo_skala?: { min: number; max: number; einheit: string };
+}
+export const KENNZAHL_FELDER = ['datum', 'geraet', 'strecke_m', 'fahrzeit_s', 'crashes', 'sha', 'tempo_skala'] as const;
+
+const DATUM_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})$/;
+// eslint-disable-next-line no-control-regex
+const STEUER_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const kurzerText = (v: unknown, max: number): v is string =>
+  typeof v === 'string' && v.length > 0 && v.length <= max && !STEUER_RE.test(v);
+const zahl0 = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+/**
+ * The fixed fields of `Lxx_<ebene>.json` (the world team's schema): a missing field is simply not there; a present but invalid one is
+ * never dropped quietly, its NAME (no value) goes into `ungueltig`. Unknown fields are discarded. Not an object: `null`.
+ */
+export function pruefeKennzahlen(raw: unknown): { kennzahlen: Kennzahlen; ungueltig: string[] } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const k: Kennzahlen = {};
+  const ungueltig: string[] = [];
+  for (const f of KENNZAHL_FELDER) {
+    if (!Object.hasOwn(r, f) || r[f] === undefined) continue;
+    const v = r[f];
+    let ok = false;
+    if (f === 'datum') ok = typeof v === 'string' && DATUM_RE.test(v) && Number.isFinite(Date.parse(v));
+    else if (f === 'geraet') ok = kurzerText(v, 40);
+    else if (f === 'strecke_m' || f === 'fahrzeit_s') ok = zahl0(v);
+    else if (f === 'crashes') ok = zahl0(v) && Number.isInteger(v);
+    else if (f === 'sha') ok = typeof v === 'string' && /^[0-9a-fA-F]{7,40}$/.test(v);
+    else {
+      const t = v as { min?: unknown; max?: unknown; einheit?: unknown } | null;
+      ok =
+        !!t &&
+        typeof t === 'object' &&
+        !Array.isArray(t) &&
+        typeof t.min === 'number' &&
+        typeof t.max === 'number' &&
+        Number.isFinite(t.min) &&
+        Number.isFinite(t.max) &&
+        t.max >= t.min &&
+        kurzerText(t.einheit, 10);
+      if (ok) {
+        k.tempo_skala = { min: t!.min as number, max: t!.max as number, einheit: t!.einheit as string };
+        continue;
+      }
+    }
+    if (ok) (k as Record<string, unknown>)[f] = v;
+    else ungueltig.push(f);
+  }
+  return { kennzahlen: k, ungueltig };
 }

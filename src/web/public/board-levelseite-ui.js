@@ -134,10 +134,55 @@ Object.assign(CodemanApp.prototype, {
         } catch {
           e.z = 'fehler';
         }
+        // The layer "Letzter Lauf": read before the map is drawn, so the switch starts on the right side; it never breaks the map.
+        if (e.z === 'ok') {
+          e.z = 'laedt';
+          e.lauf = await this._boardLevelLauf(lv);
+          if (cache.map.get(lv) !== e) return;
+          e.z = 'ok';
+        }
       }
       if (this._board?.open) this._renderBoard?.();
     })();
     return e;
+  },
+
+  /**
+   * The state of the layer "Letzter Lauf" of level `lv`: `{ z: 'ok'|'fehlt'|'unlesbar'|'groesse'|'kein-png'|'zu-gross'|'fehler', info?, bildUrl }`.
+   * 'ok' carries `info` (stand, standKennzahlen, kennzahlen, ungueltig; a figures file that cannot be read gives `kennzahlenFehler` and the
+   * picture still shows). Never throws.
+   */
+  async _boardLevelLauf(lv) {
+    const basis = `/api/board/levelkarte/${lv}/ebene/lauf`;
+    const aus = { z: 'fehler', bildUrl: boardUrl(`${basis}/bild`) };
+    try {
+      const res = await this._api(boardUrl(basis));
+      if (!res) return aus;
+      let roh = null;
+      try {
+        roh = await res.json();
+      } catch {
+        /* no body */
+      }
+      const b = roh ? (boardApiEntpacken(roh) ?? roh) : null;
+      const fehler = typeof b?.error === 'string' ? b.error : '';
+      if (res.ok) return b && Number.isFinite(b.stand) ? { ...aus, z: 'ok', info: b } : aus;
+      if (res.status === 404) return { ...aus, z: 'fehlt' };
+      if (res.status === 503) return { ...aus, z: 'unlesbar' };
+      if (res.status === 422 && fehler === 'groesse passt nicht') return { ...aus, z: 'groesse' };
+      if (res.status === 422 && fehler === 'kein png') return { ...aus, z: 'kein-png' };
+      if (res.status === 413 && fehler === 'zu gross') return { ...aus, z: 'zu-gross' };
+      // The figures file is the problem, not the picture: the picture shows, the band says so.
+      if ((res.status === 413 || res.status === 422) && Number.isFinite(b?.stand) && fehler.startsWith('kennzahlen'))
+        return {
+          ...aus,
+          z: 'ok',
+          info: { stand: b.stand, standKennzahlen: null, kennzahlen: null, ungueltig: [], kennzahlenFehler: true },
+        };
+      return aus;
+    } catch {
+      return aus;
+    }
   },
 
   /**

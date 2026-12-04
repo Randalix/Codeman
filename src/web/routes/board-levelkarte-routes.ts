@@ -3,6 +3,8 @@
  *
  *   GET /api/board/levelkarte/:lv          the checked map data (route, start/goal, tunnels, bridges, traffic …)
  *   GET /api/board/levelkarte/:lv/bild     the map picture (PNG only; there is no SVG route, on purpose)
+ *   GET /api/board/levelkarte/:lv/ebene/:ebene/bild   a layer picture of the map (`Lxx_<ebene>.png`; the layers are the fixed list EBENEN)
+ *   GET /api/board/levelkarte/:lv/ebene/:ebene        its figures (`Lxx_<ebene>.json`, checked field by field) and the file times
  *
  * Read only, same auth as the other board GETs. `:lv` is `L` and two digits. The folder is board.json
  * `levelkarten` (an absolute path; anything else switches the routes off with 404 "levelkarten aus").
@@ -14,6 +16,11 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import {
   LEVEL_RE,
   MAX_JSON_BYTES,
+  MAX_KENNZAHLEN_BYTES,
+  istEbene,
+  pngKopf,
+  pruefeKennzahlen,
+  type Ebene,
   MAX_PNG_BYTES,
   MAX_TRANSFORM_BYTES,
   leseBegrenzt,
@@ -35,7 +42,49 @@ function fehler(reply: FastifyReply, f: DateiFehler, lv: string) {
   return reply.code(404).send({ error: 'karte fehlt', lv });
 }
 
+/** Both pictures must be PNGs of the same pixel size (the transform of the map is the layer's too); nothing is scaled. */
+async function ebenenBild(
+  reply: FastifyReply,
+  root: string,
+  lv: string,
+  ebene: Ebene
+): Promise<{ pfad: string; size: number; mtimeMs: number } | null> {
+  const p = await oeffneKartendatei(root, lv, `${ebene}_png`);
+  if (!p.ok) {
+    if (p.fehler === 'unlesbar') reply.code(503).send({ error: 'levelkarten nicht lesbar' });
+    else reply.code(404).send({ error: 'ebene fehlt', lv, ebene });
+    return null;
+  }
+  if (p.size > MAX_PNG_BYTES) {
+    reply.code(413).send({ error: 'zu gross' });
+    return null;
+  }
+  const karte = await oeffneKartendatei(root, lv, 'png');
+  if (!karte.ok) {
+    fehler(reply, karte.fehler, lv);
+    return null;
+  }
+  const [a, b] = await Promise.all([pngKopf(karte.pfad), pngKopf(p.pfad)]);
+  if (!a || !b) {
+    reply.code(422).send({ error: 'kein png' });
+    return null;
+  }
+  if (a.breite !== b.breite || a.hoehe !== b.hoehe) {
+    reply.code(422).send({ error: 'groesse passt nicht' });
+    return null;
+  }
+  return p;
+}
+
 export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: LevelkartenDeps): void {
+  const ebeneWurzel = (reply: FastifyReply, lv: string, ebene: string): { root: string; ebene: Ebene } | null => {
+    if (!istEbene(ebene)) {
+      reply.code(400).send({ error: 'ebene: nur lauf' });
+      return null;
+    }
+    const root = wurzel(reply, lv);
+    return root ? { root, ebene } : null;
+  };
   const wurzel = (reply: FastifyReply, lv: string): string | null => {
     if (!LEVEL_RE.test(lv)) {
       reply.code(400).send({ error: 'level: L und zwei Ziffern' });
@@ -91,5 +140,55 @@ export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: Levelk
     if (req.headers['if-none-match'] === etag) return reply.code(304).send();
     sendFileBody(reply, p.size, req.headers.range, (range) => ({ content: createReadStream(p.pfad, range) }));
     return reply;
+  });
+
+  app.get('/api/board/levelkarte/:lv/ebene/:ebene/bild', async (req, reply) => {
+    const { lv, ebene: e } = req.params as { lv: string; ebene: string };
+    const w = ebeneWurzel(reply, lv, e);
+    if (!w) return reply;
+    const p = await ebenenBild(reply, w.root, lv, w.ebene);
+    if (!p) return reply;
+    const etag = `W/"${Math.round(p.mtimeMs).toString(16)}-${p.size.toString(16)}"`;
+    reply
+      .header('Content-Type', 'image/png')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('ETag', etag)
+      .header('Cache-Control', 'private, no-cache');
+    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+    sendFileBody(reply, p.size, req.headers.range, (range) => ({ content: createReadStream(p.pfad, range) }));
+    return reply;
+  });
+
+  app.get('/api/board/levelkarte/:lv/ebene/:ebene', async (req, reply) => {
+    const { lv, ebene: e } = req.params as { lv: string; ebene: string };
+    const w = ebeneWurzel(reply, lv, e);
+    if (!w) return reply;
+    const p = await ebenenBild(reply, w.root, lv, w.ebene);
+    if (!p) return reply;
+    const stand = Math.round(p.mtimeMs);
+    reply.header('Cache-Control', 'private, no-cache');
+    const j = await oeffneKartendatei(w.root, lv, `${w.ebene}_json`);
+    if (!j.ok && j.fehler === 'unlesbar') return reply.code(503).send({ error: 'levelkarten nicht lesbar' });
+    // No figures file (or one that leaves the folder): the picture still shows; the page says so.
+    if (!j.ok) return { lv, ebene: w.ebene, stand, standKennzahlen: null, kennzahlen: null, ungueltig: [] };
+    // The picture stays visible in every case: the answer names the time of the picture with each refusal.
+    if (j.size > MAX_KENNZAHLEN_BYTES) return reply.code(413).send({ error: 'kennzahlen zu gross', stand });
+    const text = await leseBegrenzt(j.pfad, j.size, MAX_KENNZAHLEN_BYTES);
+    let raw: unknown;
+    try {
+      raw = text === 'zu gross' ? null : JSON.parse(text);
+    } catch {
+      raw = null;
+    }
+    const k = text === 'zu gross' ? null : pruefeKennzahlen(raw);
+    if (!k) return reply.code(422).send({ error: 'kennzahlen ungueltig', stand });
+    return {
+      lv,
+      ebene: w.ebene,
+      stand,
+      standKennzahlen: Math.round(j.mtimeMs),
+      kennzahlen: k.kennzahlen,
+      ungueltig: k.ungueltig,
+    };
   });
 }

@@ -82,6 +82,7 @@ Object.assign(CodemanApp.prototype, {
       const karte = boardLevelkarteEl({
         karte: e.k,
         bildUrl: e.bildUrl,
+        lauf: e.lauf,
         ebenen,
         onKlick: d && this._boardKmKarteKlick ? (p) => this._boardKmKarteKlick(getKarte(), p) : undefined,
       });

@@ -2,12 +2,13 @@
  * @fileoverview Level map component for the level page (downstream, Randalix fork; levelseite-plan.md §4.1,
  * src/board/board-levelkarte.ts, routes/board-levelkarte-routes.ts).
  *
- * `boardLevelkarteEl({ karte, bildUrl, ebenen, onKlick, onHover })`: the map picture as a plain <img> (PNG only),
+ * `boardLevelkarteEl({ karte, bildUrl, ebenen, onKlick, onHover, lauf })`: the map picture as a plain <img> (PNG only),
  * above it ONE <svg> built only with createElementNS from checked numbers (the server's whitelist,
  * `pruefeLevelkarte`), texts only through textContent, never innerHTML. Layers: route with start ● and goal ◆,
  * tunnels (hatched), bridges, plus any layer a caller passes (`{ id, name, an?, bau(h) }`; the picture marks ①②③
  * are one, `boardLkMarkenEbene`; a later drive trace is another). A switch of check boxes above the map turns layers
- * on and off. Zoom, pinch, drag and the wheel come from `boardZoomSteuerung` (board-media-ui.js), the same
+ * on and off. `lauf` (`{ z, info, bildUrl }`, from the page loader) adds the switch "Karte / Letzter Lauf": a second picture over the
+ * map in the same zoom element and a band with the run's figures under it (`z: 'fehler'` = the layer could not be asked: no switch) (levelkarte-lauf-auftrag.md). Zoom, pinch, drag and the wheel come from `boardZoomSteuerung` (board-media-ui.js), the same
  * code the lightbox uses.
  *
  * Maths (the run contract): px = (x − x_min)·px_per_m, py = (z − z_min)·px_per_m + y_offset_px; m → xz by
@@ -295,11 +296,159 @@ function boardLkAdresseM(lv) {
 }
 
 /**
+ * The extra pictures of a map ("Letzter Lauf"): the fixed list the server knows (EBENEN, board-levelkarte.ts); a button exists only for
+ * a name in it. `choreo` joins here and there when Joe has chosen.
+ */
+const BOARD_LK_EBENEN = [{ id: 'lauf', name: 'Letzter Lauf' }];
+/** The figures file counts as older than the picture when the picture came this long after it (file times only). */
+const BOARD_LK_LAUF_ALT_MS = 10 * 60 * 1000;
+
+/** What the page says instead of a picture, per state of the layer (never an error dialog; the map stays). */
+function boardLkLaufSatz(z, lv) {
+  if (z === 'fehlt') return `Noch kein Lauf-Bild für ${lv}.`;
+  if (z === 'unlesbar') return 'Lauf-Bild gerade nicht lesbar.';
+  if (z === 'groesse') return 'Lauf-Bild passt nicht zur Karte (Größe).';
+  if (z === 'kein-png') return 'Lauf-Bild ist keine gültige PNG-Datei.';
+  if (z === 'zu-gross') return 'Lauf-Bild ist zu groß.';
+  return 'Lauf-Bild konnte nicht geladen werden.';
+}
+
+/** `2026-12-04T09:30:00+01:00` as `04.12.2026 09:30`, read from the text itself (the start of the drive in its own zone). */
+function boardLkDatum(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(iso ?? ''));
+  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : '';
+}
+
+/** A moment in ms as `04.12.2026 09:30` (the viewer's own time). */
+function boardLkZeit(ms) {
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const z = (n) => String(n).padStart(2, '0');
+  return `${z(d.getDate())}.${z(d.getMonth() + 1)}.${d.getFullYear()} ${z(d.getHours())}:${z(d.getMinutes())}`;
+}
+
+const boardLkZahl = (n) => String(Math.round(n * 10) / 10).replace('.', ',');
+
+/**
+ * The band under the map for the layer "Letzter Lauf": drive, device, length, time, crashes, build, the speed scale as text, the
+ * picture's time, the note "evtl. von einem älteren Lauf" (only from the FILE times, N3) and the small "ungültig: …". Every
+ * value goes in as text, never as markup.
+ */
+function boardLkLaufBand(info) {
+  const band = boardEl('div', 'pb-lk-band');
+  const k = info?.kennzahlen ?? null;
+  const teile = [];
+  if (k?.datum && boardLkDatum(k.datum)) teile.push(`Lauf vom ${boardLkDatum(k.datum)}`);
+  if (k?.geraet) teile.push(k.geraet);
+  if (typeof k?.strecke_m === 'number')
+    teile.push(k.strecke_m >= 1000 ? `${boardLkZahl(k.strecke_m / 1000)} km` : `${boardLkZahl(k.strecke_m)} m`);
+  if (typeof k?.fahrzeit_s === 'number') {
+    const s = Math.round(k.fahrzeit_s);
+    teile.push(s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
+  }
+  if (typeof k?.crashes === 'number') teile.push(`${k.crashes} ${k.crashes === 1 ? 'Crash' : 'Crashes'}`);
+  if (k?.sha) teile.push(`Stand ${String(k.sha).slice(0, 7)}`);
+  if (teile.length) band.append(boardEl('p', 'pb-lk-band-zeile', teile.join(' · ')));
+  if (k?.tempo_skala) {
+    const t = k.tempo_skala;
+    band.append(boardEl('p', 'pb-lk-band-tempo', `Tempo ${boardLkZahl(t.min)}–${boardLkZahl(t.max)} ${t.einheit}`));
+  }
+  if (Number.isFinite(info?.stand)) band.append(boardEl('p', 'pb-lk-band-bild', `Bild vom ${boardLkZeit(info.stand)}`));
+  if (info?.kennzahlenFehler) band.append(boardEl('p', 'pb-note pb-lk-band-klein', 'Kennzahlen nicht lesbar'));
+  else if (!k) band.append(boardEl('p', 'pb-note pb-lk-band-klein', 'Keine Kennzahlen zu diesem Bild'));
+  if (info?.ungueltig?.length)
+    band.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-ungueltig', `ungültig: ${info.ungueltig.join(', ')}`));
+  // The file times decide (the drive's own date is only shown): the picture is written first, then the figures.
+  const alt =
+    !Number.isFinite(info?.standKennzahlen) ||
+    (Number.isFinite(info?.stand) && info.stand - info.standKennzahlen > BOARD_LK_LAUF_ALT_MS);
+  if (alt && !info?.kennzahlenFehler)
+    band.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-aelter', 'Kennzahlen evtl. von einem älteren Lauf'));
+  return band;
+}
+
+/**
+ * The switch above the map: "Karte" and one button per layer of BOARD_LK_EBENEN, a radio group with the arrow keys. The layer's picture
+ * is a second <img> in the zoom element; a sentence or the band below the map tells what is shown. Start on the layer when the server
+ * had its picture and figures (`lauf.z === 'ok'`), else on the map. Returns the pieces for the caller to place.
+ */
+function boardLkUmschalter(k, lauf, zoomEl, img, svg) {
+  const lv = k.lv ?? '';
+  const img2 = boardEl('img', 'pb-lk-bild pb-lk-lauf');
+  img2.alt = `Letzter Lauf ${lv}`.trim();
+  img2.decoding = 'async';
+  img2.draggable = false;
+  img2.hidden = true;
+  img2.onerror = () => {
+    img2.hidden = true;
+    satz.textContent = boardLkLaufSatz('fehler', lv);
+    satz.hidden = false;
+  };
+  zoomEl.append(img, img2, svg);
+  const satz = boardEl('p', 'pb-note pb-lk-lauf-fehlt');
+  satz.hidden = true;
+  satz.setAttribute('role', 'status');
+  const band = lauf.z === 'ok' ? boardLkLaufBand(lauf.info) : boardEl('div', 'pb-lk-band');
+  band.hidden = true;
+  const umschalter = boardEl('div', 'pb-lk-umschalter');
+  umschalter.setAttribute('role', 'radiogroup');
+  umschalter.setAttribute('aria-label', 'Kartenansicht');
+  const eintraege = [{ id: 'karte', name: 'Karte' }, ...BOARD_LK_EBENEN];
+  const knoepfe = new Map();
+  const waehle = (id, fokus) => {
+    for (const [e, b] of knoepfe) {
+      const an = e === id;
+      b.setAttribute('aria-checked', an ? 'true' : 'false');
+      b.tabIndex = an ? 0 : -1;
+      b.classList.toggle('aktiv', an);
+      if (an && fokus) b.focus();
+    }
+    const lauf_an = id === 'lauf';
+    satz.hidden = true;
+    band.hidden = true;
+    img2.hidden = true;
+    if (!lauf_an) return;
+    if (lauf.z !== 'ok') {
+      satz.textContent = boardLkLaufSatz(lauf.z, lv);
+      satz.hidden = false;
+      return;
+    }
+    // The stand of the picture's file is the cache key; a new file shows without a hard reload.
+    const src = `${lauf.bildUrl}${lauf.bildUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(String(lauf.info?.stand ?? ''))}`;
+    if (img2.getAttribute('src') !== src) img2.src = src;
+    img2.hidden = false;
+    band.hidden = false;
+  };
+  for (const e of eintraege) {
+    const b = boardEl('button', 'pb-btn pb-lk-umschalt', e.name);
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.dataset.ebene = e.id;
+    b.onclick = () => waehle(e.id, false);
+    b.onkeydown = (ev) => {
+      const i = eintraege.findIndex((x) => x.id === e.id);
+      let j = null;
+      if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') j = (i + 1) % eintraege.length;
+      else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') j = (i + eintraege.length - 1) % eintraege.length;
+      else if (ev.key === 'Home') j = 0;
+      else if (ev.key === 'End') j = eintraege.length - 1;
+      if (j === null) return;
+      ev.preventDefault();
+      waehle(eintraege[j].id, true);
+    };
+    knoepfe.set(e.id, b);
+    umschalter.append(b);
+  }
+  waehle(lauf.z === 'ok' ? 'lauf' : 'karte', false);
+  return { umschalter, satz, band };
+}
+
+/**
  * The map. `ebenen` are extra layers after the standard ones. `onKlick({ x, z, m })` fires for a click on the
  * map itself (not after a drag, not on a mark); `m` is null when no route point is within 40 m. The returned
  * element carries `boardLk = { hervor(nr, an) }`.
  */
-function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover }) {
+function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover, lauf = null }) {
   const wrap = boardEl('div', 'pb-lk');
   wrap.dataset.lv = k.lv ?? '';
   if (k.platzhalter || k.kartenversion?.stand_hinweis) {
@@ -379,7 +528,11 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
     stage.classList.add('fehlt');
   };
   img.src = bildUrl;
-  zoomEl.append(img, svg);
+  // "Letzter Lauf": a second picture exactly over the map's, in the same zoom element (so zoom and panning count for it); the SVG
+  // layers (route, marks, pins) stay above both.
+  // A layer that could not even be asked (`fehler`: no answer, a server error) offers nothing: the plain map, as before.
+  const lauf2 = lauf && lauf.z !== 'fehler' ? boardLkUmschalter(k, lauf, zoomEl, img, svg) : null;
+  if (!lauf2) zoomEl.append(img, svg);
   stage.append(zoomEl);
   stage.addEventListener('click', (ev) => {
     if (ev.target?.closest?.('.pb-lk-marke, .pb-lk-pin') || zoom.warZiehen()) return;
@@ -396,7 +549,8 @@ function boardLevelkarteEl({ karte: k, bildUrl, ebenen = [], onKlick, onHover })
       fy: (ev.clientY - r.top) / r.height,
     });
   });
-  wrap.append(leiste, stage);
+  if (lauf2) wrap.append(lauf2.umschalter, leiste, stage, lauf2.satz, lauf2.band);
+  else wrap.append(leiste, stage);
   wrap.boardLk = {
     /** Zoom in on metre `m` of the route (3x, centred where the layout is known). */
     zoomZuM(m) {

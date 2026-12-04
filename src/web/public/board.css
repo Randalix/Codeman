@@ -3866,6 +3866,46 @@ button.pb-bild-tile:focus-visible {
   height: 100%;
   user-select: none;
 }
+.pb-lk-bild.pb-lk-lauf {
+  /* The run picture lies exactly over the map picture, in the same zoom element. */
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.pb-lk-lauf[hidden],
+.pb-lk-lauf-fehlt[hidden],
+.pb-lk-band[hidden] {
+  display: none;
+}
+.pb-lk-umschalter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 4px 6px;
+}
+.pb-lk-umschalt {
+  min-height: 36px;
+  padding-inline: 14px;
+}
+.pb-lk-umschalt.aktiv {
+  background: var(--pb-accent);
+  color: var(--pb-sheet);
+  border-color: var(--pb-accent);
+}
+.pb-lk-band {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.9em;
+}
+.pb-lk-band p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pb-lk-band-klein {
+  font-size: 0.85em;
+}
 .pb-lk-svg {
   position: absolute;
   inset: 0;
