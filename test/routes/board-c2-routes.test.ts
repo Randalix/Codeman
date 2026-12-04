@@ -331,7 +331,7 @@ describe('C-2: kapitel fields, wiki extracts, the anchor punkt', () => {
       const lines = inbox(LEAD);
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain('kap-2');
-      expect(lines[0]).toContain('Ganzer Punkt');
+      expect(lines[0]).toContain('zum ganzen Punkt');
       expect(lines[0]).toContain('Mehr Hafen bitte');
     });
     it('without a running lead the GF is told, with the reason', async () => {

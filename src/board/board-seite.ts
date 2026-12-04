@@ -280,17 +280,24 @@ function mehrInhalt(raw: unknown, oben: ReadonlySet<string>, warn: (t: string) =
  * and the old sections folded into `mehr`. The level template has no `jetzt` and no `merkmale`: today's level page
  * shows neither.
  */
+const VORLAGE_STANDARD_ROH: readonly Record<string, unknown>[] = [
+  { baustein: 'kopf' },
+  { baustein: 'arbeit' },
+  { baustein: 'jetzt' },
+  { baustein: 'bilder' },
+  { baustein: 'merkmale' },
+  { baustein: 'kinder' },
+  { baustein: 'unterpunkte' },
+  { baustein: 'mehr' },
+];
+
 export const SEITE_VORLAGEN: Readonly<Record<string, readonly Record<string, unknown>[]>> = {
-  standard: [
-    { baustein: 'kopf' },
-    { baustein: 'arbeit' },
-    { baustein: 'jetzt' },
-    { baustein: 'bilder' },
-    { baustein: 'merkmale' },
-    { baustein: 'kinder' },
-    { baustein: 'unterpunkte' },
-    { baustein: 'mehr' },
-  ],
+  standard: VORLAGE_STANDARD_ROH,
+  // Q1 (5): the standard page with ONE addition, derived from `standard` in this one place (a later change to `standard` works here too):
+  // the `kopf` carries the look stage, for sub-points only. An area that shows the matrix "Abgenommener Stand" names it instead of a copy.
+  'standard-look': VORLAGE_STANDARD_ROH.map((a) =>
+    a.baustein === 'kopf' ? { ...a, stand: 'look', look: 'nur-unterpunkte' } : a
+  ),
   level: [
     { baustein: 'kopf', leiste: false },
     { baustein: 'arbeit' },

@@ -74,6 +74,16 @@ function boardSeiteHatLook(seite) {
   return Array.isArray(seite) && seite.some((a) => a?.baustein === 'kopf' && a.stand === 'look');
 }
 
+/**
+ * Whether a point of kind `art` (`punktArt` of the tree node: `meilenstein`, `unterpunkt`, …) has a look stage on this page: the twin of
+ * `seiteLookFuer` in board-seite.ts. The page carries one, and with `kopf.look: 'nur-unterpunkte'` only a sub-point does.
+ */
+function boardSeiteLookFuer(seite, art) {
+  if (!boardSeiteHatLook(seite)) return false;
+  const nurUnter = seite.some((a) => a?.baustein === 'kopf' && a.stand === 'look' && a.look === 'nur-unterpunkte');
+  return !nurUnter || art === 'unterpunkt';
+}
+
 /** The level number of a point (`L07` for `lv-07`) when it is a level milestone, else null (no level files needed). */
 function boardSeiteLevelNr(n) {
   if (!n || n.art !== 'meilenstein' || n.haupt === false || !n.id?.startsWith('punkt:')) return null;
@@ -294,7 +304,7 @@ const BOARD_BAUSTEINE = {
         if (x.bildart)
           kopf.append(boardEl('span', `pb-pill pb-lv-art ${x.bildart}`, x.bildart === 'spiel' ? 'Spiel' : 'Schema'));
         // The look stage (G2a): the candidate's and the approved picture carry a mark (board-look-ui.js).
-        const marke = ctx.app._boardLookBildMarke?.(x.id, ctx.seite);
+        const marke = ctx.app._boardLookBildMarke?.(x.id, ctx.seite, ctx.n?.punktArt);
         if (marke) kopf.append(marke);
         cap.append(kopf);
         if (x.text) cap.append(boardEl('p', 'pb-seite-satz', x.text));

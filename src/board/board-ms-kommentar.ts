@@ -773,7 +773,7 @@ export function bildNummer(entries: readonly MsInfoEntry[], bild: string): numbe
  */
 export function ankerText(a: KommentarAnker, nr: number | null, konzept?: KonzeptGueltig | null): string {
   if (a.teil === 'karte') return a.m !== undefined ? `Karte m ${a.m}` : 'Karte neben der Strecke';
-  if (a.teil === 'punkt') return 'Ganzer Punkt';
+  if (a.teil === 'punkt') return 'zum ganzen Punkt';
   if (a.teil === 'merkmal') return `Merkmal „${a.refText ?? a.ref ?? ''}“`;
   if (a.teil === 'querschnitt')
     return a.x !== undefined ? `Querschnitt (${Math.round(a.x * 100)} % von links)` : 'Querschnitt';

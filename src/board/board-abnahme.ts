@@ -56,8 +56,8 @@ export interface AbnahmeMatrix {
     fremdeKinder: { auto: string; key: string }[];
     /** Top points without any check point: no row. */
     ohnePruefpunkte: { key: string; name: string }[];
-    /** More than `MAX_ABNAHME_SPALTEN` columns: how many were left out (the first ones stand). */
-    spaltenGekappt: number;
+    /** More than `MAX_ABNAHME_SPALTEN` columns: the NAMES of those left out, in the order of the option or the tree (the first ones stand). */
+    spaltenGekappt: string[];
   };
   /** False: the area's page has no look stage, so nothing here can be a candidate or approved. */
   lookStufe: boolean;
@@ -119,7 +119,7 @@ export function abnahmeMatrix(inp: AbnahmeEingabe): AbnahmeMatrix {
   const keysImBereich = new Set(imBereich.map((p) => p.key));
   // A top point (a row): a MILESTONE of the area whose parent is no point of the area (none, or one that lies elsewhere).
   const oben = imBereich.filter((p) => p.art === 'meilenstein' && (!p.eltern || !keysImBereich.has(p.eltern)));
-  const hinweise: AbnahmeMatrix['hinweise'] = { fremdeKinder: [], ohnePruefpunkte: [], spaltenGekappt: 0 };
+  const hinweise: AbnahmeMatrix['hinweise'] = { fremdeKinder: [], ohnePruefpunkte: [], spaltenGekappt: [] };
   const rohZeilen: { auto: { key: string; name: string }; kinder: Map<string, { key: string; name: string }> }[] = [];
   const erscheinung: string[] = [];
   for (const a of oben) {
@@ -143,7 +143,7 @@ export function abnahmeMatrix(inp: AbnahmeEingabe): AbnahmeMatrix {
   const gewollt = (inp.spalten ?? []).filter((s) => vorhanden.has(s));
   const alle = [...gewollt, ...erscheinung.filter((s) => !gewollt.includes(s))];
   const spalten = alle.slice(0, MAX_ABNAHME_SPALTEN);
-  hinweise.spaltenGekappt = alle.length - spalten.length;
+  hinweise.spaltenGekappt = alle.slice(MAX_ABNAHME_SPALTEN);
   const zahlen = { abgenommen: 0, kandidat: 0, offen: 0 };
   const zeilen = rohZeilen.map((z) => ({
     auto: z.auto,
