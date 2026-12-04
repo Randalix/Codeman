@@ -146,11 +146,6 @@ Object.assign(CodemanApp.prototype, {
     return true;
   },
 
-  /** True while a view of this module is open. */
-  _boardLaeuftOffen() {
-    return !!this._board?.fuerAnsicht;
-  },
-
   /** K3: the card's GET, once per open (and again on "Neu laden"); a late answer for another view is dropped. */
   async _boardLaeuftLade(task, neu = false) {
     const b = this._board;
