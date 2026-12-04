@@ -184,7 +184,8 @@ function boardCommitEl(c, ohneStand) {
   const p = boardEl('p', 'pb-commit');
   if (!c || !c.sha) {
     p.classList.add('ohne');
-    p.textContent = ohneStand && typeof ohneStand.grund === 'string' ? `kein Code-Stand: ${ohneStand.grund}` : 'Stand unklar';
+    p.textContent =
+      ohneStand && typeof ohneStand.grund === 'string' ? `kein Code-Stand: ${ohneStand.grund}` : 'Stand unklar';
     return p;
   }
   const kurz = boardEl('button', 'pb-commit-sha', c.sha.slice(0, 7));
