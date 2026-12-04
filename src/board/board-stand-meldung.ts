@@ -179,10 +179,10 @@ const GEMELDET_SET = new Set<string>(GEMELDET_ARTEN);
 const STATUS_SET = new Set<string>(SPIELSTAND_STATUS);
 const UUIDISH = /^[0-9a-f-]{36}$/;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+// eslint-disable-next-line no-control-regex -- refusing control characters is the point
+const STEUER_RE = /[\n\r\u0000-\u0008\u000b-\u001f\u007f]/;
 const str = (v: unknown, max: number): string | undefined =>
-  typeof v === 'string' && v.length > 0 && v.length <= max && !/[\n\r\u0000-\u0008\u000b-\u001f\u007f]/.test(v)
-    ? v
-    : undefined;
+  typeof v === 'string' && v.length > 0 && v.length <= max && !STEUER_RE.test(v) ? v : undefined;
 
 /** One stored line, or null when it is none of the three (anything else is ignored). */
 export function leseStandZeile(line: string): StandZeileAlle | null {
