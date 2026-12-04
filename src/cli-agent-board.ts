@@ -1572,15 +1572,15 @@ export interface BoardEntscheidungOptions {
   git?: GitRunner;
   now?: () => Date;
   sidecar?: SidecarIo;
-  /** Nachtrag 6: `--option-bild <key>=<datei>` (repeatable): which picture belongs to which option; `-=<datei>` belongs to none. Required for two or more pictures. */
+  /** Nachtrag 6: `--option-bild <key>=<datei>` (repeatable): which picture belongs to which option; `-=<datei>` belongs to none. Required from the first picture on. */
   optionBild?: string[];
 }
 
 /**
  * `--option-bild <key>=<datei>`: the KEY comes first (the part before the FIRST `=`: an option of this call, or `-` for "belongs to no option"),
  * the rest is the file, which must be exactly one file of this call. A picture may belong to several options and an option may have several
- * pictures; the same picture under an option AND under `-` is a contradiction (K16). With two or more pictures EVERY picture must be named
- * (an unnamed one is refused with its file name); with one picture the mapping is optional. Nothing is guessed.
+ * pictures; the same picture under an option AND under `-` is a contradiction (K16). With one or more pictures EVERY picture must be named
+ * (an unnamed one is refused with its file name). Nothing is guessed.
  */
 export function parseOptionBild(
   raw: string[] | undefined,
@@ -1615,12 +1615,13 @@ export function parseOptionBild(
       return {
         error: `${abs.split('/').pop()}: dasselbe Bild steht unter einer Option UND unter "-" (gehört zu keiner Option): eines von beiden`,
       };
-  if (files.length >= 2) {
+  // BK 7fcac22d (F1): from the FIRST picture on, also with one picture and also when `stand_pflicht` is off.
+  if (files.length >= 1) {
     const genannt = new Set([...zu.values()].flat().concat(ohne));
     const frei = files.filter((f) => !genannt.has(f));
     if (frei.length)
       return {
-        error: `${frei.map((f) => f.split('/').pop()).join(', ')}: bei zwei oder mehr Bildern muss jedes Bild zu einer Option gehören (--option-bild <key>=<datei>) oder ausdrücklich zu keiner (--option-bild -=<datei>)`,
+        error: `${frei.map((f) => f.split('/').pop()).join(', ')}: keiner Option zugeordnet. --option-bild <key>=<datei> oder -=<datei> (gehört zu keiner Option)`,
       };
   }
   return { zu, ohne };
@@ -4732,7 +4733,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     )
     .option(
       '--option-bild <key=datei>',
-      'Which picture belongs to which option: <Optionsschlüssel>=<datei> (repeatable; a picture may belong to several options, an option may have several pictures). `-=<datei>` = belongs to NO option (e.g. a "before" picture, never chosen). REQUIRED for two or more pictures (every picture named, else exit 2 with the file names); optional for one picture. Not the state of a picture: that is --stand / the sidecar',
+      'Which picture belongs to which option: <Optionsschlüssel>=<datei> (repeatable; a picture may belong to several options, an option may have several pictures). `-=<datei>` = belongs to NO option (e.g. a "before" picture, never chosen). REQUIRED from the FIRST picture on, also for one picture (every picture named, else exit 2 with the file names). Not the state of a picture: that is --stand / the sidecar',
       collect
     )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')

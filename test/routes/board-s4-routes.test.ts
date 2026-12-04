@@ -171,11 +171,38 @@ describe("S3: Joe's click marks for good (cards)", () => {
       method: 'POST',
       url: '/api/board/3f2a/entscheidung',
       headers: asAgent,
-      payload: { frage: 'Welche Farbe?', optionen: OPT, refs, ...extra },
+      payload: {
+        frage: 'Welche Farbe?',
+        optionen: OPT,
+        refs,
+        // From the first picture on every picture says where it belongs (BK F1): by default all to option a.
+        ...(extra.optionen || extra.ohneOption
+          ? {}
+          : {
+              optionen: [
+                {
+                  ...OPT[0],
+                  bilder: (refs as { kopie?: { id: string } }[]).flatMap((x) => (x.kopie ? [x.kopie.id] : [])),
+                },
+                OPT[1],
+              ],
+            }),
+        ...extra,
+      },
     });
     expect(r.statusCode, r.body).toBe(200);
     return r.json().data.id as string;
   };
+  /** A decision of the time BEFORE the mapping was required (written straight into the card, as an old one lies there): its pictures belong to no option and to none. */
+  const alteEntscheidung = (refs: unknown[]) =>
+    store.append({
+      task: T1,
+      station: 'entscheidung',
+      text: 'Welche Farbe?',
+      autor: { session: AGENT, name: 'welt-w2' },
+      refs,
+      entscheidung: { optionen: OPT },
+    } as never).entry.id;
   const antwort = (id: string, body: Record<string, unknown>) =>
     app.inject({ method: 'POST', url: `/api/board/entscheidung/${id}/antwort`, headers: asUi, payload: body });
   const zeilen = (an = PLAT) =>
@@ -430,7 +457,7 @@ describe("S3: Joe's click marks for good (cards)", () => {
     });
     it('`gewaehlt: false` shows nothing (no state), `null` is "Bild keiner Option zugeordnet" and never a hint or a report', async () => {
       const a = await hoch('a');
-      const id = await entscheidung([ref(a, { stand: sidecar('a') })]);
+      const id = alteEntscheidung([ref(a, { stand: sidecar('a') })]); // an old one: no mapping
       await antwort(id, { option: 'a' });
       await dienst.idle();
       const w = picks()[0];
@@ -440,7 +467,9 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(gfZeilen()).toHaveLength(0);
       expect(dienst.hinweise()).toEqual([]);
       const b = await hoch('b');
-      const id2 = await entscheidung([ref(b, { stand: sidecar('b') })], { optionen: [OPT[0], OPT[1]] });
+      const id2 = await entscheidung([ref(b, { stand: sidecar('b') })], {
+        optionen: [{ ...OPT[0], bilder: [b.kopie.id] }, OPT[1]],
+      });
       await antwort(id2, { text: 'Anderes' });
       await dienst.idle();
       expect(zustand(picks().find((x) => x.kopie === b.kopie.id)!)).toBeNull();

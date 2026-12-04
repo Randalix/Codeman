@@ -177,11 +177,38 @@ describe("S3: Joe's click marks for good (cards)", () => {
       method: 'POST',
       url: '/api/board/3f2a/entscheidung',
       headers: asAgent,
-      payload: { frage: 'Welche Farbe?', optionen: OPT, refs, ...extra },
+      payload: {
+        frage: 'Welche Farbe?',
+        optionen: OPT,
+        refs,
+        // From the first picture on every picture says where it belongs (BK F1): by default all to option a.
+        ...(extra.optionen || extra.ohneOption
+          ? {}
+          : {
+              optionen: [
+                {
+                  ...OPT[0],
+                  bilder: (refs as { kopie?: { id: string } }[]).flatMap((x) => (x.kopie ? [x.kopie.id] : [])),
+                },
+                OPT[1],
+              ],
+            }),
+        ...extra,
+      },
     });
     expect(r.statusCode, r.body).toBe(200);
     return r.json().data.id as string;
   };
+  /** A decision of the time BEFORE the mapping was required (written straight into the card, as an old one lies there): its pictures belong to no option and to none. */
+  const alteEntscheidung = (refs: unknown[]) =>
+    store.append({
+      task: T1,
+      station: 'entscheidung',
+      text: 'Welche Farbe?',
+      autor: { session: AGENT, name: 'welt-w2' },
+      refs,
+      entscheidung: { optionen: OPT },
+    } as never).entry.id;
   const antwort = (id: string, body: Record<string, unknown>) =>
     app.inject({ method: 'POST', url: `/api/board/entscheidung/${id}/antwort`, headers: asUi, payload: body });
   const zeilen = (an = PLAT) =>
@@ -324,9 +351,9 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(by[a.kopie.id]).toBe(true);
       expect(by[b.kopie.id]).toBe(false);
     });
-    it('no mapping at all (one picture, the old way): `gewaehlt: null`: the line goes out to list it, the board does not guess', async () => {
+    it('an OLD decision without a mapping (from before BK F1): `gewaehlt: null`: the line goes out to list it, the board does not guess', async () => {
       const a = await hoch('a');
-      const id = await entscheidung([ref(a, { stand: sidecar('a') })]);
+      const id = alteEntscheidung([ref(a, { stand: sidecar('a') })]);
       await antwort(id, { option: 'a' });
       await dienst.idle();
       expect(payloads()[0].gewaehlt).toBeNull();
@@ -670,7 +697,7 @@ describe("S3: Joe's click marks for good (cards)", () => {
       });
       await antwort(id, { option: 'a' });
       const c = await hoch('c');
-      const id2 = await entscheidung([ref(c, { stand: sidecar('c') })]);
+      const id2 = alteEntscheidung([ref(c, { stand: sidecar('c') })]);
       await antwort(id2, { option: 'a' });
       await dienst.idle();
       expect(zeilen()).toHaveLength(3);
@@ -1149,6 +1176,55 @@ describe("S3: Joe's click marks for good (cards)", () => {
       const p = payloads()[0];
       expect(p.extra_weggelassen).toBeUndefined();
       expect(p.sidecar.extra).toEqual({ werkzeug: 'capture.sh', dev_boot: 'z1' });
+    });
+  });
+
+  describe('BK F1 (7fcac22d): a decision with a picture says where the picture belongs, from the first picture on', () => {
+    const roh = (refs: unknown[], extra: Record<string, unknown> = {}) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/entscheidung',
+        headers: asAgent,
+        payload: { frage: 'Welche Farbe?', optionen: OPT, refs, ...extra },
+      });
+    it('server: one picture in no option and not under "no option" is 400 naming the file and both ways, also with the switch off; nothing is written', async () => {
+      const a = await hoch('a');
+      for (const an of [true, false]) {
+        schalter.an = an;
+        const r = await roh([ref(a, { stand: sidecar('a') })]);
+        expect(r.statusCode, String(an)).toBe(400);
+        expect(r.json().error).toContain(
+          'a.png: keiner Option zugeordnet. --option-bild <key>=<datei> oder -=<datei> (gehört zu keiner Option)'
+        );
+      }
+      expect(store.read(T1).some((e) => e.station === 'entscheidung')).toBe(false);
+    });
+    it('one picture under a key: `gewaehlt` true when Joe takes that option, false for the other; under "-": false either way', async () => {
+      const a = await hoch('a');
+      const id = (
+        await roh([ref(a, { stand: sidecar('a') })], { optionen: [{ ...OPT[0], bilder: [a.kopie.id] }, OPT[1]] })
+      ).json().data.id;
+      await antwort(id, { option: 'b' });
+      const b = await hoch('b');
+      const id2 = (await roh([ref(b, { stand: sidecar('b') })], { ohneOption: [b.kopie.id] })).json().data.id;
+      await antwort(id2, { option: 'a' });
+      const c = await hoch('c');
+      const id3 = (
+        await roh([ref(c, { stand: sidecar('c') })], { optionen: [{ ...OPT[0], bilder: [c.kopie.id] }, OPT[1]] })
+      ).json().data.id;
+      await antwort(id3, { option: 'a' });
+      await dienst.idle();
+      const by = Object.fromEntries(payloads().map((x) => [x.kopie.id, x.gewaehlt]));
+      expect(by[a.kopie.id]).toBe(false);
+      expect(by[b.kopie.id]).toBe(false);
+      expect(by[c.kopie.id]).toBe(true);
+    });
+    it('an OLD one-picture decision without a mapping is still read: `gewaehlt: null` (the list of checks, W4)', async () => {
+      const a = await hoch('a');
+      const id = alteEntscheidung([ref(a, { stand: sidecar('a') })]);
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      expect(payloads()[0].gewaehlt).toBeNull();
     });
   });
 });

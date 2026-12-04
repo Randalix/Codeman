@@ -944,6 +944,8 @@ describe('abnahme/entscheidung: copies refused for an unknown card', () => {
         dateien: ['/x/a.png'],
         // Pflicht-Stand bei Bild (Stand-Sperren S2a, Plan Bau 3/4): the input only; the expectation stays.
         ohneStand: 'Test ohne Code',
+        // Zuordnung ab dem ersten Bild (BK F1): the input only.
+        optionBild: ['-=/x/a.png'],
         ...files,
       })
     ).toBe(BOARD_EXIT.unknown);

@@ -61,10 +61,12 @@ describe('parseOptionBild', () => {
       error: expect.stringContaining('UND unter "-"'),
     });
   });
-  it('from two pictures on every picture must be named (the unnamed files are listed); one picture: optional', () => {
+  it('from the FIRST picture on every picture must be named (the unnamed files are listed), also a single one (BK F1)', () => {
     const r = parseOptionBild(['a=a.png'], keys, dat, '/w');
     expect(r).toMatchObject({ error: expect.stringContaining('b.png, c.png') });
-    expect(parseOptionBild(undefined, keys, ['/w/a.png'], '/w')).toEqual({ zu: new Map(), ohne: [] });
+    expect(parseOptionBild(undefined, keys, ['/w/a.png'], '/w')).toMatchObject({
+      error: 'a.png: keiner Option zugeordnet. --option-bild <key>=<datei> oder -=<datei> (gehört zu keiner Option)',
+    });
     expect(parseOptionBild(undefined, keys, [], '/w')).toEqual({ zu: new Map(), ohne: [] });
   });
 });
@@ -133,15 +135,17 @@ describe('board entscheidung --option-bild', () => {
     ]);
     expect(post.ohneOption).toEqual([ids[1]]);
   });
-  it('one picture: no mapping needed, no `bilder`, no `ohneOption` in the body', async () => {
+  it('one picture: refused without a mapping (exit 2, nothing uploaded); with `a=a.png` the body carries `bilder`', async () => {
     const x = stub();
-    expect(await agentBoardEntscheidung(x.d, basis(['a.png']))).toBe(0);
-    const post = x.calls.find((c) => c.path.endsWith('/entscheidung'))!.body as any;
+    expect(await agentBoardEntscheidung(x.d, basis(['a.png']))).toBe(2);
+    expect(x.err.join('\n')).toContain('a.png: keiner Option zugeordnet. --option-bild <key>=<datei> oder -=<datei>');
+    expect(x.calls).toHaveLength(0);
+    const y = stub();
+    expect(await agentBoardEntscheidung(y.d, basis(['a.png'], { optionBild: ['a=a.png'] }))).toBe(0);
+    const post = y.calls.find((c) => c.path.endsWith('/entscheidung'))!.body as any;
     expect(post.ohneOption).toBeUndefined();
-    expect(post.optionen).toEqual([
-      { key: 'a', text: 'Blau' },
-      { key: 'b', text: 'Rot' },
-    ]);
+    expect(post.optionen[0].bilder).toHaveLength(1);
+    expect(post.optionen[1].bilder).toBeUndefined();
   });
   it('an unknown option key, an unknown file and K16 are rc 2 before any upload', async () => {
     for (const bad of [['z=a.png'], ['a=zzz.png'], ['a=a.png', '-=a.png', 'b=b.png']]) {
@@ -149,6 +153,48 @@ describe('board entscheidung --option-bild', () => {
       expect(await agentBoardEntscheidung(x.d, basis(['a.png', 'b.png'], { optionBild: bad })), bad.join()).toBe(2);
       expect(x.calls).toHaveLength(0);
     }
+  });
+  it('a decision with one picture and NO mapping: exit 2 naming the file, nothing uploaded (the request stub stays empty), also when `stand_pflicht` is off', async () => {
+    const x = stub();
+    const code = await agentBoardEntscheidung(x.d, basis(['a.png']));
+    expect(code).toBe(2);
+    expect(x.err.join('\n')).toContain(
+      'a.png: keiner Option zugeordnet. --option-bild <key>=<datei> oder -=<datei> (gehört zu keiner Option)'
+    );
+    expect(x.calls).toHaveLength(0);
+  });
+  it("a picture of a --teil counts too: a part's picture without a mapping is refused", async () => {
+    const x = stub();
+    const code = await agentBoardEntscheidung(x.d, basis([], { teile: ['L6|ok|t.png|Kurve'] }));
+    expect(code).toBe(2);
+    expect(x.err.join('\n')).toContain('t.png: keiner Option zugeordnet');
+    expect(x.calls).toHaveLength(0);
+  });
+  it('one picture with `a=a.png`: ok; the body names it under option a; with `-=a.png`: ok, `ohneOption`', async () => {
+    const x = stub();
+    expect(await agentBoardEntscheidung(x.d, basis(['a.png'], { optionBild: ['a=a.png'] }))).toBe(0);
+    const p1 = x.calls.find((c) => c.path.endsWith('/entscheidung'))!.body as any;
+    expect(p1.optionen[0].bilder).toEqual([p1.refs[0].kopie.id]);
+    const y = stub();
+    expect(await agentBoardEntscheidung(y.d, basis(['a.png'], { optionBild: ['-=a.png'] }))).toBe(0);
+    const p2 = y.calls.find((c) => c.path.endsWith('/entscheidung'))!.body as any;
+    expect(p2.ohneOption).toEqual([p2.refs[0].kopie.id]);
+  });
+  it('a decision without any picture needs no mapping', async () => {
+    const x = stub();
+    expect(await agentBoardEntscheidung(x.d, basis([]))).toBe(0);
+  });
+  it('--help names the rule: "from the FIRST picture on"', async () => {
+    const { Command } = await import('commander');
+    const { registerBoardCommands } = await import('../src/cli-agent-board.js');
+    const agent = new Command().command('agent');
+    registerBoardCommands(agent, async () => 0);
+    const cmd = (agent.commands.find((c) => c.name() === 'board')?.commands ?? []).find(
+      (c) => c.name() === 'entscheidung'
+    )!;
+    const opt = cmd.options.find((o) => o.long === '--option-bild')!;
+    expect(opt.description).toContain('REQUIRED from the FIRST picture on');
+    expect(opt.description).not.toContain('optional for one picture');
   });
 });
 

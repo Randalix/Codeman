@@ -234,6 +234,8 @@ describe('board routes', () => {
         ],
         // Pflicht-Stand bei Bild (Stand-Sperren S2a, Plan Bau 3/4): the input only; the expectation stays.
         refs: [{ art: 'datei', host: 'albus', pfad: '/x/l7.png', kopie: k3, ohneStand: { grund: 'Test ohne Code' } }],
+        // Zuordnung ab dem ersten Bild (BK F1): the input only.
+        ohneOption: [k3.id],
         teile: [{ name: 'L7', zustand: 'offen', bild: k3.id }],
       },
     });
@@ -2124,8 +2126,8 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
             { key: 'b', text: 'Rot' },
           ],
           refs,
-          // N6: with two or more pictures every picture must belong to an option or to none; these tests are about the STATE, so they say "none".
-          ...(refs.length >= 2
+          // N6 (from the first picture on, BK F1): every picture must belong to an option or to none; these tests are about the STATE, so they say "none".
+          ...(refs.length >= 1
             ? { ohneOption: (refs as { kopie?: { id: string } }[]).flatMap((x) => (x.kopie ? [x.kopie.id] : [])) }
             : {}),
           ...extra,
@@ -2574,7 +2576,7 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
         schreibe(false);
         expect(await route()).toBe(false);
         const b = await hoch('b');
-        expect((await entscheidung([ref(b)])).statusCode).toBe(200);
+        expect((await entscheidung([ref(b)], { ohneOption: [b.kopie.id] })).statusCode).toBe(200);
         schreibe(true);
         expect(await route()).toBe(true);
         const c = await hoch('c');
@@ -2583,7 +2585,7 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
       it('OFF: a decision and an approval request are taken WITHOUT a state; the pictures have none and the whole has none ("Stand fehlt")', async () => {
         schreibe(false);
         const a = await hoch('a');
-        expect((await entscheidung([ref(a)])).statusCode).toBe(200);
+        expect((await entscheidung([ref(a)], { ohneOption: [a.kopie.id] })).statusCode).toBe(200);
         const b = await hoch('b');
         expect((await anfrage([ref(b)], [b])).statusCode).toBe(200);
         expect(eintrag('entscheidung')[0].entscheidung?.stand).toBeUndefined();
@@ -2597,7 +2599,7 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
         expect((await entscheidung([ref(a, { stand: stand({ sha: 'x' }) })])).statusCode).toBe(400);
         expect((await entscheidung([ref(a, { stand: stand(), ohneStand: { grund: 'x' } })])).statusCode).toBe(400);
         const b = await hoch('b');
-        expect((await entscheidung([ref(b, { stand: stand() })])).statusCode).toBe(200);
+        expect((await entscheidung([ref(b, { stand: stand() })], { ohneOption: [b.kopie.id] })).statusCode).toBe(200);
         expect(eintrag('entscheidung')[0].refs[0]).toMatchObject({ stand: { sha: H40('a') } });
         const c = await hoch('c');
         const d = await hoch('d');
@@ -2657,7 +2659,7 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
       });
       it('a new decision with a state, and an old one WITHOUT a picture: no note', async () => {
         const a = await hoch('neu');
-        await entscheidung([ref(a, { stand: stand() })]);
+        await entscheidung([ref(a, { stand: stand() })], { ohneOption: [a.kopie.id] });
         const neu = eintrag('entscheidung')[0].id;
         expect((await antworte(neu)).statusCode).toBe(200);
         const ohneBild = h.store.append({
@@ -2744,7 +2746,7 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
         autor: { session: AGENT, name: 'welt-w2' },
       } as never).entry.id;
       const a = await hoch('neu');
-      await entscheidung([ref(a, { stand: stand() })]);
+      await entscheidung([ref(a, { stand: stand() })], { ohneOption: [a.kopie.id] });
       await antworte(alt);
       await antworte(eintrag('entscheidung')[1].id);
       const ev = await verlauf();
@@ -2772,14 +2774,21 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
     });
 
     describe('N6: --option-bild (which picture belongs to which option)', () => {
-      it('two pictures without a mapping: 400 naming the files; with one picture the mapping is optional', async () => {
+      it('pictures without a mapping: 400 naming the files, also a single one (from the first picture on, BK F1); a single one WITH a mapping is fine', async () => {
         const a = await hoch('a');
         const b = await hoch('b');
         const r = await entscheidung([ref(a, { ohneStand: { grund: 'x' } }), ref(b, { ohneStand: { grund: 'x' } })]);
         expect(r.statusCode).toBe(400);
         expect(r.json().error).toContain('a.png, b.png');
         const c = await hoch('c');
-        expect((await entscheidung([ref(c, { ohneStand: { grund: 'x' } })])).statusCode).toBe(200);
+        const ein = await entscheidung([ref(c, { ohneStand: { grund: 'x' } })]);
+        expect(ein.statusCode).toBe(400);
+        expect(ein.json().error).toContain(
+          'c.png: keiner Option zugeordnet. --option-bild <key>=<datei> oder -=<datei>'
+        );
+        expect(
+          (await entscheidung([ref(c, { ohneStand: { grund: 'x' } })], { ohneOption: [c.kopie.id] })).statusCode
+        ).toBe(200);
       });
       it('a picture to option a, one to "no option": stored as `optionen[i].bilder` and `ohneOption`; also when the switch is off (the rule is not the state)', async () => {
         const a = await hoch('a');
@@ -3018,6 +3027,7 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
             { key: 'b', text: 'Rot' },
           ],
           refs: [ref(a, { stand: stand({ branch: 'b'.repeat(500) }) })],
+          ohneOption: [a.kopie.id],
         },
       });
       expect(r.statusCode).toBe(200);

@@ -25,7 +25,7 @@
  *   `commit` / `ohneStand` (a decision: `ohneStand`) covers it. The server forms the state of the whole itself (`entscheidung.stand`,
  * - `GET /api/board/stand-pflicht` answers `{ an }`: the switch `stand_pflicht` of board.json as the server reads it now (per request, no restart).
  *   Off: no state is REQUIRED (a state that is sent is still checked). `optionen[].bilder` / `ohneOption` (Nachtrag 6) say which picture belongs to
- *   which option; from two pictures on every picture must be named (400), and no picture may be under an option AND under none.
+ *   which option; from the first picture on every picture must be named (400), and no picture may be under an option AND under none.
  *   Joe's click (`entschieden`, `abnahme`, `nachbessern`) on a picture without a state is never refused: it carries `nachpruefung: { grund: 'stand-fehlt' }`.
  *   The server forms the state of the whole itself (`entscheidung.stand`,
  *   `anfrage.stand`), refuses a contradiction (K7) and a `bild_sha256` that differs from the stored copy (the copy is stored byte for byte).

@@ -95,10 +95,11 @@ export function pruefeOptionBilder(o: { optionen: unknown; ohneOption: unknown; 
       .pop() ?? id;
   const beides = ohne.filter((id) => unterOption.has(id));
   if (beides.length) return `${beides.map(name).join(', ')}: a picture belongs to an option OR to no option, not both`;
-  if (bilder.length >= 2) {
+  // BK 7fcac22d (F1): from the FIRST picture on (a decision with a picture says which option it belongs to, or that it belongs to none).
+  if (bilder.length >= 1) {
     const frei = bilder.filter((b) => !unterOption.has(b.kopie!.id) && !ohne.includes(b.kopie!.id));
     if (frei.length)
-      return `${frei.map((b) => b.pfad.split('/').pop()).join(', ')}: with two or more pictures every picture must belong to an option (--option-bild <key>=<datei>) or to none (--option-bild -=<datei>)`;
+      return `${frei.map((b) => b.pfad.split('/').pop()).join(', ')}: keiner Option zugeordnet. --option-bild <key>=<datei> oder -=<datei> (gehört zu keiner Option)`;
   }
   return null;
 }

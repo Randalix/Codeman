@@ -133,9 +133,9 @@ const dateien = (...namen: string[]) => ({
   readFile: (p: string) => inhalt(p.split('/').pop()!),
 });
 const ent = (extra: Record<string, unknown>) => ({
-  // N6: with two or more pictures every picture must belong to an option (or to none): the tests give a default mapping a=first, b=second.
+  // N6 (from the first picture on, BK F1): every picture must belong to an option (or to none): the tests give a default mapping a=first, b=second.
   optionBild:
-    ((extra.dateien as string[] | undefined) ?? []).length >= 2
+    ((extra.dateien as string[] | undefined) ?? []).length >= 1
       ? (extra.dateien as string[]).map((d, i) => `${'ab'[i] ?? 'a'}=${d.split('/').pop()}`)
       : undefined,
   task: '3f2a',
@@ -333,6 +333,7 @@ describe('board entscheidung: a state for EVERY picture', () => {
           fileSize: () => 8,
           readFile: (p: string) => inhalt(p),
           teile: ['L6|ok|t.png|Kurve'],
+          optionBild: ['-=t.png'], // Zuordnung ab dem ersten Bild (BK F1): the input only
           ohneStand: 'Plan',
         })
       )
