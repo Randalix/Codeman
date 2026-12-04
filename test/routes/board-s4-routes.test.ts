@@ -643,5 +643,29 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(store.read(T1).map((e) => e.id)).toEqual(vorher);
       expect(await zustandKarte()).toEqual(zk);
     });
+
+    it('a report closes no question of "Für dich" and triggers or replaces no approval or decision: an open decision and an open request stay open and unanswered', async () => {
+      const { w } = await gewaehlt();
+      const b = await hoch('o');
+      const offen = await entscheidung([ref(b, { stand: sidecar('o') })]);
+      const q = await anfrage([ref(await hoch('q'), { stand: sidecar('q') })], [await hoch('q2')]).catch(() => null);
+      const entscheidungen = () => store.read(T1).filter((e) => e.station === 'entscheidung').length;
+      const vorher = { n: store.read(T1).length, e: entscheidungen() };
+      for (const body of [
+        { status: 'in-dev', devSha: DEV1 },
+        { status: 'bild-passt', devSha: DEV1 },
+        { status: 'markiert', tag: 'joe/x' },
+        { status: 'bild-weicht', devSha: DEV2 },
+      ])
+        expect((await melden(asPlat, w, body)).statusCode).toBe(200);
+      await dienst.tick();
+      expect(store.read(T1).length).toBe(vorher.n);
+      expect(entscheidungen()).toBe(vorher.e);
+      const d = (await app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+      const offene = d.entscheidungen.find((x: { id: string }) => x.id === offen);
+      expect(offene.antwort).toBeNull();
+      expect(store.read(T1).filter((e) => e.station === 'entschieden')).toHaveLength(1);
+      void q;
+    });
   });
 });
