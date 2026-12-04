@@ -335,10 +335,9 @@ describe('which points carry a profile (F1, one function)', () => {
     P('ohne-bereich-kind', 'unterpunkt', 'ohne-bereich'),
   ] as never[];
   const trifft = (key: string) => alle.find((x) => (x as { key: string }).key === key) as never;
-  it('a sub-point under a milestone with an area (thema or not): `unterpunktUnterMeilenstein`; a plain sub-point without a parent, a point of kind `punkt`, a sub-point under a sub-point: no', () => {
+  it('a sub-point WITHOUT thema under a milestone with an area: `unterpunktUnterMeilenstein` (W5); a topic (also under a milestone), a loose sub-point, a point of kind `punkt`, a sub-point under a sub-point: no', () => {
     expect(unterpunktUnterMeilenstein(trifft('au-glow'), alle)).toBe(true);
-    expect(unterpunktUnterMeilenstein(trifft('au-thema'), alle)).toBe(true);
-    for (const k of ['lose', 'lose-thema', 'au-punkt', 'au-glow-x', 'au', 'ohne-bereich-kind'])
+    for (const k of ['au-thema', 'lose', 'lose-thema', 'au-punkt', 'au-glow-x', 'au', 'ohne-bereich-kind'])
       expect(unterpunktUnterMeilenstein(trifft(k), alle), k).toBe(false);
   });
   it('`traegtProfil` (the profile) = milestone, a topic, or such a sub-point; the topic alone still carries a profile as before', () => {

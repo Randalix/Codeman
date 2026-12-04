@@ -1842,6 +1842,8 @@ export async function agentBoardPunkt(
     quelle?: string;
     /** A topic (milestone or sub-point with its own text). */
     thema?: boolean;
+    /** `--kein-thema`: sends `thema: false` (a point that was a topic stops being one; profile and topic lines stay in the files). */
+    keinThema?: boolean;
     /** Words the topic is known by; `-` alone clears them, unsent leaves them. */
     alias?: string[];
     /** Joe's words as references (entscheid:<id>, kommentar:<id>, klick:<id>); `-` alone clears them. */
@@ -1860,7 +1862,9 @@ export async function agentBoardPunkt(
       return failWith(deps, '--ort x,y,karte, z.B. -509,454.5,nk_konzept', BOARD_EXIT.refused);
     body.ort = { x: Number(x), y: Number(y), karte };
   }
+  if (o.thema && o.keinThema) return failWith(deps, '--thema und --kein-thema zugleich geht nicht', 2);
   if (o.thema) body.thema = true;
+  else if (o.keinThema) body.thema = false;
   // A lone `-` empties the list; unsent leaves what is there.
   for (const [opt, feld] of [
     [o.alias, 'alias'],
@@ -4163,6 +4167,10 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option('--quelle <text>', 'Where it comes from (file, report)')
     .option('--thema', "A topic: a milestone or sub-point with its own text (profile), aliases and Joe's words")
     .option(
+      '--kein-thema',
+      'The point is no topic (sends thema=false; e.g. a check point of the matrix that was made a topic). Careful: an update WITHOUT --art keeps the kind only for a topic, so give --art and --eltern again (e.g. --art unterpunkt --eltern au-sedan)'
+    )
+    .option(
       '--alias <wort>',
       'A word the topic is known by (repeatable, at most 12; `--alias -` clears them)',
       collect,
@@ -4188,6 +4196,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           ort?: string;
           quelle?: string;
           thema?: boolean;
+          keinThema?: boolean;
           alias?: string[];
           joeRef?: string[];
           json?: boolean;

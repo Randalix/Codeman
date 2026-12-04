@@ -5,7 +5,12 @@
  * form checked here; `--zeige` prints the source) with a fake transport.
  */
 import { describe, expect, it } from 'vitest';
-import { agentBoardMeilensteinInfo, agentBoardPunktKommentar, BOARD_EXIT } from '../src/cli-agent-board.js';
+import {
+  agentBoardMeilensteinInfo,
+  agentBoardPunkt,
+  agentBoardPunktKommentar,
+  BOARD_EXIT,
+} from '../src/cli-agent-board.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
 const ICH = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -27,6 +32,8 @@ function fake(antwort: { status?: number; json?: unknown } = {}) {
         return { status: antwort.status, text: '', json: (antwort.json ?? { success: false, error: 'no' }) as never };
       if (o.path.endsWith('/info')) return ok({ id: 'i1', projekt: 'neon', key: 'kap-2' });
       if (o.path.endsWith('/hinweis')) return ok({ id: 'h1' });
+      if (o.path.endsWith('/punkt') && o.method === 'POST')
+        return ok({ neu: false, punkt: { key: 'au-sedan-sound', name: 'Sound', art: 'unterpunkt', bereich: 'autos' } });
       if (o.method === 'GET' && o.path.includes('/meilenstein/'))
         return ok(
           antwort.json ?? {
@@ -169,5 +176,46 @@ describe('meilenstein-info: chapter fields and the wiki', () => {
     const y = fake();
     expect(await info(y, { zeige: true, felderAusWiki: ['konzept=a#b'] })).toBe(BOARD_EXIT.refused);
     expect(y.err.join(' ')).toContain('--feld-aus-wiki');
+  });
+});
+
+describe('board punkt --kein-thema (K13)', () => {
+  const punkt = (x: ReturnType<typeof fake>, o: Record<string, unknown> = {}) =>
+    agentBoardPunkt(x.d, { key: 'au-sedan-sound', name: 'Sound', projekt: 'neon', ...o } as never);
+  it('sends `thema: false` and keeps art and eltern as given', async () => {
+    const x = fake();
+    expect(await punkt(x, { art: 'unterpunkt', eltern: 'au-sedan', keinThema: true })).toBe(BOARD_EXIT.ok);
+    expect(posts(x, '/punkt')[0].body).toEqual({
+      key: 'au-sedan-sound',
+      name: 'Sound',
+      art: 'unterpunkt',
+      eltern: 'au-sedan',
+      thema: false,
+    });
+  });
+  it('--thema sends true as before; without either the field is not sent', async () => {
+    const a = fake();
+    await punkt(a, { thema: true });
+    expect(posts(a, '/punkt')[0].body).toMatchObject({ thema: true });
+    const b = fake();
+    await punkt(b, {});
+    expect(posts(b, '/punkt')[0].body).not.toHaveProperty('thema');
+  });
+  it('--thema together with --kein-thema is rc 2 before any request', async () => {
+    const x = fake();
+    expect(await punkt(x, { thema: true, keinThema: true })).toBe(2);
+    expect(x.calls.filter((c) => c.path.endsWith('/punkt'))).toHaveLength(0);
+  });
+  it('the options are registered and the help warns about --art', async () => {
+    const { Command } = await import('commander');
+    const { registerBoardCommands } = await import('../src/cli-agent-board.js');
+    const program = new Command();
+    registerBoardCommands(program.command('agent'));
+    const cmd = program.commands[0].commands
+      .find((c) => c.name() === 'board')!
+      .commands.find((c) => c.name() === 'punkt')!;
+    const o = cmd.options.find((x) => x.long === '--kein-thema')!;
+    expect(o).toBeTruthy();
+    expect(o.description).toMatch(/--art and --eltern again/);
   });
 });

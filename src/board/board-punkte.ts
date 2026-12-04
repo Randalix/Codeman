@@ -713,14 +713,15 @@ export function elternGrund(
 }
 
 /**
- * F1 (fahrzeug-abnahme, Nachtrag 7): a sub-point WITHOUT regard to `thema` whose parent point is a milestone with an area. The check points of
- * the matrix "Abgenommener Stand" are such points. ONE function: `traegtProfil` and `kommentarPunktVon` both ask it.
+ * F1 (fahrzeug-abnahme, Nachtrag 7, W5): a sub-point WITHOUT `thema` whose parent point is a milestone with an area. The check points of the
+ * matrix "Abgenommener Stand" are such points. A topic gets no comments and no look this way (as before); its profile is `traegtProfil`'s
+ * v4 branch. ONE function: `traegtProfil` and `kommentarPunktVon` both ask it.
  */
 export function unterpunktUnterMeilenstein(
-  p: Pick<Punkt, 'art' | 'eltern'>,
+  p: Pick<Punkt, 'art' | 'thema' | 'eltern'>,
   punkte: readonly Pick<Punkt, 'key' | 'art' | 'bereich' | 'eltern'>[]
 ): boolean {
-  if (p.art !== 'unterpunkt') return false;
+  if (p.art !== 'unterpunkt' || p.thema) return false;
   const eltern = p.eltern ? punkte.find((x) => x.key === p.eltern) : undefined;
   return !!eltern && eltern.art === 'meilenstein' && !!bereichVonPunkt(eltern.key, punkte as readonly Punkt[]);
 }

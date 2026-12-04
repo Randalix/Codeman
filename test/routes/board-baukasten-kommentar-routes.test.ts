@@ -254,16 +254,16 @@ describe('comments on block pages (routes)', () => {
       expect((await joe({}, 'st-99')).statusCode).toBe(404);
       expect((await joe({}, 'ST_1!')).statusCode).toBe(400);
     });
-    // F1 (fahrzeug-abnahme, Nachtrag 7): a sub-point under a milestone with an area (thema or not) is a comment point now; one without
-    // such a parent stays out (a plain one is unknown, 404; a topic without a milestone parent 400).
-    it('a sub point under a milestone is a comment point; a plain one without a milestone parent is unknown (404), a topic without one 400', async () => {
+    // F1 (fahrzeug-abnahme, Nachtrag 7, W5): a sub-point WITHOUT thema under a milestone with an area is a comment point now; a TOPIC is not
+    // (as before), and a plain one without such a parent is unknown (404).
+    it('a plain sub point under a milestone is a comment point; a topic is not (400); a loose one is unknown (404)', async () => {
       const p = (body: Record<string, unknown>) =>
         app.inject({ method: 'POST', url: '/api/board/projekt/neon/punkt', headers: asKoord, payload: body as never });
       const a = await p({ key: 'st-thema', name: 'Thema', art: 'unterpunkt', eltern: 'st-1', thema: true });
       expect(a.statusCode, a.body).toBe(200);
       const b = await p({ key: 'st-unter', name: 'Unter', art: 'unterpunkt', eltern: 'st-1' });
       expect(b.statusCode, b.body).toBe(200);
-      expect((await joe({}, 'st-thema')).statusCode).toBe(200);
+      expect((await joe({}, 'st-thema')).statusCode).toBe(400);
       expect((await joe({}, 'st-unter')).statusCode).toBe(200);
       const d = await p({ key: 'st-lose', name: 'Lose', art: 'unterpunkt', bereich: 'strassen' });
       expect(d.statusCode, d.body).toBe(200);

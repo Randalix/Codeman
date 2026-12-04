@@ -379,6 +379,43 @@ describe('GET …/bereich/:bereich/abnahme', () => {
       expect(n.thema).toBe(false);
       expect(n.textStand).toBeNull();
     });
+    it('W5: a TOPIC under a milestone gets no comments and no look (as before the package); its profile stays', async () => {
+      const mk = (payload: Record<string, unknown>) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/board/projekt/neon/punkt',
+          headers: asLead,
+          payload: payload as never,
+        });
+      expect(
+        (await mk({ key: 'au-sedan-sound', name: 'Sound', art: 'unterpunkt', eltern: 'au-sedan', thema: true }))
+          .statusCode
+      ).toBe(200);
+      expect((await kommentar('au-sedan-sound')).statusCode).toBe(400);
+      expect((await look('au-sedan-sound', { stufe: 'offen' }, asLead)).statusCode).toBe(400);
+      expect(
+        (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/au-sedan-sound' })).statusCode
+      ).toBe(200);
+    });
+    it('K13: the same key again with `thema: false` (and art and eltern) makes it a check point: look and comments go, the files stay', async () => {
+      const mk = (payload: Record<string, unknown>) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/board/projekt/neon/punkt',
+          headers: asLead,
+          payload: payload as never,
+        });
+      await mk({ key: 'au-sedan-sound', name: 'Sound', art: 'unterpunkt', eltern: 'au-sedan', thema: true });
+      expect((await kommentar('au-sedan-sound')).statusCode).toBe(400);
+      const r = await mk({ key: 'au-sedan-sound', name: 'Sound', art: 'unterpunkt', eltern: 'au-sedan', thema: false });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.json().data.punkt).toMatchObject({ art: 'unterpunkt', eltern: 'au-sedan', thema: false });
+      expect((await kommentar('au-sedan-sound')).statusCode).toBe(200);
+      expect((await look('au-sedan-sound', { stufe: 'offen' }, asLead)).statusCode).toBe(200);
+      // an update WITHOUT `art` keeps the kind only for a topic: a plain sub-point would become a `punkt` (so the CLI help says: give art and eltern)
+      const ohneArt = await mk({ key: 'au-sedan-sound', name: 'Sound', eltern: 'au-sedan', thema: false });
+      expect(ohneArt.json().data.punkt.art).toBe('punkt');
+    });
     it('topics and suggestions stay as they are: a sub-point without thema is no topic', async () => {
       const baum = (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/baum' })).json().data;
       const alle = (k: { thema?: boolean; kinder: unknown[] }): { key: string; thema?: boolean }[] => [
