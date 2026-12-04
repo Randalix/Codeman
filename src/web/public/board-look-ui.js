@@ -21,6 +21,59 @@
  */
 
 const BOARD_LOOK_MAX = 300;
+/** `04.12.2026 09:30 (+01:00)`: the viewer's local time WITH its zone (S2b, K19); empty for anything that is no time. */
+function boardLookDatum(iso) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  const zone = `${off < 0 ? '-' : '+'}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`;
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())} (${zone})`;
+}
+
+/** Where the state of a picture came from (K19), or null when there is none to name. The weaker, handed-in state says so in the warning colour. */
+function boardLookHerkunftEl(b) {
+  const h = b && b.herkunft;
+  if (!h || !(b.stand || b.ohneStand)) return null;
+  const wann = boardLookDatum(h.at);
+  if (h.art === 'nachgereicht')
+    return boardEl(
+      'p',
+      'pb-bild-stand-zeile warn pb-look-herkunft',
+      `Stand nachgereicht beim Kandidaten${wann ? ` ${wann}` : ''}, nicht an das Bild gebunden`
+    );
+  return boardEl('p', 'pb-bild-stand-zeile pb-look-herkunft', `Stand vom Bild${wann ? ` (hochgeladen ${wann})` : ''}`);
+}
+
+/**
+ * ALL pictures of a candidate or an approval (`e.bilder`), each with ITS state and where it came from: under a heading ("Kandidat" /
+ * "Abgenommen"), the picture's name, then the state line of the picture block (a picture without one: "Stand fehlt", nothing guessed;
+ * an older line has no `bilder`, so it is built from its one `bild`). Text only.
+ */
+function boardLookStaendeEl(e, titel) {
+  if (!e) return null;
+  const liste =
+    Array.isArray(e.bilder) && e.bilder.length ? e.bilder : e.bild ? [{ bild: e.bild, bildName: e.bildName }] : [];
+  if (!liste.length) return null;
+  const box = boardEl('div', 'pb-look-staende');
+  box.append(boardEl('p', 'pb-look-staende-titel', titel));
+  for (const b of liste) {
+    const eins = boardEl('div', 'pb-look-bild-stand');
+    eins.append(
+      boardEl('p', 'pb-bild-stand-name', b.bildName ? `Bild „${b.bildName}“` : `Bild ${String(b.bild).slice(0, 8)}`)
+    );
+    const st =
+      typeof boardBildStandEl === 'function'
+        ? boardBildStandEl({ stand: b.stand, ohneStand: b.ohneStand }, { fehlt: true })
+        : null;
+    if (st) eins.append(st);
+    const h = boardLookHerkunftEl(b);
+    if (h) eins.append(h);
+    box.append(eins);
+  }
+  return box;
+}
+
 const BOARD_LOOK_STUFE = { offen: 'offen', kandidat: 'Kandidat', abgenommen: 'abgenommen' };
 
 /** A POST of the board UI: like `boardPost`, but with the status, so a refusal (4xx) and a failure (5xx, no net) differ. */
@@ -105,6 +158,15 @@ Object.assign(CodemanApp.prototype, {
       r.type = 'button';
       r.onclick = () => this._boardLookZurueck(ab.id);
       box.append(r);
+    }
+    // The state of every picture of the candidate and of Joe's approval (S2b), a field of its own and never part of a sentence.
+    if (look.stufe === 'kandidat') {
+      const k = boardLookStaendeEl(akt, 'Kandidat');
+      if (k) box.append(k);
+    }
+    if (ab) {
+      const a2 = boardLookStaendeEl(ab, akt && akt.id !== ab.id ? 'Abgenommen (älter)' : 'Abgenommen');
+      if (a2) box.append(a2);
     }
     if (look.stufe === 'kandidat') {
       const b = boardEl('button', 'pb-btn primary pb-look-abnehmen', '✓ Look abnehmen …');
@@ -232,11 +294,14 @@ Object.assign(CodemanApp.prototype, {
     const marken = [];
     const ab = look.abnahme;
     const akt = look.aktuell;
-    if (ab && ab.bild === bildId) {
+    // An entry may hold several pictures (S2b): the mark goes to every one of them; an older line has its one `bild`.
+    const hat = (e) =>
+      !!e && ((Array.isArray(e.bilder) && e.bilder.some((x) => x.bild === bildId)) || e.bild === bildId);
+    if (hat(ab)) {
       const aktuell = akt && akt.id === ab.id;
       marken.push(['abgenommen', aktuell ? '✓ abgenommen' : 'abgenommen (älter)']);
     }
-    if (akt && akt.stufe === 'kandidat' && akt.bild === bildId) marken.push(['kandidat', 'Kandidat']);
+    if (akt && akt.stufe === 'kandidat' && hat(akt)) marken.push(['kandidat', 'Kandidat']);
     if (!marken.length) return null;
     const box = boardEl('span', 'pb-look-marken');
     for (const [klasse, text] of marken) box.append(boardEl('span', `pb-pill pb-look-marke ${klasse}`, text));

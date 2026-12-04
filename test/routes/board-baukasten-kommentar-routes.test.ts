@@ -230,7 +230,7 @@ describe('comments on block pages (routes)', () => {
       '/info',
       {
         felder: { licht: 'orange' },
-        refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie }],
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie, ohneStand: { grund: 'Testbild ohne Code' } }],
         teile: [{ name: 'Tunnel', zustand: 'ok', bild: kopie.id, m: 640 }],
       },
       asOther,
@@ -435,7 +435,7 @@ describe('comments on block pages (routes)', () => {
         '/info',
         {
           felder: { stand: 'x' },
-          refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie }],
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie, ohneStand: { grund: 'Testbild ohne Code' } }],
           teile: [{ name: 'Tunnel', zustand: 'ok', bild: kopie.id, m: 640 }],
         },
         asLead,

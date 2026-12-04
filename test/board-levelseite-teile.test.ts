@@ -125,6 +125,7 @@ describe('meilenstein-info with a place', () => {
       meilenstein: 'lv-07',
       projekt: 'neon',
       teile: ['A|ok|a.png|Satz|bildart=spiel|m=70-200', 'B|ok|a.png|Satz|m=300'],
+      ohneStand: 'Testbild ohne Code',
       ...files,
     });
     expect(code).toBe(0);

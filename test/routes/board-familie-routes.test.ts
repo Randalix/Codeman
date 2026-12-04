@@ -206,7 +206,7 @@ describe('families and the picture board (routes)', () => {
       });
       const kopie = up.json().data.kopie;
       id = kopie.id;
-      refs = [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie }];
+      refs = [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie, ohneStand: { grund: 'Testbild ohne Code' } }];
       teile = [{ name: bild.name, zustand: 'ok', bild: kopie.id, ...(bild.bildart ? { bildart: bild.bildart } : {}) }];
     }
     const r = await post(key, '/info', { felder, refs, ...(teile ? { teile } : {}) }, asOther);
@@ -331,8 +331,8 @@ describe('families and the picture board (routes)', () => {
         {
           felder: {},
           refs: [
-            { art: 'datei', host: 'albus', pfad: '/x/1.png', kopie: k1 },
-            { art: 'datei', host: 'albus', pfad: '/x/2.png', kopie: k2 },
+            { art: 'datei', host: 'albus', pfad: '/x/1.png', kopie: k1, ohneStand: { grund: 'Testbild ohne Code' } },
+            { art: 'datei', host: 'albus', pfad: '/x/2.png', kopie: k2, ohneStand: { grund: 'Testbild ohne Code' } },
           ],
           teile: [
             { name: 'Erst', zustand: 'ok', bild: k1.id, bildart: 'spiel' },

@@ -15,11 +15,28 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
-import { UUID_RE, textProblem } from '../../board/board-store.js';
+import {
+  UUID_RE,
+  normalizeBildStand,
+  normalizeOhneStand,
+  textProblem,
+  type BildStand,
+  type BoardRef,
+} from '../../board/board-store.js';
+import { standPflichtAn } from '../../board/board-stand-pflicht.js';
+import { loadBoardConfig } from '../../board/tw-source.js';
 import { namedKopie } from '../../board/board-ms-info.js';
 import { oneLine } from '../../board/board-comments.js';
 import { teileNeuesteZuerst } from '../../board/board-ms-kommentar.js';
-import { MAX_LOOK_TEXT, lookRueckgaengigErlaubt, type LookStand, type MsLookStore } from '../../board/board-ms-look.js';
+import {
+  MAX_KANDIDAT_BILDER,
+  MAX_LOOK_TEXT,
+  bilderVon,
+  lookRueckgaengigErlaubt,
+  type LookBild,
+  type LookStand,
+  type MsLookStore,
+} from '../../board/board-ms-look.js';
 import { seiteFuer, seiteHatLook, seiteLookFuer } from '../../board/board-seite.js';
 import type { MsInfoStore } from '../../board/board-ms-info.js';
 import type { PunktEmpfaenger, PunktMailerDeps } from '../../board/board-punkt-kommentar-mailer.js';
@@ -86,6 +103,42 @@ export interface LookGemeinsam {
   send: PunktMailerDeps['send'];
 }
 
+/** What the server says for a candidate picture without any state (CLI: the options are spelled there). */
+export const KANDIDAT_STAND_PFLICHT =
+  'ein Kandidat braucht für jedes Bild einen Stand: das Bild hat keinen gespeicherten, also --sha <stand>, --stand <bild-id>=<sha>, oder für Bilder ohne Code --ohne-stand "<Grund>" / --ohne-stand-fuer <bild-id>="<Grund>"';
+
+const sameSha = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
+
+/**
+ * The stored state of a picture of a point: the newest profile entry that holds the picture as a ref and gives it a state or a reason
+ * ("Stand vom Bild", uploaded then). Pure on the entries.
+ */
+function standVomBild(
+  entries: readonly { ts: string; refs: BoardRef[] }[],
+  id: string
+): { stand?: BildStand; ohneStand?: { grund: string }; at: string } | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    for (const r of entries[i].refs)
+      if (r.art === 'datei' && r.kopie?.id === id && (r.stand || r.ohneStand))
+        return { ...(r.stand ? { stand: r.stand } : { ohneStand: r.ohneStand }), at: entries[i].ts };
+  }
+  return null;
+}
+
+/** The nachgereicht form of a state handed in at the candidate: only what the agent's git said, never bound to the picture's bytes. */
+function nachgereicht(s: BildStand): BildStand {
+  return {
+    sha: s.sha,
+    branch: s.branch,
+    repo: s.repo,
+    devRef: s.devRef,
+    inDev: s.inDev,
+    geprueftAm: s.geprueftAm,
+    dirty: null,
+    quelle: 'nachgereicht',
+  };
+}
+
 export function registerBoardLookRoutes(
   app: FastifyInstance,
   ctx: SessionPort & EventPort,
@@ -124,6 +177,97 @@ export function registerBoardLookRoutes(
     return { bild: raw, bildName: teil?.name };
   };
 
+  /**
+   * The pictures of a candidate or an approval with the state of each (S2b).
+   *   Candidate: `bilder: [{bild, stand?, ohneStand?}]` (1 to MAX_KANDIDAT_BILDER) or the single `bild`. Every picture needs a state: the one stored
+   *   with it ("Stand vom Bild") or one handed in here (`nachgereicht`, for a picture older than S2b, NOT bound to its bytes); both must not
+   *   contradict (K18). With the switch `stand_pflicht` off a picture without any state is stored without one ("Stand fehlt").
+   *   Approval (Joe): ONE `bild`; the approval takes the newest candidate line that has this picture, as a whole, each picture with its state;
+   *   without such a line nothing is guessed.
+   */
+  const bilderPruefen = (
+    p: KommentarPunkt,
+    stufe: 'kandidat' | 'abgenommen',
+    body: { bild?: unknown; bilder?: unknown }
+  ): { bilder: LookBild[] } | { fehler: string } => {
+    if (stufe === 'abgenommen') {
+      const b = bildPruefen(p, body.bild);
+      if ('fehler' in b) return b;
+      const kand = [...looks.zeilen(p.projekt, p.key)]
+        .reverse()
+        .find((z) => z.art === 'look' && z.stufe === 'kandidat' && bilderVon(z).some((x) => x.bild === b.bild));
+      if (kand && kand.art === 'look') return { bilder: bilderVon(kand).map((x) => ({ ...x })) };
+      return { bilder: [{ bild: b.bild, ...(b.bildName ? { bildName: b.bildName } : {}) }] };
+    }
+    // `bild` beside `bilder` is the first picture again (the single field older readers know); anything else is a contradiction.
+    if (
+      body.bild !== undefined &&
+      body.bilder !== undefined &&
+      (!Array.isArray(body.bilder) || (body.bilder[0] as { bild?: unknown } | undefined)?.bild !== body.bild)
+    )
+      return { fehler: 'bild is the first picture of bilder (or send only one of them)' };
+    let eingabe: { bild: unknown; stand?: unknown; ohneStand?: unknown }[];
+    if (body.bilder !== undefined) {
+      if (!Array.isArray(body.bilder) || !body.bilder.length) return { fehler: 'bilder: a list of 1 or more pictures' };
+      eingabe = body.bilder as typeof eingabe;
+    } else eingabe = [{ bild: body.bild }];
+    if (eingabe.length > MAX_KANDIDAT_BILDER)
+      return { fehler: `bilder: at most ${MAX_KANDIDAT_BILDER} pictures per candidate (${eingabe.length} sent)` };
+    const entries = ms.read(p.projekt, p.key);
+    const pflicht = deps.standPflicht ? deps.standPflicht() : standPflichtAn(loadBoardConfig());
+    const out: LookBild[] = [];
+    for (const x of eingabe) {
+      if (!x || typeof x !== 'object') return { fehler: 'bilder: each picture is an object' };
+      const b = bildPruefen(p, x.bild);
+      if ('fehler' in b) return b;
+      if (out.some((o) => o.bild === b.bild)) return { fehler: 'bilder: the same picture twice' };
+      const name = (b.bildName ?? b.bild.slice(0, 8)).slice(0, 40);
+      let angabe: BildStand | undefined;
+      let ohne: { grund: string } | undefined;
+      if (x.stand !== undefined && x.ohneStand !== undefined)
+        return { fehler: `${name}: a picture has a state or the reason it has none, not both` };
+      if (x.stand !== undefined) {
+        const n = normalizeBildStand(x.stand);
+        if ('error' in n) return { fehler: `${name}: ${n.error}` };
+        angabe = n;
+      }
+      if (x.ohneStand !== undefined) {
+        const n = normalizeOhneStand(x.ohneStand);
+        if ('error' in n) return { fehler: `${name}: ${n.error}` };
+        ohne = n;
+      }
+      const alt = standVomBild(entries, b.bild);
+      const bi: LookBild = { bild: b.bild, ...(b.bildName ? { bildName: b.bildName } : {}) };
+      if (alt?.stand) {
+        if (ohne)
+          return {
+            fehler: `${name}: the picture has a state (${alt.stand.sha.slice(0, 7)}), the candidate says it has no code`,
+          };
+        if (angabe && !sameSha(alt.stand.sha, angabe.sha))
+          return {
+            fehler: `${name}: Widerspruch: das Bild hat den Stand ${alt.stand.sha.slice(0, 7)}, der Kandidat nennt ${angabe.sha.slice(0, 7)}`,
+          };
+        bi.stand = alt.stand;
+        bi.herkunft = { art: 'bild', at: alt.at };
+      } else if (alt?.ohneStand) {
+        if (angabe)
+          return {
+            fehler: `${name}: the picture says it has no code (${alt.ohneStand.grund}), the candidate gives a state`,
+          };
+        bi.ohneStand = alt.ohneStand;
+        bi.herkunft = { art: 'bild', at: alt.at };
+      } else if (angabe) {
+        bi.stand = nachgereicht(angabe);
+        bi.herkunft = { art: 'nachgereicht', at: '' };
+      } else if (ohne) {
+        bi.ohneStand = ohne;
+        bi.herkunft = { art: 'nachgereicht', at: '' };
+      } else if (pflicht) return { fehler: `${KANDIDAT_STAND_PFLICHT} (Bild: ${name})` };
+      out.push(bi);
+    }
+    return { bilder: out };
+  };
+
   const textPruefen = (raw: unknown): { text?: string } | { fehler: string } => {
     if (raw === undefined || raw === null || raw === '') return {};
     const why = textProblem(raw, MAX_LOOK_TEXT, 'text');
@@ -133,7 +277,7 @@ export function registerBoardLookRoutes(
   };
 
   app.post(`${base}/look`, async (req, reply) => {
-    const body = (req.body ?? {}) as { stufe?: unknown; bild?: unknown; text?: unknown };
+    const body = (req.body ?? {}) as { stufe?: unknown; bild?: unknown; bilder?: unknown; text?: unknown };
     const session = parentHeader(req);
     let from: string | undefined;
     if (session) {
@@ -166,14 +310,14 @@ export function registerBoardLookRoutes(
     } else if (body.stufe !== 'abgenommen')
       return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'stufe: from the board only abgenommen');
     const stufe = body.stufe as 'kandidat' | 'offen' | 'abgenommen';
-    let bild: { bild: string; bildName: string | undefined } | null = null;
+    let bilder: LookBild[] | null = null;
     if (stufe === 'offen') {
-      if (body.bild !== undefined && body.bild !== null)
+      if ((body.bild !== undefined && body.bild !== null) || (body.bilder !== undefined && body.bilder !== null))
         return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, 'stufe offen: no picture');
     } else {
-      const b = bildPruefen(p, body.bild);
-      if ('fehler' in b) return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, b.fehler);
-      bild = b;
+      const r = bilderPruefen(p, stufe, body);
+      if ('fehler' in r) return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, r.fehler);
+      bilder = r.bilder;
     }
     const t = textPruefen(body.text);
     if ('fehler' in t) return fehler(reply, 400, ApiErrorCode.INVALID_INPUT, t.fehler);
@@ -190,7 +334,13 @@ export function registerBoardLookRoutes(
         projekt: p.projekt,
         key: p.key,
         stufe,
-        ...(bild ? { bild: bild.bild, ...(bild.bildName ? { bildName: bild.bildName } : {}) } : {}),
+        ...(bilder
+          ? {
+              bild: bilder[0].bild,
+              ...(bilder[0].bildName ? { bildName: bilder[0].bildName } : {}),
+              bilder,
+            }
+          : {}),
         ...(t.text ? { text: t.text } : {}),
         autor: from ? { session: from, name: sessionName(from) } : { session: '', name: 'Joe' },
         joe: !from,

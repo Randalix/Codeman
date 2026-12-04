@@ -65,6 +65,7 @@ import {
   type BoardRef,
 } from './board/board-store.js';
 import { loeseBildStaende, type BildAngabe, type SidecarIo } from './board/board-bild-stand.js';
+import { MAX_KANDIDAT_BILDER } from './board/board-ms-look.js';
 import { ereignisStand } from './board/board-anfrage-stand.js';
 import type { CommitStand, GitRunner } from './board-git.js';
 import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
@@ -745,10 +746,12 @@ export const STAND_PFLICHT_HINWEIS =
  * sidecar, `--sha`, `--stand`, and for something without code `--ohne-stand` / `--ohne-stand-fuer`). The Abnahme keeps the old sentence in
  * it (STAND_PFLICHT_HINWEIS), so what it always said still stands.
  */
-export function standPflichtHinweis(verb: 'entscheidung' | 'abnahme', datei: string): string {
+export function standPflichtHinweis(verb: 'entscheidung' | 'abnahme' | 'meilenstein-info', datei: string): string {
   const name = datei.split('/').pop() || datei;
   const wege = `${name}: kein Stand. Ein Sidecar ${name}.stand.json, --stand ${name}=<sha>, --ohne-stand-fuer ${name}="<Grund>" gehen je Bild`;
   if (verb === 'abnahme') return `${STAND_PFLICHT_HINWEIS} (${wege})`;
+  if (verb === 'meilenstein-info')
+    return `board meilenstein-info braucht für jedes Bild einen Stand: --sha <stand> (git rev-parse --short HEAD in deinem Arbeitsbaum) oder, für Konzeptbilder ohne Code, --ohne-stand "<Grund>" (${wege})`;
   return `board entscheidung braucht für jedes Bild einen Stand: --sha <stand> (git rev-parse --short HEAD in deinem Arbeitsbaum) oder, für etwas ohne Code (Konzeptbilder, Pläne), --ohne-stand "<Grund>" (${wege})`;
 }
 
@@ -1132,6 +1135,10 @@ async function meilensteinZeigen(deps: AgentDeps, o: BoardMeilensteinInfoOptions
     o.spieltyp !== undefined ? '--spieltyp' : '',
     o.kapitel !== undefined ? '--kapitel' : '',
     o.interessant?.length ? '--interessant' : '',
+    o.sha !== undefined ? '--sha' : '',
+    o.ohneStand !== undefined ? '--ohne-stand' : '',
+    o.stand?.length ? '--stand' : '',
+    o.ohneStandFuer?.length ? '--ohne-stand-fuer' : '',
     o.trotzdem ? '--trotzdem' : '',
   ].filter(Boolean);
   if (schreibend.length)
@@ -1215,6 +1222,15 @@ export interface BoardMeilensteinInfoOptions {
   fileSize?: (p: string) => number;
   readFile?: (p: string) => Buffer;
   cwd?: string;
+  /** The state of the pictures (S2b, the same options and rules as `board abnahme`): global `--sha` / `--ohne-stand`, per picture `--stand` / `--ohne-stand-fuer`. */
+  sha?: string;
+  ohneStand?: string;
+  stand?: string[];
+  ohneStandFuer?: string[];
+  dev?: string;
+  git?: GitRunner;
+  now?: () => Date;
+  sidecar?: SidecarIo;
 }
 
 const MS_KEY_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -1296,6 +1312,27 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
   // The board takes at most 10 pictures per entry: refuse before anything is uploaded.
   if (files.length > 10)
     return failWith(deps, `höchstens 10 Bilder oder Videos je Eintrag (jetzt ${files.length})`, BOARD_EXIT.refused);
+  // The state of EACH picture (sidecar, --stand, --sha, --ohne-stand ...) before anything is uploaded or sent (S2b, N9 W1): required for every
+  // picture like in an approval (a sidecar error is always rc 2); the switch `stand_pflicht` off lifts only the requirement.
+  if (o.dev !== undefined && o.sha === undefined && !(o.stand ?? []).length)
+    return failWith(deps, '--dev needs --sha', RC_AUFRUF);
+  const st = await loeseBildStaende({
+    dateien: files,
+    sha: o.sha,
+    ohneStand: o.ohneStand,
+    stand: o.stand,
+    ohneStandFuer: o.ohneStandFuer,
+    dev: o.dev,
+    cwd: o.cwd ?? process.cwd(),
+    git: o.git,
+    now: o.now,
+    sidecar: o.sidecar,
+    readFile: o.readFile,
+    hinweis: (d) => standPflichtHinweis('meilenstein-info', d),
+    pflicht: standPflichtFrage(deps),
+  });
+  if ('error' in st) return failWith(deps, st.error, st.rc);
+  if (st.ohnePflicht) deps.io.err(palette.warn(`${GLYPH.warn} ${STAND_PFLICHT_AUS_ZEILE}`));
   const hatInfo = !!(Object.keys(felder).length || Object.keys(ausWiki).length || joe || files.length || teile.length);
   if (!hatInfo && !konzept)
     return failWith(
@@ -1342,7 +1379,7 @@ export async function agentBoardMeilensteinInfo(deps: AgentDeps, o: BoardMeilens
         st ? codeFor(st) : BOARD_EXIT.refused
       );
     }
-    refs.push({ art: 'datei', host, pfad: abs, kopie: c.kopie });
+    refs.push(bildRef(host, abs, c.kopie, st.angaben.get(abs)));
   }
   let res: Awaited<ReturnType<typeof deps.request>>;
   try {
@@ -2452,7 +2489,23 @@ export async function agentBoardPunktKommentar(
  */
 export async function agentBoardLook(
   deps: AgentDeps,
-  o: { key: string; stufe: string; text?: string; bild?: string; projekt?: string }
+  o: {
+    key: string;
+    stufe: string;
+    text?: string;
+    /** One picture id, or several (`--bild` repeated, up to MAX_KANDIDAT_BILDER). */
+    bild?: string | string[];
+    projekt?: string;
+    /** The state of the pictures (S2b, the options of `board abnahme`, here `<bild-id>` instead of `<datei>`): a picture that has its own stored state needs none. */
+    sha?: string;
+    ohneStand?: string;
+    stand?: string[];
+    ohneStandFuer?: string[];
+    dev?: string;
+    git?: GitRunner;
+    now?: () => Date;
+    cwd?: string;
+  }
 ): Promise<number> {
   const key = (o.key ?? '').trim().toLowerCase();
   if (!PUNKT_KEY_RE.test(key))
@@ -2465,15 +2518,57 @@ export async function agentBoardLook(
     );
   if (o.stufe !== 'kandidat' && o.stufe !== 'offen')
     return failWith(deps, `${o.stufe}: kandidat (Bild vorschlagen) oder offen (zurück auf offen)`, BOARD_EXIT.refused);
-  const bild = (o.bild ?? '').trim().toLowerCase();
-  if (o.stufe === 'kandidat' && !UUID_RE.test(bild))
+  const bilder = (Array.isArray(o.bild) ? o.bild : o.bild === undefined ? [] : [o.bild])
+    .map((b) => b.trim().toLowerCase())
+    .filter(Boolean);
+  if (o.stufe === 'kandidat' && !bilder.length)
     return failWith(
       deps,
       'kandidat: --bild <id> fehlt (die Id eines Bildes dieses Punkts, aus dem Steckbrief)',
       BOARD_EXIT.refused
     );
-  if (o.stufe === 'offen' && bild)
+  const schlecht = bilder.find((b) => !UUID_RE.test(b));
+  if (o.stufe === 'kandidat' && schlecht !== undefined)
+    return failWith(deps, `--bild ${schlecht.slice(0, 40)}: die Id eines Bildes dieses Punkts`, BOARD_EXIT.refused);
+  if (o.stufe === 'kandidat' && bilder.length > MAX_KANDIDAT_BILDER)
+    return failWith(deps, `höchstens ${MAX_KANDIDAT_BILDER} Bilder je Kandidat (jetzt ${bilder.length})`, RC_AUFRUF);
+  if (o.stufe === 'kandidat' && new Set(bilder).size !== bilder.length)
+    return failWith(deps, '--bild: dasselbe Bild zweimal', RC_AUFRUF);
+  if (o.stufe === 'offen' && bilder.length)
     return failWith(deps, 'offen: ohne --bild (es gibt dann kein Kandidatenbild)', BOARD_EXIT.refused);
+  const standOpts =
+    o.sha !== undefined ||
+    o.ohneStand !== undefined ||
+    o.stand?.length ||
+    o.ohneStandFuer?.length ||
+    o.dev !== undefined;
+  if (o.stufe === 'offen' && standOpts)
+    return failWith(deps, 'offen: ohne --sha, --stand und --ohne-stand (es gibt kein Bild)', RC_AUFRUF);
+  if (o.dev !== undefined && o.sha === undefined && !(o.stand ?? []).length)
+    return failWith(deps, '--dev needs --sha', RC_AUFRUF);
+  // The state of each picture handed in at the candidate: a picture that has its own stored state (from its upload) needs none, and the
+  // server has the last word on it (a picture without any, and a contradiction, are its 400). Nothing is read from a file here.
+  let angaben = new Map<string, BildAngabe>();
+  const cwd = o.cwd ?? process.cwd();
+  const pfade = bilder.map((b) => resolvePath(cwd, b));
+  if (o.stufe === 'kandidat') {
+    const st = await loeseBildStaende({
+      dateien: pfade,
+      sha: o.sha,
+      ohneStand: o.ohneStand,
+      stand: o.stand,
+      ohneStandFuer: o.ohneStandFuer,
+      dev: o.dev,
+      cwd,
+      git: o.git,
+      now: o.now,
+      sidecar: { lies: () => ({ art: 'keins' }) },
+      hinweis: (d) => d,
+      pflicht: async () => false,
+    });
+    if ('error' in st) return failWith(deps, st.error, st.rc);
+    angaben = st.angaben;
+  }
   const text = (o.text ?? '').trim();
   if (text.length > 300 || /[\r\n]/.test(text))
     return failWith(deps, 'Der Satz: eine Zeile, höchstens 300 Zeichen', BOARD_EXIT.refused);
@@ -2482,13 +2577,19 @@ export async function agentBoardLook(
   const r = await deps.request(deps.ctx, {
     method: 'POST',
     path: `/api/board/projekt/${encodeURIComponent(pr.projekt)}/meilenstein/${encodeURIComponent(key)}/look`,
-    body: { stufe: o.stufe, ...(o.stufe === 'kandidat' ? { bild } : {}), ...(text ? { text } : {}) },
+    body: {
+      stufe: o.stufe,
+      ...(o.stufe === 'kandidat'
+        ? { bild: bilder[0], bilder: bilder.map((b, i) => ({ bild: b, ...(angaben.get(pfade[i]) ?? {}) })) }
+        : {}),
+      ...(text ? { text } : {}),
+    },
   });
   if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
   if (deps.json) deps.io.out(JSON.stringify(r.json.data));
   else
     deps.io.out(
-      `${GLYPH.ok} ${key}: Look ${o.stufe === 'kandidat' ? 'Kandidat vorgeschlagen' : 'wieder offen'} (${pr.projekt})`
+      `${GLYPH.ok} ${key}: Look ${o.stufe === 'kandidat' ? `Kandidat vorgeschlagen${bilder.length > 1 ? ` (${bilder.length} Bilder)` : ''}` : 'wieder offen'} (${pr.projekt})`
     );
   return BOARD_EXIT.ok;
 }
@@ -4354,6 +4455,25 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       "Level concept: one highlight, e.g. 'Satz|bild=<Kopie-Id>|m=600' (repeat, up to 6; the keys only at the end, first bild= then m=; m is metres on the route; the whole list is replaced; '' alone empties it)",
       (v: string, prev: string[] = []) => [...prev, v]
     )
+    .option(
+      '--sha <hex>',
+      'The state of the pictures: 7-40 hex characters (git rev-parse --short HEAD in your working tree); REQUIRED for every picture without a sidecar (<datei>.stand.json) or --ohne-stand. A picture WITH a sidecar needs none: its sidecar is its state, and --sha must agree with it'
+    )
+    .option(
+      '--ohne-stand <grund>',
+      'For pictures without code (concept pictures, plans) INSTEAD of --sha: why there is no state, one line, 1-200 characters. Excludes --sha'
+    )
+    .option(
+      '--stand <datei=sha>',
+      'The state of ONE picture without a sidecar: <datei>=<7-40 hex> (repeatable; <datei> as given to --datei or --teil)',
+      collect
+    )
+    .option(
+      '--ohne-stand-fuer <datei=grund>',
+      'ONE picture has no code: <datei>=<Grund> (repeatable; not for a picture with a sidecar)',
+      collect
+    )
+    .option('--dev <ref>', 'The ref "in dev" is judged against (default: origin/dev, else dev); needs --sha')
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option(
       '--zeige',
@@ -4374,12 +4494,22 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           kapitel?: string;
           interessant?: string[];
           teil?: string[];
+          sha?: string;
+          ohneStand?: string;
+          stand?: string[];
+          ohneStandFuer?: string[];
+          dev?: string;
           trotzdem?: boolean;
           json?: boolean;
         }
       ) =>
         run(Boolean(opts.json), (deps) =>
           agentBoardMeilensteinInfo(deps, {
+            sha: opts.sha,
+            ohneStand: opts.ohneStand,
+            stand: opts.stand,
+            ohneStandFuer: opts.ohneStandFuer,
+            dev: opts.dev,
             meilenstein,
             projekt: opts.projekt,
             felder: opts.feld,
@@ -4951,25 +5081,64 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .description(
       'Look stage of a point (only where its page shows one): "kandidat" puts a picture of the point up for Joe (--bild required), "offen" sets it back to open. Only Joe approves, in the board'
     )
-    .option('--bild <id>', 'The id of one picture of the point (for kandidat)')
+    .option(
+      '--bild <id>',
+      `The id of a picture of the point (for kandidat; repeat for up to ${MAX_KANDIDAT_BILDER} pictures, each with its own state)`,
+      collect
+    )
+    .option(
+      '--sha <hex>',
+      'The state of the pictures that have none stored: 7-40 hex characters (git rev-parse --short HEAD). A picture uploaded with a state keeps it; a different one is refused'
+    )
+    .option('--ohne-stand <grund>', 'For pictures without code: why there is no state. Excludes --sha')
+    .option('--stand <bild-id=sha>', 'The state of ONE picture: <bild-id>=<7-40 hex> (repeatable)', collect)
+    .option('--ohne-stand-fuer <bild-id=grund>', 'ONE picture has no code: <bild-id>=<Grund> (repeatable)', collect)
+    .option('--dev <ref>', 'The ref "in dev" is judged against (default: origin/dev, else dev); needs --sha')
     .option('--projekt <projekt>', 'Project of board.json (default: the standard project)')
     .option('--json', 'Machine-readable output')
-    .action((key: string, stufe: string, satz: string[], opts: { bild?: string; projekt?: string; json?: boolean }) => {
-      // The approval is Joe's click in the browser, never a CLI verb: refused here, like `board abnehmen`, before any
-      // handler runs and without a request (the server refuses `abgenommen` on this way in as well).
-      if (stufe !== 'kandidat' && stufe !== 'offen') {
-        console.error(
-          palette.err(
-            `${GLYPH.fail} look ${stufe}: ${stufe === 'abgenommen' ? "the approval is Joe's click in the browser, never a CLI verb (you set 'kandidat' with a picture, or 'offen')" : "only 'kandidat' or 'offen'"}`
-          )
+    .action(
+      (
+        key: string,
+        stufe: string,
+        satz: string[],
+        opts: {
+          bild?: string[];
+          projekt?: string;
+          json?: boolean;
+          sha?: string;
+          ohneStand?: string;
+          stand?: string[];
+          ohneStandFuer?: string[];
+          dev?: string;
+        }
+      ) => {
+        // The approval is Joe's click in the browser, never a CLI verb: refused here, like `board abnehmen`, before any
+        // handler runs and without a request (the server refuses `abgenommen` on this way in as well).
+        if (stufe !== 'kandidat' && stufe !== 'offen') {
+          console.error(
+            palette.err(
+              `${GLYPH.fail} look ${stufe}: ${stufe === 'abgenommen' ? "the approval is Joe's click in the browser, never a CLI verb (you set 'kandidat' with a picture, or 'offen')" : "only 'kandidat' or 'offen'"}`
+            )
+          );
+          process.exitCode = BOARD_EXIT.refused;
+          return;
+        }
+        return run(Boolean(opts.json), (deps) =>
+          agentBoardLook(deps, {
+            key,
+            stufe,
+            text: (satz ?? []).join(' '),
+            bild: opts.bild,
+            projekt: opts.projekt,
+            sha: opts.sha,
+            ohneStand: opts.ohneStand,
+            stand: opts.stand,
+            ohneStandFuer: opts.ohneStandFuer,
+            dev: opts.dev,
+          })
         );
-        process.exitCode = BOARD_EXIT.refused;
-        return;
       }
-      return run(Boolean(opts.json), (deps) =>
-        agentBoardLook(deps, { key, stufe, text: (satz ?? []).join(' '), bild: opts.bild, projekt: opts.projekt })
-      );
-    });
+    );
 
   board
     .command('wiki-auszug <punkt-key> <seite>')

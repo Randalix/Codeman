@@ -1367,6 +1367,7 @@ describe('agent board meilenstein-info', () => {
       joe: 'Fahr bitte einmal Level 6.',
       dateien: ['karte.png'],
       teile: ['L6|knapp|karte.png|Sperre noch offen'],
+      ohneStand: 'Testbild ohne Code',
       ...files,
     });
     expect(code).toBe(0);
@@ -1379,7 +1380,15 @@ describe('agent board meilenstein-info', () => {
     expect(x.calls[2].body).toEqual({
       felder: { strecke: 'Hafen bis Brücke', verkehr: '' },
       joe: 'Fahr bitte einmal Level 6.',
-      refs: [{ art: 'datei', host: 'albus', pfad: '/work/karte.png', kopie: { ...KOPIE, id } }],
+      refs: [
+        {
+          art: 'datei',
+          host: 'albus',
+          pfad: '/work/karte.png',
+          kopie: { ...KOPIE, id },
+          ohneStand: { grund: 'Testbild ohne Code' },
+        },
+      ],
       teile: [{ name: 'L6', zustand: 'knapp', bild: id, text: 'Sperre noch offen' }],
     });
     expect(x.out[0]).toBe(
@@ -1489,7 +1498,13 @@ describe('agent board meilenstein-info', () => {
   it('an unknown milestone or a refused entry takes the copies back', async () => {
     const x = routed({ status: 404, json: { success: false, error: 'no milestone', errorCode: 'NOT_FOUND' } });
     expect(
-      await agentBoardMeilensteinInfo(x.d, { meilenstein: 'lv-99', projekt: 'neon', dateien: ['a.png'], ...files })
+      await agentBoardMeilensteinInfo(x.d, {
+        meilenstein: 'lv-99',
+        projekt: 'neon',
+        dateien: ['a.png'],
+        ohneStand: 'Testbild ohne Code',
+        ...files,
+      })
     ).toBe(BOARD_EXIT.unknown);
     expect(x.calls.map((c) => c.method)).toEqual(['POST', 'POST', 'DELETE']);
     expect(x.calls[2].path).toBe(`/api/board/projekt/neon/meilenstein/lv-99/kopie/c1${KOPIE.id.slice(2)}`);
@@ -1506,13 +1521,25 @@ describe('agent board meilenstein-info', () => {
       return req(ctx, o);
     };
     await expect(
-      agentBoardMeilensteinInfo(x.d, { meilenstein: 'lv-06', projekt: 'neon', dateien: ['a.png'], ...files })
+      agentBoardMeilensteinInfo(x.d, {
+        meilenstein: 'lv-06',
+        projekt: 'neon',
+        dateien: ['a.png'],
+        ohneStand: 'Testbild ohne Code',
+        ...files,
+      })
     ).rejects.toThrow('ECONNREFUSED');
     expect(x.calls.map((c) => c.method)).toEqual(['POST', 'POST', 'DELETE']);
     const y = routed();
     const many = Array.from({ length: 11 }, (_, i) => `b${i}.png`);
     expect(
-      await agentBoardMeilensteinInfo(y.d, { meilenstein: 'lv-06', projekt: 'neon', dateien: many, ...files })
+      await agentBoardMeilensteinInfo(y.d, {
+        meilenstein: 'lv-06',
+        projekt: 'neon',
+        dateien: many,
+        ohneStand: 'Testbild ohne Code',
+        ...files,
+      })
     ).toBe(BOARD_EXIT.refused);
     expect(y.calls).toHaveLength(0);
   });
@@ -1532,6 +1559,11 @@ describe('agent board meilenstein-info', () => {
       '--spieltyp',
       '--kapitel',
       '--interessant',
+      '--sha',
+      '--ohne-stand',
+      '--stand',
+      '--ohne-stand-fuer',
+      '--dev',
       '--trotzdem',
       '--zeige',
       '--json',

@@ -139,7 +139,13 @@ describe('milestone profiles (routes)', () => {
       headers: { ...headers, 'content-type': m.contentType },
     });
   };
-  const ref = (kopie: unknown) => ({ art: 'datei', host: 'albus', pfad: '/x/karte.png', kopie });
+  const ref = (kopie: unknown) => ({
+    art: 'datei',
+    host: 'albus',
+    pfad: '/x/karte.png',
+    kopie,
+    ohneStand: { grund: 'Testbild ohne Code' },
+  });
 
   it('reads board.json: area fields, parts (unique, no |), concept', () => {
     const p = loadProjects(CFG).list[0];

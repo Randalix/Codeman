@@ -400,7 +400,11 @@ export interface BildStand extends AnfrageCommit {
   patch_sha256?: string;
   /** sha256 of the picture or video file as the sidecar says; the server checks it against the stored copy. */
   bild_sha256?: string;
-  quelle: 'sidecar' | 'git';
+  /**
+   * `nachgereicht` only on a look line (S2b, N9): the state was given at the candidate for an old picture that had none, from the agent's git, NOT bound to
+   * the picture's bytes (no `bild_sha256`); weaker than a sidecar, and shown so.
+   */
+  quelle: 'sidecar' | 'git' | 'nachgereicht';
   /** Every other key of the sidecar, unchanged. */
   extra?: Record<string, Skalar>;
 }
@@ -453,7 +457,7 @@ export function normalizeBildExtra(
 }
 
 /** The state of one picture, strictly (a refusal names the field). Unknown keys are refused too: a misspelling is never lost. */
-export function normalizeBildStand(raw: unknown): BildStand | { error: string } {
+export function normalizeBildStand(raw: unknown, opts?: { nachgereicht?: boolean }): BildStand | { error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'stand must be an object' };
   const r = raw as Record<string, unknown>;
   const KEYS = [
@@ -471,7 +475,10 @@ export function normalizeBildStand(raw: unknown): BildStand | { error: string } 
     'extra',
   ];
   for (const k of Object.keys(r)) if (!KEYS.includes(k)) return { error: `stand: unknown field "${k.slice(0, 40)}"` };
-  if (r.quelle !== 'sidecar' && r.quelle !== 'git') return { error: "stand.quelle: 'sidecar' or 'git'" };
+  if (r.quelle !== 'sidecar' && r.quelle !== 'git' && !(opts?.nachgereicht && r.quelle === 'nachgereicht'))
+    return { error: "stand.quelle: 'sidecar' or 'git'" };
+  if (r.quelle === 'nachgereicht' && (r.bild_sha256 !== undefined || r.head_sha !== undefined || r.dirty !== null))
+    return { error: 'stand.quelle nachgereicht: no bild_sha256, no head_sha, dirty null' };
   if (r.dirty !== null && typeof r.dirty !== 'boolean') return { error: 'stand.dirty: true, false or null' };
   // The state of a PICTURE has its own, wider limits for branch and repo (the platform's text limit, MAX_BILD_TEXT); `normalizeCommit` (120 / 80)
   // stays the rule of the request's own `commit` and of the `--sha` way. A value is never trimmed: a space at the edge is refused (K30).
@@ -671,6 +678,9 @@ export interface BoardTeil {
   m?: number;
   m_bis?: number;
   bildart?: Bildart;
+  /** The state of this part's picture, copied by the SERVER from the picture's ref (S2b); never taken from a client. */
+  stand?: BildStand;
+  ohneStand?: { grund: string };
 }
 
 /** A metre as sent: finite, 0…MAX_TEIL_METER, rounded to 0.1; null when it is none. */
@@ -679,8 +689,21 @@ function meterWert(v: unknown): number | null {
   return Math.round(v * 10) / 10;
 }
 
+/** The state a stored part carries (written by the server from its picture's ref); what does not parse is left out, never an error. */
+function teilStand(x: Record<string, unknown>): Pick<BoardTeil, 'stand' | 'ohneStand'> {
+  if (x.stand !== undefined) {
+    const n = normalizeBildStand(x.stand);
+    if (!('error' in n)) return { stand: n };
+  }
+  if (x.ohneStand !== undefined) {
+    const o = normalizeOhneStand(x.ohneStand);
+    if (!('error' in o)) return { ohneStand: o };
+  }
+  return {};
+}
+
 /** Parts as sent; `bild` must name one of the entry's copies (checked by the route). */
-export function normalizeTeile(raw: unknown): BoardTeil[] | { error: string } {
+export function normalizeTeile(raw: unknown, opts?: { mitStand?: boolean }): BoardTeil[] | { error: string } {
   if (!Array.isArray(raw) || raw.length > MAX_TEILE) return { error: `teile: up to ${MAX_TEILE}` };
   const out: BoardTeil[] = [];
   for (const t of raw) {
@@ -719,6 +742,7 @@ export function normalizeTeile(raw: unknown): BoardTeil[] | { error: string } {
       ...(m !== undefined ? { m } : {}),
       ...(mBis !== undefined ? { m_bis: mBis } : {}),
       ...(x.bildart !== undefined ? { bildart: x.bildart as Bildart } : {}),
+      ...(opts?.mitStand ? teilStand(x) : {}),
     });
   }
   return out;

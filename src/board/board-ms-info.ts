@@ -697,14 +697,15 @@ function buildEntry(
   if (!Array.isArray(rawRefs) || rawRefs.length > MAX_REFS) return { error: `at most ${MAX_REFS} refs` };
   const refs: BoardRef[] = [];
   for (const r of rawRefs) {
-    const n = normalizeRef(r);
+    // Writing: the picture's own state is strict (a malformed one is refused); reading keeps what parses (an older line has none).
+    const n = normalizeRef(r, gelesen ? 'lesen' : 'strikt');
     if ('error' in n) return n;
     if (n.art !== 'datei' || !n.kopie) return { error: 'a milestone ref must be a copied picture or video' };
     refs.push(n);
   }
   let teile: BoardTeil[] | undefined;
   if (input.teile !== undefined) {
-    const t = normalizeTeile(input.teile);
+    const t = normalizeTeile(input.teile, { mitStand: true });
     if ('error' in t) return t;
     const named = refs.map((r) => (r.art === 'datei' ? r.kopie?.id : undefined));
     if (t.some((x) => x.bild && !named.includes(x.bild))) return { error: 'teil.bild must be a copy this entry names' };

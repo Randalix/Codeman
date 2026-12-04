@@ -243,7 +243,7 @@ describe('level comments (routes)', () => {
         '/info',
         {
           felder: { stand: 'x' },
-          refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie }],
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie, ohneStand: { grund: 'Testbild ohne Code' } }],
           teile: [{ name: 'Tunnel', zustand: 'ok', bild: kopie.id, m: 640 }],
         },
         asLead
@@ -619,7 +619,7 @@ describe('level comments (routes)', () => {
         '/info',
         {
           felder: { stand: 'x' },
-          refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie }],
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie, ohneStand: { grund: 'Testbild ohne Code' } }],
           teile: [{ name: 'Tunnel', zustand: 'ok', bild: kopie.id, m: 640, m_bis: 700 }],
         },
         asLead,

@@ -18,16 +18,45 @@
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { BoardInputError, UUID_RE, textProblem, type BoardAuthor } from './board-store.js';
+import {
+  BoardInputError,
+  UUID_RE,
+  normalizeBildStand,
+  normalizeOhneStand,
+  textProblem,
+  type BildStand,
+  type BoardAuthor,
+} from './board-store.js';
 
 export const LOOK_STUFEN = ['offen', 'kandidat', 'abgenommen'] as const;
 export type LookStufe = (typeof LOOK_STUFEN)[number];
 
 export const MAX_LOOK_TEXT = 300;
+/**
+ * At most this many pictures per candidate (Joe's choice d03a652f: up to 8, each with its own state). The ONE constant: the CLI and the server
+ * both read it, and the line's `bilder` is a list from the start (Nachtrag 8), the single field `bild` staying the FIRST picture for older readers.
+ */
+export const MAX_KANDIDAT_BILDER = 8;
 /** At most this many look lines per point (a stage changes rarely; a full file is an error, never a silent drop). */
 export const MAX_LOOK_ZEILEN = 300;
 /** Joe may take an approval back until somebody reacted, but at most this long (§14). */
 export const LOOK_RUECKGAENGIG_MS = 24 * 3_600_000;
+
+/** Where the state of a candidate's picture came from (K19): the picture itself (uploaded then) or handed in at the candidate (for an old picture). */
+export interface LookHerkunft {
+  art: 'bild' | 'nachgereicht';
+  /** `bild`: when the picture was uploaded; `nachgereicht`: the day of the candidate. */
+  at: string;
+}
+
+/** One picture of a candidate with ITS state (a field of its own, never in the sentence): the state, or why it has no code, or neither ("Stand fehlt"). */
+export interface LookBild {
+  bild: string;
+  bildName?: string;
+  stand?: BildStand;
+  ohneStand?: { grund: string };
+  herkunft?: LookHerkunft;
+}
 
 export interface MsLookZeile {
   v: 1;
@@ -41,6 +70,8 @@ export interface MsLookZeile {
   bild?: string;
   /** The picture's name at the time (the part's name), for the day the picture is no longer in the current set (K2). */
   bildName?: string;
+  /** The pictures of the candidate or the approval, the first one is `bild` (always written from S2b on; an older line has none). */
+  bilder?: LookBild[];
   text?: string;
   autor: BoardAuthor;
   /** Joe's own line (the browser's approval); a lead's line is not. */
@@ -79,6 +110,8 @@ export interface LookEintrag {
   stufe: LookStufe;
   bild?: string;
   bildName?: string;
+  /** All pictures with their states; built from `bild` for an older line (then without a state: "Stand fehlt"). */
+  bilder: LookBild[];
   text?: string;
   at: string;
   autor: string;
@@ -103,6 +136,32 @@ function autorOf(raw: unknown): BoardAuthor | null {
   if (!isObj(raw) || typeof raw.session !== 'string' || typeof raw.name !== 'string') return null;
   if (raw.session.length > 80 || raw.name.length > 120) return null;
   return { session: raw.session, name: raw.name };
+}
+
+/** The `bilder` of a stored line, or undefined when it is missing, malformed or does not start with the line's own `bild` (then the old fields stand alone). */
+function leseBilder(raw: unknown, erstes: string | undefined): LookBild[] | undefined {
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_KANDIDAT_BILDER) return undefined;
+  const out: LookBild[] = [];
+  for (const x of raw) {
+    if (!isObj(x) || typeof x.bild !== 'string' || !UUID_RE.test(x.bild)) return undefined;
+    if (out.some((o) => o.bild === x.bild)) return undefined;
+    const b: LookBild = { bild: x.bild };
+    if (typeof x.bildName === 'string' && x.bildName.trim()) b.bildName = x.bildName.slice(0, 200);
+    if (x.stand !== undefined) {
+      const n = normalizeBildStand(x.stand, { nachgereicht: true });
+      if (!('error' in n)) b.stand = n;
+    }
+    if (x.ohneStand !== undefined && !b.stand) {
+      const o = normalizeOhneStand(x.ohneStand);
+      if (!('error' in o)) b.ohneStand = o;
+    }
+    if (isObj(x.herkunft) && (x.herkunft.art === 'bild' || x.herkunft.art === 'nachgereicht')) {
+      const at = x.herkunft.at;
+      if (typeof at === 'string' && !Number.isNaN(Date.parse(at))) b.herkunft = { art: x.herkunft.art, at };
+    }
+    out.push(b);
+  }
+  return out[0].bild === erstes ? out : undefined;
 }
 
 /** One stored line of the three look kinds, or null (anything else belongs to the other readers). */
@@ -133,6 +192,8 @@ export function parseLookZeile(line: string, projekt: string, key: string): Look
     if (typeof raw.bildName === 'string' && raw.bildName.trim()) z.bildName = raw.bildName.slice(0, 200);
     if (typeof raw.text === 'string' && raw.text.trim() && raw.text.length <= MAX_LOOK_TEXT) z.text = raw.text;
     if (raw.joe === true) z.joe = true;
+    const bl = leseBilder(raw.bilder, z.bild);
+    if (bl) z.bilder = bl;
     // A candidate or an approval without a picture is not one.
     if (z.stufe !== 'offen' && !z.bild) return null;
     return z;
@@ -159,11 +220,16 @@ export function parseLookZeile(line: string, projekt: string, key: string): Look
   return g;
 }
 
+/** The pictures of a line: its `bilder`, or the one `bild` of an older line without a state. */
+export const bilderVon = (z: MsLookZeile): LookBild[] =>
+  z.bilder ?? (z.bild ? [{ bild: z.bild, ...(z.bildName ? { bildName: z.bildName } : {}) }] : []);
+
 const eintrag = (z: MsLookZeile): LookEintrag => ({
   id: z.id,
   stufe: z.stufe,
   ...(z.bild ? { bild: z.bild } : {}),
   ...(z.bildName ? { bildName: z.bildName } : {}),
+  bilder: bilderVon(z),
   ...(z.text ? { text: z.text } : {}),
   at: z.ts,
   autor: z.autor.name,
@@ -296,6 +362,8 @@ export class MsLookStore {
     stufe: LookStufe;
     bild?: string;
     bildName?: string;
+    /** From S2b on every candidate and approval is written with its pictures (1 to MAX_KANDIDAT_BILDER); the first one is `bild`. */
+    bilder?: LookBild[];
     text?: string;
     autor: BoardAuthor;
     joe: boolean;
@@ -306,17 +374,26 @@ export class MsLookStore {
       if (/[\r\n]/.test(input.text)) throw new BoardInputError('text must be one line');
     }
     if (input.stufe !== 'offen' && !input.bild) throw new BoardInputError('a candidate or an approval needs a picture');
+    if (input.bilder && (input.bilder.length < 1 || input.bilder.length > MAX_KANDIDAT_BILDER))
+      throw new BoardInputError(`a candidate has 1 to ${MAX_KANDIDAT_BILDER} pictures`);
     const text = input.text?.trim();
+    const ts = this.now().toISOString();
+    const bilder = input.bilder?.map((b) =>
+      b.herkunft?.art === 'nachgereicht' && !b.herkunft.at
+        ? { ...b, herkunft: { art: 'nachgereicht' as const, at: ts } }
+        : b
+    );
     const z: MsLookZeile = {
       v: 1,
       art: 'look',
       id: randomUUID(),
-      ts: this.now().toISOString(),
+      ts,
       projekt: input.projekt,
       key: input.key,
       stufe: input.stufe,
       ...(input.bild ? { bild: input.bild } : {}),
       ...(input.bild && input.bildName ? { bildName: input.bildName.slice(0, 200) } : {}),
+      ...(bilder ? { bilder } : {}),
       ...(text ? { text } : {}),
       autor: { session: input.autor.session, name: input.autor.name.slice(0, 120) },
       ...(input.joe ? { joe: true } : {}),

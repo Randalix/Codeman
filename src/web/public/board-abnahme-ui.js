@@ -117,27 +117,43 @@ Object.assign(CodemanApp.prototype, {
       boardUrl(
         `/api/board/projekt/${encodeURIComponent(projekt)}/meilenstein/${encodeURIComponent(c.key)}/kopie/${encodeURIComponent(id)}`
       );
-    if (c.bild) {
-      const knopf = boardEl('button', 'pb-abn-bild');
-      knopf.type = 'button';
-      knopf.title = 'Bild groß';
-      const img = boardEl('img', 'pb-abn-img');
-      img.alt = '';
-      img.setAttribute('loading', 'lazy');
-      img.src = bildUrl(c.bild);
-      knopf.append(img);
-      knopf.onclick = () =>
-        this._boardOpenLightbox?.(
-          [{ kind: 'bild', src: bildUrl(c.bild), name: `${zeile.auto.name} · ${c.pruefpunkt}`, title: '' }],
-          0
-        );
-      td.append(knopf);
+    // The entry the cell shows (Joe's approval or the candidate) may hold several pictures (S2b, up to 8): every one is shown, the first one first.
+    const gezeigt = c.zeigt === 'abgenommen' ? c.abnahme : c.zeigt === 'kandidat' ? c.aktuell : null;
+    const ids =
+      gezeigt && Array.isArray(gezeigt.bilder) && gezeigt.bilder.length > 1
+        ? gezeigt.bilder.map((x) => x.bild)
+        : c.bild
+          ? [c.bild]
+          : [];
+    if (ids.length) {
+      const gross = ids.map((id) => ({
+        kind: 'bild',
+        src: bildUrl(id),
+        name: `${zeile.auto.name} · ${c.pruefpunkt}`,
+        title: '',
+      }));
+      ids.forEach((id, i) => {
+        const knopf = boardEl('button', 'pb-abn-bild');
+        knopf.type = 'button';
+        knopf.title = 'Bild groß';
+        const img = boardEl('img', 'pb-abn-img');
+        img.alt = '';
+        img.setAttribute('loading', 'lazy');
+        img.src = bildUrl(id);
+        knopf.append(img);
+        knopf.onclick = () => this._boardOpenLightbox?.(ids.length > 1 ? gross : [gross[0]], ids.length > 1 ? i : 0);
+        td.append(knopf);
+      });
     } else td.append(boardEl('span', 'pb-abn-kein-bild', 'noch kein Bild'));
     const kopf = boardEl('div', 'pb-abn-kopf');
     kopf.append(boardEl('span', `pb-pill pb-abn-pille ${c.zeigt}`, BOARD_ABN_STAND[c.zeigt] ?? c.zeigt));
     const tag = boardAbnahmeTag(c.datum);
     if (tag) kopf.append(boardEl('span', 'pb-abn-datum', tag));
     td.append(kopf);
+    // The state of every picture of what the cell shows (a field of its own; a picture without one says "Stand fehlt").
+    const staende =
+      gezeigt && typeof boardLookStaendeEl === 'function' ? boardLookStaendeEl(gezeigt, 'Stand der Bilder') : null;
+    if (staende) td.append(staende);
     if (c.neuerKandidat)
       td.append(boardEl('span', 'pb-abn-neu', `neuer Kandidat vom ${boardAbnahmeTag(c.neuerKandidat.at)}`));
     // The existing look: a candidate is approved by Joe (second tap confirms), an approval is taken back while the server allows it.

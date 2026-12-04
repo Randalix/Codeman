@@ -185,7 +185,7 @@ describe('look stage (routes)', () => {
       '/info',
       {
         felder: {},
-        refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie }],
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/b.png', kopie, ohneStand: { grund: 'Testbild ohne Code' } }],
         teile: [{ name, zustand: 'ok', bild: kopie.id }],
       },
       asOther,

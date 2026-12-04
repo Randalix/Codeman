@@ -26,7 +26,7 @@ import {
   statSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import type { EventPort, SessionPort } from '../ports/index.js';
@@ -51,6 +51,9 @@ import type { StrasseDienst } from './board-strasse-dienst.js';
 import type { ArbeitDienst } from './board-arbeit-dienst.js';
 import { MsPending } from '../../board/board-ms-pending.js';
 import { jargonIn } from '../../board/joe-text.js';
+import { pruefeBildStaende } from '../../board/board-bild-stand-pruefung.js';
+import { standPflichtAn } from '../../board/board-stand-pflicht.js';
+import { loadBoardConfig } from '../../board/tw-source.js';
 import { konzeptDaten, registerBoardKonzeptRoutes } from './board-ms-konzept-routes.js';
 import { sendFileBody } from './file-routes.js';
 import { BOARD_UPDATED_EVENT, storeError, type BoardRouteDeps } from './board-routes.js';
@@ -60,6 +63,20 @@ const sichtbar = (t: string): string =>
   parseTextLinks(t)
     .teile.map((x) => (typeof x === 'string' ? x : x.wort))
     .join('');
+
+/** What the server says for a point's picture without a state (the CLI spells the same options). */
+export const MS_BILD_STAND_PFLICHT =
+  'jedes Bild braucht einen Stand: ein Sidecar (<bild>.stand.json), --sha <stand>, --stand <datei>=<sha>, oder für Konzeptbilder --ohne-stand "<Grund>" / --ohne-stand-fuer <datei>="<Grund>"';
+
+/** sha256 of a stored copy (the bytes as uploaded); null when it cannot be read. */
+const kopieHash = (pfad: string): Promise<string | null> =>
+  new Promise((resolve) => {
+    const h = createHash('sha256');
+    const st = createReadStream(pfad);
+    st.on('data', (c) => h.update(c));
+    st.on('end', () => resolve(h.digest('hex')));
+    st.on('error', () => resolve(null));
+  });
 
 export function registerBoardMsRoutes(
   app: FastifyInstance,
@@ -265,6 +282,34 @@ export function registerBoardMsRoutes(
       }
       named.push(kk.id as string);
     }
+    // S2b (N7 / N9 W1): EVERY picture of a point has its own state (a sidecar's, `--sha`, `--stand`) or says why it has none, as in an approval;
+    // the switch `stand_pflicht` off lifts only the requirement. A state that is sent is always checked, its `bild_sha256` against the stored copy (K17).
+    const pruefung = pruefeBildStaende({
+      refs,
+      verb: 'abnahme',
+      pflichtFehler: MS_BILD_STAND_PFLICHT,
+      pflicht: deps.standPflicht ? deps.standPflicht() : standPflichtAn(loadBoardConfig()),
+    });
+    if ('error' in pruefung) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, pruefung.error);
+    }
+    for (const r of pruefung.refs) {
+      if (r.art !== 'datei' || !r.kopie || !r.stand?.bild_sha256) continue;
+      if ((await kopieHash(ms.kopiePath(k.projekt, k.key, r.kopie.id))) !== r.stand.bild_sha256) {
+        reply.code(400);
+        return createErrorResponse(
+          ApiErrorCode.INVALID_INPUT,
+          `Bild passt nicht zu seinem Stand (bild_sha256 weicht vom gespeicherten Bild ab): ${r.pfad.split('/').pop() || r.pfad}`
+        );
+      }
+    }
+    // The state of a part is the state of its picture, copied here (never taken from the client's part).
+    const teileMitStand = teile.map((t) => {
+      const r = t.bild ? pruefung.refs.find((x) => x.art === 'datei' && x.kopie?.id === t.bild) : undefined;
+      if (!r || r.art !== 'datei') return t;
+      return { ...t, ...(r.stand ? { stand: r.stand } : r.ohneStand ? { ohneStand: r.ohneStand } : {}) };
+    });
     if (!deps.take(from)) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
@@ -278,7 +323,7 @@ export function registerBoardMsRoutes(
         ...(quellen ? { quellen } : {}),
         ...(joe ? { joe } : {}),
         refs,
-        ...(body.teile !== undefined ? { teile: body.teile } : {}),
+        ...(body.teile !== undefined ? { teile: teileMitStand } : {}),
         ...(words.length ? { uebersteuert: words } : {}),
         autor: { session: from, name: session?.name ?? from.slice(0, 8) },
       });

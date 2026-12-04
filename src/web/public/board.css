@@ -6122,3 +6122,20 @@ button.pb-agent-knopf {
   width: auto;
   border: 1px solid var(--pb-rule);
 }
+
+/* S2b: the state of every picture of a look candidate and of Joe's approval, under the pills of the look line. */
+.pb-look-staende {
+  margin: 6px 0 0;
+  flex-basis: 100%;
+}
+.pb-look-staende-titel {
+  margin: 0 0 2px;
+  font-weight: 600;
+  color: var(--pb-ink-2);
+}
+.pb-look-bild-stand {
+  margin: 0 0 4px;
+}
+.pb-look-herkunft {
+  margin: 2px 0 0;
+}

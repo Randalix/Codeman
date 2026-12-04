@@ -241,7 +241,7 @@ function boardBildStandText(s) {
   if (s.dirty === true) teile.push(`nicht committet, Patch ${String(s.patch_sha256 || '').slice(0, 8)}`);
   else if (s.dirty === null) teile.push('Arbeitsbaum nicht geprüft');
   if (s.quelle === 'sidecar' && s.devRef === null && s.inDev === null) teile.push('in dev: ungeprüft');
-  else if (s.quelle === 'git')
+  else if (s.quelle === 'git' || s.quelle === 'nachgereicht')
     teile.push(`in dev: ${s.inDev === true ? 'ja' : s.inDev === false ? 'nein' : 'unbekannt'}`);
   return teile.join(' · ');
 }
