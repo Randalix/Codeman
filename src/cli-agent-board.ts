@@ -70,6 +70,7 @@ import {
 } from './board/board-store.js';
 import { loeseBildStaende, type BildAngabe, type SidecarIo } from './board/board-bild-stand.js';
 import { MAX_KANDIDAT_BILDER } from './board/board-ms-look.js';
+import { SPIELSTAND_STATUS, istBildStatus } from './board/board-stand-meldung.js';
 import { ereignisStand } from './board/board-anfrage-stand.js';
 import type { CommitStand, GitRunner } from './board-git.js';
 import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
@@ -2775,6 +2776,74 @@ export async function agentBoardKopie(
   }
 }
 
+/**
+ * `board spielstand <ereignis> --kopie <id> --status in-dev|bild-passt|bild-weicht|nicht-geprueft|markiert [--dev-sha <40hex>] [--beleg <text>] [--tag <name>]`: the platform
+ * reports how far a pick of Joe is in the game (S4). The server decides who may (W3): the lead plattform for the picture reports and `markiert`, that lead or the lead of the
+ * department of the card for `in-dev`. The three picture reports need `--dev-sha` (the dev state compared on, K10), `markiert` needs `--tag`. Usage errors are exit 2 before any request.
+ */
+export async function agentBoardSpielstand(
+  deps: AgentDeps,
+  o: { ereignis: string; kopie?: string; status?: string; devSha?: string; beleg?: string; tag?: string }
+): Promise<number> {
+  const ereignis = (o.ereignis ?? '').trim().toLowerCase();
+  const kopie = (o.kopie ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f-]{8,36}$/.test(ereignis))
+    return failWith(
+      deps,
+      `${o.ereignis ?? ''}: die Id des Ereignisses (ab 8 Zeichen, aus der [Board-Stand]-Zeile)`,
+      RC_AUFRUF
+    );
+  if (!/^[0-9a-f-]{8,36}$/.test(kopie))
+    return failWith(deps, '--kopie <id>: die Id des Bildes (ab 8 Zeichen)', RC_AUFRUF);
+  const status = o.status ?? '';
+  if (!(SPIELSTAND_STATUS as readonly string[]).includes(status))
+    return failWith(deps, `--status ${status || '(fehlt)'}: ${SPIELSTAND_STATUS.join(' | ')}`, RC_AUFRUF);
+  if (o.devSha !== undefined && !/^[0-9a-f]{40}$/.test(o.devSha))
+    return failWith(
+      deps,
+      `--dev-sha ${o.devSha}: 40 Hex-Zeichen, klein geschrieben (git rev-parse origin/dev)`,
+      RC_AUFRUF
+    );
+  if (istBildStatus(status) && !o.devSha)
+    return failWith(
+      deps,
+      `--status ${status} braucht --dev-sha <40hex>: der Stand von dev, auf dem das Bild verglichen wurde`,
+      RC_AUFRUF
+    );
+  if (status === 'markiert' && !o.tag)
+    return failWith(deps, '--status markiert braucht --tag <name>: den Tag, der gesetzt wurde', RC_AUFRUF);
+  if (o.tag !== undefined && status !== 'markiert')
+    return failWith(deps, '--tag gibt es nur mit --status markiert', RC_AUFRUF);
+  if (o.tag !== undefined && !/^[A-Za-z0-9._/@-]{1,120}$/.test(o.tag))
+    return failWith(
+      deps,
+      `--tag ${o.tag.slice(0, 40)}: Buchstaben, Ziffern und . _ / @ - (höchstens 120 Zeichen)`,
+      RC_AUFRUF
+    );
+  if (o.beleg !== undefined && (o.beleg.length > 300 || /[\r\n]/.test(o.beleg)))
+    return failWith(deps, '--beleg: eine Zeile, höchstens 300 Zeichen', RC_AUFRUF);
+  const r = await deps.request(deps.ctx, {
+    method: 'POST',
+    path: '/api/board/spielstand',
+    body: {
+      ereignis,
+      kopie,
+      status,
+      ...(o.devSha ? { devSha: o.devSha } : {}),
+      ...(o.beleg?.trim() ? { beleg: o.beleg.trim() } : {}),
+      ...(o.tag ? { tag: o.tag } : {}),
+    },
+  });
+  if (!r.json?.success) return failWith(deps, describeFailure(r), codeFor(r.status));
+  const d = r.json.data as { zustand?: string | null } | undefined;
+  if (deps.json) deps.io.out(JSON.stringify(r.json.data));
+  else
+    deps.io.out(
+      `${GLYPH.ok} Spielstand ${ereignis.slice(0, 8)}/${kopie.slice(0, 8)}: ${status}${d?.zustand ? ` (jetzt: ${d.zustand})` : ''}`
+    );
+  return BOARD_EXIT.ok;
+}
+
 /** Where the lead's wiki lives; the CLI reads it, the service never does. */
 export const WIKI_ROOT = '/home/j/wiki';
 const WIKI_AUSZUG_MAX = 4000;
@@ -5232,6 +5301,40 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           })
         );
       }
+    );
+
+  board
+    .command('spielstand [rest...]')
+    .description(
+      'The platform reports how far a pick of Joe is in the game: `board spielstand <ereignis> --kopie <id> --status in-dev|bild-passt|bild-weicht|nicht-geprueft|markiert [--dev-sha <40hex>] [--beleg <text>] [--tag <name>]`. The lead of the department plattform reports all of them; the lead of the department of the card only in-dev; anyone else is refused (exit 4). bild-passt, bild-weicht and nicht-geprueft need --dev-sha (the dev state compared on); markiert needs --tag. An unknown option is exit 2'
+    )
+    .option('--kopie <id>', 'The picture (id of the copy, from the [Board-Stand] line)')
+    .option('--status <status>', 'in-dev | bild-passt | bild-weicht | nicht-geprueft | markiert')
+    .option(
+      '--dev-sha <hex>',
+      'The dev state (40 hex) the picture was compared on; needed for bild-passt, bild-weicht, nicht-geprueft'
+    )
+    .option('--beleg <text>', 'One line, at most 300 characters (why the picture differs, what could not be checked)')
+    .option('--tag <name>', 'The tag that was set; needed for markiert')
+    .option('--json', 'Machine-readable output')
+    .allowUnknownOption()
+    .action(
+      (
+        rest: string[],
+        opts: { kopie?: string; status?: string; devSha?: string; beleg?: string; tag?: string; json?: boolean }
+      ) =>
+        run(Boolean(opts.json), async (deps) => {
+          const unbekannt = rest.find((x) => x.startsWith('-'));
+          if (unbekannt)
+            return failWith(
+              deps,
+              `unbekannte Option ${unbekannt} (erlaubt: --kopie, --status, --dev-sha, --beleg, --tag, --json)`,
+              RC_AUFRUF
+            );
+          if (rest.length !== 1)
+            return failWith(deps, 'board spielstand <ereignis> --kopie <id> --status <status>', RC_AUFRUF);
+          return agentBoardSpielstand(deps, { ereignis: rest[0], ...opts });
+        })
     );
 
   board
