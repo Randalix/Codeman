@@ -576,7 +576,7 @@ Object.assign(CodemanApp.prototype, {
     if (teile?.length)
       media.append(
         boardTeileEl(c.task, teile, (node || ent).refs, (list, k) => this._boardOpenLightbox?.(list, k), undefined, {
-          unklar: !node,
+          fehlt: !node || !(node.anfrage?.commit || node.anfrage?.ohneStand || node.anfrage?.stand),
         })
       );
     else {
@@ -616,9 +616,13 @@ Object.assign(CodemanApp.prototype, {
     }
     // The state of each picture (S2a): a decision's pictures say "Stand unklar" when old; a request's pictures only show a state of their own.
     if (typeof boardBilderStandEl === 'function' && !teile?.length) {
-      const bs = boardBilderStandEl((node || ent)?.refs, { unklar: !node });
+      const bs = boardBilderStandEl((node || ent)?.refs, {
+        fehlt: !node || !(node.anfrage?.commit || node.anfrage?.ohneStand || node.anfrage?.stand),
+      });
       if (bs) media.append(bs);
     }
+    const ob = ent && !node && typeof boardOptionBilderEl === 'function' ? boardOptionBilderEl(c.task, ent) : null;
+    if (ob) media.append(ob);
     el.append(media);
     const body = boardEl('div', 'pb-fuer-body');
     const head = boardEl('div', 'pb-fuer-head');

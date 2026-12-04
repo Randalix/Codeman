@@ -23,6 +23,11 @@
  * - Stand-Sperren S2a: a decision with a picture and every picture of an approval request carry the state they were made at
  *   (`refs[].stand` = a `BildStand`, or `refs[].ohneStand` = why there is none); a picture with neither is 400 unless the request's own
  *   `commit` / `ohneStand` (a decision: `ohneStand`) covers it. The server forms the state of the whole itself (`entscheidung.stand`,
+ * - `GET /api/board/stand-pflicht` answers `{ an }`: the switch `stand_pflicht` of board.json as the server reads it now (per request, no restart).
+ *   Off: no state is REQUIRED (a state that is sent is still checked). `optionen[].bilder` / `ohneOption` (Nachtrag 6) say which picture belongs to
+ *   which option; from two pictures on every picture must be named (400), and no picture may be under an option AND under none.
+ *   Joe's click (`entschieden`, `abnahme`, `nachbessern`) on a picture without a state is never refused: it carries `nachpruefung: { grund: 'stand-fehlt' }`.
+ *   The server forms the state of the whole itself (`entscheidung.stand`,
  *   `anfrage.stand`), refuses a contradiction (K7) and a `bild_sha256` that differs from the stored copy (the copy is stored byte for byte).
  * Nothing here writes to Taskwarrior; reads go through the cached, single-flight tw-source.
  * Every write broadcasts `board:updated {task}` so an open panel reloads that card.
@@ -103,7 +108,9 @@ import type { WegStore } from '../../board/board-wege.js';
 import type { OrdnungStore } from '../../board/board-ordnung.js';
 import { deriveKarte, istGeloescht } from '../../board/board-karte.js';
 import { bildStandText, commitZeile, keinCodeStand, pruefZeit } from '../../board/board-commit.js';
-import { pruefeBildStaende } from '../../board/board-bild-stand-pruefung.js';
+import { pruefeBildStaende, pruefeOptionBilder } from '../../board/board-bild-stand-pruefung.js';
+import { standPflichtAn } from '../../board/board-stand-pflicht.js';
+import { loadBoardConfig } from '../../board/tw-source.js';
 
 /**
  * Pflicht-Stand (BK 42641594): a NEW approval request has exactly one of `commit` (the state the agent's git named) and `ohneStand`
@@ -189,9 +196,39 @@ export function darfAufKarte(deps: Pick<BoardRouteDeps, 'store' | 'service'>, ca
   return deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from);
 }
 
+/**
+ * Does a decision or request name a picture that has no state? A picture counts when it is a stored copy (a `datei` ref with a copy) with
+ * neither its own `stand` nor its own `ohneStand`, and the whole has no state that covers it (`stand`: a decision's or request's own state;
+ * for a request also its `commit` / `ohneStand`). Joe's click on such a thing is never refused: it only gets the note `nachpruefung`.
+ */
+export function bildOhneStand(
+  refs: readonly import('../../board/board-store.js').BoardRef[] | undefined,
+  gesamt?: { stand?: unknown; commit?: unknown; ohneStand?: unknown } | unknown
+): boolean {
+  const g = (gesamt ?? {}) as {
+    stand?: unknown;
+    commit?: unknown;
+    ohneStand?: unknown;
+    sha?: unknown;
+    mehrere?: unknown;
+  };
+  // A decision passes its own `stand` (the state itself, possibly `{ mehrere }`), a request its `anfrage` object.
+  if (
+    g.sha !== undefined ||
+    g.mehrere !== undefined ||
+    g.ohneStand !== undefined ||
+    g.commit !== undefined ||
+    g.stand !== undefined
+  )
+    return false;
+  return (refs ?? []).some((r) => r.art === 'datei' && !!r.kopie && !r.stand && !r.ohneStand);
+}
+
 export interface BoardRouteDeps {
   store: BoardStore;
   service: BoardService;
+  /** `stand_pflicht` of board.json, read per use (board-stand-pflicht.ts); tests pass their own. Default: board.json of the data dir. */
+  standPflicht?: () => boolean;
   limiter?: BoardRateLimiter;
   /** `neu` budget (10 per hour per session); tests pass their own. */
   limiterNeu?: BoardRateLimiter;
@@ -349,6 +386,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     }
     return named;
   };
+  /** THE one value of the switch `stand_pflicht`: the route and every check below read it here, fresh at every use (no restart). */
+  const standPflicht = (): boolean => (deps.standPflicht ? deps.standPflicht() : standPflichtAn(loadBoardConfig()));
   /** sha256 of a stored copy (the bytes as they were uploaded: the board never re-encodes a copy); null when it cannot be read. */
   const kopieHash = (task: string, id: string): Promise<string | null> =>
     new Promise((resolve) => {
@@ -650,6 +689,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         if (body.commit !== undefined) fehler.push(STAND_BEIDES_FEHLER);
       }
     } else if (
+      standPflicht() &&
       body.commit === undefined &&
       !refs.some(
         (x) =>
@@ -665,6 +705,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       commit: vorCommit,
       ohneStand: vorOhne,
       pflichtFehler: STAND_PFLICHT_FEHLER,
+      pflicht: standPflicht(),
     });
     if ('error' in bpv) {
       if (!(fehler.includes(STAND_PFLICHT_FEHLER) && bpv.error.startsWith(STAND_PFLICHT_FEHLER)))
@@ -712,6 +753,12 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     ].join('\n');
     return { success: true, data: { ok: !fehler.length, fehler, anzeige } };
   };
+
+  // The switch `stand_pflicht` (board.json), as the server reads it NOW: the CLI asks before its own check, the pages show a red note when it is off.
+  app.get('/api/board/stand-pflicht', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return { success: true, data: { an: standPflicht() } };
+  });
 
   // Only a request opens the decision; a newer one replaces the open one.
   app.post('/api/board/:task/anfrage', async (req, reply) => {
@@ -826,7 +873,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
           !!x &&
           ((x as { stand?: unknown }).stand !== undefined || (x as { ohneStand?: unknown }).ohneStand !== undefined)
       );
-    if (!commit && !ohneStand && !eigenAngabe) {
+    const pflicht = standPflicht();
+    if (pflicht && !commit && !ohneStand && !eigenAngabe) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, STAND_PFLICHT_FEHLER);
     }
@@ -889,6 +937,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       commit,
       ohneStand,
       pflichtFehler: STAND_PFLICHT_FEHLER,
+      pflicht,
     });
     if ('error' in bp) {
       reply.code(400);
@@ -1090,6 +1139,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       titel?: unknown;
       worum?: unknown;
       ohneStand?: unknown;
+      ohneOption?: unknown;
     };
     const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
     const shape =
@@ -1136,6 +1186,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       verb: 'entscheidung',
       ohneStand: entOhne,
       pflichtFehler: ENTSCHEIDUNG_STAND_PFLICHT_FEHLER,
+      pflicht: standPflicht(),
     });
     if ('error' in bp) {
       reply.code(400);
@@ -1159,6 +1210,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'teil.bild must be one of the copies this entry names');
     }
+    const optFehler = pruefeOptionBilder({ optionen: body.optionen, ohneOption: body.ohneOption, refs: bp.refs });
+    if (optFehler) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, optFehler);
+    }
     const hashFehler = await bildHashFehler(r.task, bp.refs);
     if (hashFehler) {
       reply.code(400);
@@ -1179,6 +1235,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
           ...(body.titel !== undefined ? { titel: body.titel } : {}),
           ...(body.worum !== undefined ? { worum: body.worum } : {}),
           optionen: body.optionen,
+          ...(Array.isArray(body.ohneOption) && body.ohneOption.length ? { ohneOption: body.ohneOption } : {}),
           ...(body.empfehlung !== undefined ? { empfehlung: body.empfehlung } : {}),
           ...(tc.teile ? { teile: tc.teile } : {}),
           ...(bp.stand ? { stand: bp.stand } : {}),
@@ -1304,6 +1361,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         wahl: { text, ...(option ? { option: option.key } : {}) },
         ...(aendert !== undefined ? { aendert } : {}),
         ort: 'Board (Entscheidung)',
+        // N5: a question whose picture has no state (made before it was required) is answered all the same; the click carries a note.
+        ...(bildOhneStand(d.refs, d.stand) ? { nachpruefung: { grund: 'stand-fehlt' as const } } : {}),
         klick: {
           quelle: clickOrigin(req),
           weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host),
@@ -2447,7 +2506,8 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     }
     // Check points (vertrag-pruefpunkte §4): approved only once every point is ok; a rework without
     // a reason takes it from the verdicts.
-    const punkte = now.nodes.find((n) => n.id === openId)?.pruefpunkte;
+    const offeneAnfrage = now.nodes.find((n) => n.id === openId);
+    const punkte = offeneAnfrage?.pruefpunkte;
     const stand = pruefStand(punkte);
     if (body.art === 'abnahme' && stand.nichtOk.length) {
       joeBilder.release(bilder.ids);
@@ -2483,6 +2543,10 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
           ip: req.ip,
         },
         anfrageId: openId,
+        // N5: a request whose picture has no state and no commit / reason of the request is decided all the same; the click carries a note.
+        ...(offeneAnfrage && bildOhneStand(offeneAnfrage.refs, offeneAnfrage.anfrage)
+          ? { nachpruefung: { grund: 'stand-fehlt' as const } }
+          : {}),
         ...(bilder.refs.length ? { refs: bilder.refs } : {}),
       });
       joeBilder.done(bilder.ids);

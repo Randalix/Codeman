@@ -745,6 +745,25 @@ export function standPflichtHinweis(verb: 'entscheidung' | 'abnahme', datei: str
   return `board entscheidung braucht für jedes Bild einen Stand: --sha <stand> (git rev-parse --short HEAD in deinem Arbeitsbaum) oder, für etwas ohne Code (Konzeptbilder, Pläne), --ohne-stand "<Grund>" (${wege})`;
 }
 
+/**
+ * Is the state of a picture still required? The server alone knows (`stand_pflicht` of board.json): `GET /api/board/stand-pflicht`, asked once and
+ * only when a picture has no state. Anything but a clear `an: false` (an old server, an error, a strange answer) is "required".
+ */
+function standPflichtFrage(deps: AgentDeps): () => Promise<boolean> {
+  return async () => {
+    try {
+      const res = await deps.request(deps.ctx, { method: 'GET', path: '/api/board/stand-pflicht' });
+      const an = (res.json?.success ? (res.json.data as { an?: unknown } | undefined)?.an : undefined) as unknown;
+      return an !== false;
+    } catch {
+      return true;
+    }
+  };
+}
+
+/** The line on stderr when a picture goes on without a state because the switch is off. */
+const STAND_PFLICHT_AUS_ZEILE = 'Stand-Pflicht ist aus (board.json)';
+
 /** The picture refs of a call as the board stores them: the copy, and the picture's own state (or why it has none). */
 function bildRef(host: string, abs: string, kopie: unknown, angabe: BildAngabe | undefined): Record<string, unknown> {
   return { art: 'datei', host, pfad: abs, ...(kopie ? { kopie } : {}), ...(angabe ?? {}) };
@@ -863,8 +882,10 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     sidecar: o.sidecar,
     readFile: o.readFile,
     hinweis: (d) => standPflichtHinweis('abnahme', d),
+    pflicht: standPflichtFrage(deps),
   });
   if ('error' in st) return failWith(deps, st.error, st.rc);
+  if (st.ohnePflicht) deps.io.err(palette.warn(`${GLYPH.warn} ${STAND_PFLICHT_AUS_ZEILE}`));
   // The request's own `commit`: the one the agent's git gave for --sha (as ever), else the one state all pictures share (from the sidecars).
   if (o.ohneStand === undefined) {
     if (st.globalCommit) commit = st.globalCommit;
@@ -1482,6 +1503,58 @@ export interface BoardEntscheidungOptions {
   git?: GitRunner;
   now?: () => Date;
   sidecar?: SidecarIo;
+  /** Nachtrag 6: `--option-bild <key>=<datei>` (repeatable): which picture belongs to which option; `-=<datei>` belongs to none. Required for two or more pictures. */
+  optionBild?: string[];
+}
+
+/**
+ * `--option-bild <key>=<datei>`: the KEY comes first (the part before the FIRST `=`: an option of this call, or `-` for "belongs to no option"),
+ * the rest is the file, which must be exactly one file of this call. A picture may belong to several options and an option may have several
+ * pictures; the same picture under an option AND under `-` is a contradiction (K16). With two or more pictures EVERY picture must be named
+ * (an unnamed one is refused with its file name); with one picture the mapping is optional. Nothing is guessed.
+ */
+export function parseOptionBild(
+  raw: string[] | undefined,
+  optionKeys: readonly string[],
+  files: readonly string[],
+  cwd: string
+): { zu: Map<string, string[]>; ohne: string[] } | { error: string } {
+  const zu = new Map<string, string[]>();
+  const ohne: string[] = [];
+  for (const arg of raw ?? []) {
+    const eq = arg.indexOf('=');
+    const key = (eq > 0 ? arg.slice(0, eq) : '').trim().toLowerCase();
+    const datei = eq > 0 ? arg.slice(eq + 1).trim() : '';
+    if (!key || !datei)
+      return {
+        error: `--option-bild ${arg}: so angeben: <Optionsschlüssel>=<datei> (oder -=<datei>: gehört zu keiner Option)`,
+      };
+    if (key !== '-' && !optionKeys.includes(key))
+      return { error: `--option-bild ${arg}: "${key}" ist keine Option dieses Aufrufs (${optionKeys.join(', ')})` };
+    const abs = resolvePath(cwd, datei);
+    if (!files.includes(abs)) return { error: `--option-bild ${arg}: keine Datei dieses Aufrufs` };
+    if (key === '-') {
+      if (!ohne.includes(abs)) ohne.push(abs);
+    } else {
+      const l = zu.get(key) ?? [];
+      if (!l.includes(abs)) l.push(abs);
+      zu.set(key, l);
+    }
+  }
+  for (const abs of ohne)
+    if ([...zu.values()].some((l) => l.includes(abs)))
+      return {
+        error: `${abs.split('/').pop()}: dasselbe Bild steht unter einer Option UND unter "-" (gehört zu keiner Option): eines von beiden`,
+      };
+  if (files.length >= 2) {
+    const genannt = new Set([...zu.values()].flat().concat(ohne));
+    const frei = files.filter((f) => !genannt.has(f));
+    if (frei.length)
+      return {
+        error: `${frei.map((f) => f.split('/').pop()).join(', ')}: bei zwei oder mehr Bildern muss jedes Bild zu einer Option gehören (--option-bild <key>=<datei>) oder ausdrücklich zu keiner (--option-bild -=<datei>)`,
+      };
+  }
+  return { zu, ohne };
 }
 
 /** Ask Joe a decision: question, 2-6 options (`a=…`), optional recommendation and pictures. */
@@ -1560,8 +1633,18 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
     sidecar: o.sidecar,
     readFile: o.readFile,
     hinweis: (d) => standPflichtHinweis('entscheidung', d),
+    pflicht: standPflichtFrage(deps),
   });
   if ('error' in st) return failWith(deps, st.error, st.rc);
+  if (st.ohnePflicht) deps.io.err(palette.warn(`${GLYPH.warn} ${STAND_PFLICHT_AUS_ZEILE}`));
+  // Which picture belongs to which option (Nachtrag 6): checked before anything is uploaded; the rule holds with the switch off too.
+  const ob = parseOptionBild(
+    o.optionBild,
+    optionen.map((x) => x.key),
+    files,
+    o.cwd ?? process.cwd()
+  );
+  if ('error' in ob) return failWith(deps, ob.error, RC_AUFRUF);
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
@@ -1582,7 +1665,21 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
       frage,
       ...(titel ? { titel } : {}),
       ...(worum ? { worum } : {}),
-      optionen,
+      optionen: optionen.map((x) => {
+        const ids = (ob.zu.get(x.key) ?? []).flatMap((f) => {
+          const k = refs.find((r) => r.pfad === f)?.kopie as { id: string } | undefined;
+          return k ? [k.id] : [];
+        });
+        return ids.length ? { ...x, bilder: ids } : x;
+      }),
+      ...(ob.ohne.length
+        ? {
+            ohneOption: ob.ohne.flatMap((f) => {
+              const k = refs.find((r) => r.pfad === f)?.kopie as { id: string } | undefined;
+              return k ? [k.id] : [];
+            }),
+          }
+        : {}),
       ...(empfehlung ? { empfehlung } : {}),
       ...(o.trotzdem ? { trotzdem: true } : {}),
       ...(teile.length ? { teile: teileBody(teile, refs) } : {}),
@@ -3612,6 +3709,8 @@ interface EreignisRow {
   anfrage_id: string | null;
   frage: string | null;
   stand: unknown;
+  /** A picture of the event has no state and nothing covers it: "Stand fehlt" (Nachtrag 5). */
+  stand_fehlt?: boolean;
   bilder?: { host: string; pfad: string; board_kopie: string | null; stand: unknown }[];
   geloescht: boolean;
   ersetzt: string | null;
@@ -3636,11 +3735,11 @@ function standText(s: unknown): string {
 }
 
 /** One picture's own state for the detail view: the line of board-commit.ts, `kein Code-Stand: <Grund>` or "Stand unklar". */
-function bildStandZeile(s: unknown): string {
+function bildStandZeile(s: unknown, fehlt = false): string {
   if (s && typeof s === 'object' && 'sha' in s) return bildStandText(s as BildStand);
   if (s && typeof s === 'object' && 'ohneStand' in s)
     return `kein Code-Stand: ${(s as { ohneStand: string }).ohneStand}`;
-  return 'Stand unklar';
+  return fehlt ? 'Stand fehlt' : 'Stand unklar';
 }
 
 function antwortText(e: EreignisRow): string {
@@ -3723,7 +3822,7 @@ export async function agentBoardVerlauf(deps: AgentDeps, o: BoardVerlaufOptions)
   } else {
     for (const e of alle)
       deps.io.out(
-        `${e.datum_iso.slice(0, 16).replace('T', ' ')} ${e.karte_titel}${e.geloescht ? ' (Karte gelöscht)' : ''} · ${e.typ} · ${terminalSafeText(antwortText(e)).replace(/\s+/g, ' ').slice(0, 80)} · ${standText(e.stand)}`
+        `${e.datum_iso.slice(0, 16).replace('T', ' ')} ${e.karte_titel}${e.geloescht ? ' (Karte gelöscht)' : ''} · ${e.typ} · ${terminalSafeText(antwortText(e)).replace(/\s+/g, ' ').slice(0, 80)} · ${e.stand_fehlt ? 'Stand fehlt' : standText(e.stand)}`
       );
     if (alle.length === 0) deps.io.out(palette.muted('keine Ereignisse'));
   }
@@ -3794,9 +3893,13 @@ export async function agentBoardEreignis(deps: AgentDeps, id: string): Promise<n
   out(deps, `Quelle:   ${q.herkunft ?? 'unbekannt'}${q.klickweg ? ` (${q.klickweg})` : ''}`);
   out(deps, `Zeit:     ${e.zeit ?? e.datum_iso}`);
   // The state of the whole, and the state of each picture (Stand-Sperren S2a); an old event or one without a picture says "Stand unklar".
-  if (e.typ !== 'entscheidung' || (e.bilder ?? []).length) out(deps, `Stand:    ${t(standText(e.stand))}`);
+  if (e.typ !== 'entscheidung' || (e.bilder ?? []).length)
+    out(deps, `Stand:    ${t(e.stand_fehlt ? 'Stand fehlt' : standText(e.stand))}`);
   for (const b of e.bilder ?? [])
-    out(deps, `Bild:     ${t(b.pfad.split('/').pop() || b.pfad)} – ${t(bildStandZeile(b.stand))}`);
+    out(
+      deps,
+      `Bild:     ${t(b.pfad.split('/').pop() || b.pfad)} – ${t(bildStandZeile(b.stand, e.stand_fehlt === true))}`
+    );
   return BOARD_EXIT.ok;
 }
 
@@ -4298,6 +4401,11 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       'ONE picture has no code (e.g. a reference photo): <datei>=<Grund> (repeatable; not for a picture with a sidecar)',
       collect
     )
+    .option(
+      '--option-bild <key=datei>',
+      'Which picture belongs to which option: <Optionsschlüssel>=<datei> (repeatable; a picture may belong to several options, an option may have several pictures). `-=<datei>` = belongs to NO option (e.g. a "before" picture, never chosen). REQUIRED for two or more pictures (every picture named, else exit 2 with the file names); optional for one picture. Not the state of a picture: that is --stand / the sidecar',
+      collect
+    )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
     .action(
@@ -4305,6 +4413,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
         task: string,
         words: string[],
         opts: {
+          optionBild?: string[];
           option: string[];
           empfehlung?: string;
           titel?: string;
@@ -4333,6 +4442,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             ohneStand: opts.ohneStand,
             stand: opts.stand,
             ohneStandFuer: opts.ohneStandFuer,
+            optionBild: opts.optionBild,
             trotzdem: opts.trotzdem,
           })
         )

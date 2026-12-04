@@ -118,7 +118,11 @@ function stub(kopieStatus = 200) {
 }
 const body = (x: ReturnType<typeof stub>, ende: string) =>
   x.calls.find((c) => c.path.endsWith(ende))!.body as Record<string, any>;
-const nichtsGesendet = (x: ReturnType<typeof stub>) => expect(x.calls).toHaveLength(0);
+// N5: nothing is uploaded or sent. The ONLY call that may be there is the read-only question of the switch: exactly one GET /api/board/stand-pflicht.
+const nichtsGesendet = (x: ReturnType<typeof stub>) => {
+  const k = x.calls.map((c) => `${c.method} ${c.path}`);
+  expect(k.length ? k : ['GET /api/board/stand-pflicht']).toEqual(['GET /api/board/stand-pflicht']);
+};
 
 const dateien = (...namen: string[]) => ({
   cwd: '/w',
@@ -128,6 +132,11 @@ const dateien = (...namen: string[]) => ({
   readFile: (p: string) => inhalt(p.split('/').pop()!),
 });
 const ent = (extra: Record<string, unknown>) => ({
+  // N6: with two or more pictures every picture must belong to an option (or to none): the tests give a default mapping a=first, b=second.
+  optionBild:
+    ((extra.dateien as string[] | undefined) ?? []).length >= 2
+      ? (extra.dateien as string[]).map((d, i) => `${'ab'[i] ?? 'a'}=${d.split('/').pop()}`)
+      : undefined,
   task: '3f2a',
   frage: 'Welche Farbe?',
   optionen: ['a=Blau', 'b=Rot'],
@@ -560,5 +569,67 @@ describe('board abnahme', () => {
       '--stand a.png=<sha>',
     ])
       expect(t).toContain(w);
+  });
+});
+
+describe('N5: the CLI asks the switch `stand_pflicht` (exactly one GET, only when a picture has no state)', () => {
+  /** A transport that answers the question of the switch like the server (`antwort`), or fails it. */
+  function mitSchalter(antwort: 'an' | 'aus' | 'fehler' | 'komisch') {
+    const x = stub();
+    const basis = x.d.request;
+    x.d.request = async (c, o) => {
+      if (o.path === '/api/board/stand-pflicht') {
+        x.calls.push(o);
+        if (antwort === 'fehler') throw new Error('boom');
+        if (antwort === 'komisch')
+          return { status: 200, text: '', json: { success: true, data: { an: 'nein' } } as never };
+        return { status: 200, text: '', json: { success: true, data: { an: antwort === 'an' } } as never };
+      }
+      return basis(c, o);
+    };
+    return x;
+  }
+  const alle = (x: ReturnType<typeof stub>) => x.calls.map((c) => `${c.method} ${c.path}`);
+  for (const verb of ['entscheidung', 'abnahme'] as const) {
+    const lauf = (x: ReturnType<typeof stub>) =>
+      verb === 'entscheidung'
+        ? agentBoardEntscheidung(x.d, ent({ ...dateien('a.png') }))
+        : agentBoardAbnahme(x.d, abn({ ...dateien('a.png'), pruef: pruef('a.png') }));
+    it(`${verb}: an:false: the request goes out WITHOUT a state, with the warning on stderr; the question was asked once`, async () => {
+      const x = mitSchalter('aus');
+      expect(await lauf(x)).toBe(0);
+      expect(alle(x).filter((k) => k === 'GET /api/board/stand-pflicht')).toHaveLength(1);
+      const post = body(x, verb === 'entscheidung' ? '/entscheidung' : '/anfrage');
+      expect(post.refs[0].stand).toBeUndefined();
+      expect(post.refs[0].ohneStand).toBeUndefined();
+      expect(x.err.join('\n')).toContain('Stand-Pflicht ist aus (board.json)');
+    });
+    for (const w of ['an', 'fehler', 'komisch'] as const)
+      it(`${verb}: ${w === 'an' ? 'an:true' : w === 'fehler' ? 'the question fails (then it is ON)' : 'a strange answer (then it is ON)'}: rc 2, nothing uploaded, nothing sent, exactly one call`, async () => {
+        const x = mitSchalter(w);
+        expect(await lauf(x)).toBe(2);
+        expect(alle(x)).toEqual(['GET /api/board/stand-pflicht']);
+        expect(x.err.join('\n')).not.toContain('Stand-Pflicht ist aus');
+      });
+    it(`${verb}: a picture WITH a state does not ask at all`, async () => {
+      const x = mitSchalter('aus');
+      const o =
+        verb === 'entscheidung'
+          ? ent({ ...dateien('a.png'), ohneStand: 'Plan' })
+          : abn({ ...dateien('a.png'), pruef: pruef('a.png'), ohneStand: 'Plan' });
+      expect(await (verb === 'entscheidung' ? agentBoardEntscheidung(x.d, o) : agentBoardAbnahme(x.d, o))).toBe(0);
+      expect(alle(x).some((k) => k.includes('stand-pflicht'))).toBe(false);
+    });
+  }
+  it('with the switch off a sidecar error stays rc 2 (a state that is SENT is still checked)', async () => {
+    const x = mitSchalter('aus');
+    expect(
+      await agentBoardEntscheidung(
+        x.d,
+        ent({ ...dateien('a.png'), sidecar: io({ 'a.png': sc('a.png', { gesichert: false }) }) })
+      )
+    ).toBe(2);
+    expect(x.err.join('\n')).toContain('nicht gesichert');
+    expect(alle(x).filter((k) => k.startsWith('POST'))).toEqual([]);
   });
 });

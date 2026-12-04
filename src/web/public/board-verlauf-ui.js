@@ -326,6 +326,12 @@ Object.assign(CodemanApp.prototype, {
       li.dataset.key = o.key;
       li.append(boardEl('span', 'pb-vl-option-text', o.text));
       if (z.empfehlung === o.key) li.append(' ', boardEl('span', 'pb-pill pb-vl-empfohlen', 'empfohlen'));
+      // Nachtrag 6: the pictures of this option, by the numbers of the row's pictures.
+      if (o.bilder && o.bilder.length) {
+        const kopien = (z.bilder?.refs ?? []).filter((r) => r.art === 'datei' && r.kopie?.id);
+        const n = o.bilder.map((id) => kopien.findIndex((r) => r.kopie.id === id) + 1).filter((x) => x > 0);
+        if (n.length) li.append(' ', boardEl('span', 'pb-vl-option-bilder', `Bild ${n.join(', ')}`));
+      }
       if (gewaehlt) {
         li.append(' ', boardEl('span', 'pb-pill pb-vl-wahl', w.ueberApi ? 'gewählt (über API)' : 'Joes Wahl'));
         if (!w.ueberApi) li.setAttribute('aria-current', 'true');
@@ -333,6 +339,11 @@ Object.assign(CodemanApp.prototype, {
       ul.append(li);
     }
     el.append(ul);
+    if (z.ohneOption && z.ohneOption.length) {
+      const kopien = (z.bilder?.refs ?? []).filter((r) => r.art === 'datei' && r.kopie?.id);
+      const n = z.ohneOption.map((id) => kopien.findIndex((r) => r.kopie.id === id) + 1).filter((x) => x > 0);
+      if (n.length) el.append(boardEl('p', 'pb-note pb-vl-ohne-option', `ohne Option: Bild ${n.join(', ')}`));
+    }
     if (w && !w.option) {
       const an = boardEl('p', `pb-vl-anderes${w.ueberApi ? '' : ' gewaehlt'}`);
       an.append(
@@ -361,7 +372,7 @@ Object.assign(CodemanApp.prototype, {
       const box = boardEl('div', 'pb-vl-bilder');
       box.append(
         boardTeileEl(z.task, b.teile, refs, (list, k) => this._boardOpenLightbox?.(list, k), undefined, {
-          unklar: z.art === 'entscheidung',
+          fehlt: z.art === 'entscheidung' || !z.stand,
         })
       );
       return box;
@@ -394,7 +405,9 @@ Object.assign(CodemanApp.prototype, {
       box.append(img);
     });
     const bs =
-      typeof boardBilderStandEl === 'function' ? boardBilderStandEl(refs, { unklar: z.art === 'entscheidung' }) : null;
+      typeof boardBilderStandEl === 'function'
+        ? boardBilderStandEl(refs, { fehlt: z.art === 'entscheidung' || !z.stand })
+        : null;
     if (bs) box.append(bs);
     return box;
   },

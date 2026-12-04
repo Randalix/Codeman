@@ -193,7 +193,8 @@ describe('abnahme --commit', () => {
   it('Pflicht-Stand: neither --sha/--commit nor --ohne-stand: exit 2, the hint names BOTH ways, nothing is sent or uploaded', async () => {
     const x = routed();
     expect(await agentBoardAbnahme(x.d, { ...base })).toBe(2);
-    expect(x.calls).toHaveLength(0);
+    // N5: the CLI asks the switch `stand_pflicht` (exactly ONE read-only GET) before it refuses; no upload, no request, no second call.
+    expect(x.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /api/board/stand-pflicht']);
     expect(x.err.join('\n')).toContain('--sha <stand>');
     expect(x.err.join('\n')).toContain('--ohne-stand "<Grund>"');
     expect(x.err.join('\n')).toContain('git rev-parse --short HEAD');

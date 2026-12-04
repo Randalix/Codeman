@@ -36,6 +36,8 @@ export function pruefeBildStaende(o: {
   ohneStand?: { grund: string };
   /** What to say for a picture without any state. */
   pflichtFehler: string;
+  /** `stand_pflicht` of board.json (board-stand-pflicht.ts); false: a picture without a state is allowed (a state that IS sent is still checked). Default true. */
+  pflicht?: boolean;
 }): BildStaendePruefung | { error: string } {
   const refs: BoardRef[] = [];
   for (const raw of o.refs) {
@@ -47,7 +49,7 @@ export function pruefeBildStaende(o: {
   for (const b of bilder) {
     const eigen = !!b.stand || !!b.ohneStand;
     const global = !!o.commit || !!o.ohneStand;
-    if (!eigen && !global) return { error: `${o.pflichtFehler} (Bild: ${name(b)})` };
+    if (!eigen && !global && o.pflicht !== false) return { error: `${o.pflichtFehler} (Bild: ${name(b)})` };
     if (b.stand && o.commit && !b.stand.sha.startsWith(o.commit.sha) && !o.commit.sha.startsWith(b.stand.sha))
       return {
         error: `${o.verb}: the commit (${o.commit.sha.slice(0, 7)}) and the state of picture ${name(b)} (${b.stand.sha.slice(0, 7)}) contradict each other`,
@@ -57,5 +59,46 @@ export function pruefeBildStaende(o: {
     // A decision has no field of its own for a global state: its reason goes to the pictures that have none.
     if (o.verb === 'entscheidung' && !eigen && o.ohneStand) b.ohneStand = o.ohneStand;
   }
-  return { refs, stand: ereignisStand(refs) };
+  // A state of the whole only when EVERY picture has one (switch off: a picture without it is shown as "Stand fehlt", the whole has none).
+  const alleGedeckt = bilder.every((b) => !!b.stand || !!b.ohneStand);
+  return { refs, stand: alleGedeckt ? ereignisStand(refs) : null };
+}
+
+/**
+ * Nachtrag 6: which picture of a decision belongs to which option. Every id (`optionen[].bilder`, `ohneOption`) must be a copy this entry names;
+ * the same picture under an option AND under "no option" is a contradiction (K16); with TWO OR MORE pictures every picture must be named by an
+ * option or by `ohneOption` (with one picture the mapping is optional). It has nothing to do with the state of a picture and holds when the
+ * switch `stand_pflicht` is off. Returns an error text or null.
+ */
+export function pruefeOptionBilder(o: { optionen: unknown; ohneOption: unknown; refs: BoardRef[] }): string | null {
+  const bilder = o.refs.filter((r): r is DateiRef => r.art === 'datei' && !!r.kopie);
+  const ids = new Set(bilder.map((b) => b.kopie!.id));
+  const liste = (v: unknown, wo: string): string[] | { error: string } => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) return { error: `${wo}: a list of copy ids` };
+    const bad = v.find((x) => !ids.has(x));
+    return bad === undefined ? v : { error: `${wo}: ${String(bad).slice(0, 40)} is not a copy this decision names` };
+  };
+  const unterOption = new Set<string>();
+  for (const opt of Array.isArray(o.optionen) ? o.optionen : []) {
+    const x = (opt ?? {}) as { key?: unknown; bilder?: unknown };
+    const l = liste(x.bilder, `option ${String(x.key)}: bilder`);
+    if ('error' in l) return l.error;
+    for (const id of l) unterOption.add(id);
+  }
+  const ohne = liste(o.ohneOption, 'ohneOption');
+  if ('error' in ohne) return ohne.error;
+  const name = (id: string) =>
+    bilder
+      .find((b) => b.kopie!.id === id)!
+      .pfad.split('/')
+      .pop() ?? id;
+  const beides = ohne.filter((id) => unterOption.has(id));
+  if (beides.length) return `${beides.map(name).join(', ')}: a picture belongs to an option OR to no option, not both`;
+  if (bilder.length >= 2) {
+    const frei = bilder.filter((b) => !unterOption.has(b.kopie!.id) && !ohne.includes(b.kopie!.id));
+    if (frei.length)
+      return `${frei.map((b) => b.pfad.split('/').pop()).join(', ')}: with two or more pictures every picture must belong to an option (--option-bild <key>=<datei>) or to none (--option-bild -=<datei>)`;
+  }
+  return null;
 }

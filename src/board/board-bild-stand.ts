@@ -79,6 +79,11 @@ export interface BildStandEingabe {
   readFile?: (p: string) => Buffer;
   /** The sentence for a picture that has no state at all (names the file). */
   hinweis: (datei: string) => string;
+  /**
+   * Asked ONCE, and only when a picture has no state at all: is the state still required (`stand_pflicht` of board.json, as the server reads it)?
+   * Not answerable (an old server, an error): the caller says true. `false`: that picture goes on without a state (`ohnePflicht`).
+   */
+  pflicht?: () => Promise<boolean>;
 }
 
 export type BildStandErgebnis =
@@ -86,6 +91,8 @@ export type BildStandErgebnis =
       angaben: Map<string, BildAngabe>;
       /** The pictures whose state came ONLY from the global `--sha` / `--ohne-stand` (no sidecar, no statement of their own). */
       nurGlobal: Set<string>;
+      /** At least one picture went on without a state because the switch `stand_pflicht` is off. */
+      ohnePflicht?: boolean;
       /** The agent's own git was asked for the global `--sha` (so a request may keep the `commit` it always had). */
       globalCommit?: CommitStand;
     }
@@ -209,6 +216,8 @@ export async function loeseBildStaende(e: BildStandEingabe): Promise<BildStandEr
     return { ...c, ...(repo ? { repo } : {}), dirty: null, quelle: 'git' };
   };
   let globalCommit: CommitStand | undefined;
+  let pflichtAn: boolean | undefined;
+  let ohnePflicht = false;
   for (const datei of e.dateien) {
     const name = kurz(datei);
     const sc = sidecars.get(datei);
@@ -243,7 +252,11 @@ export async function loeseBildStaende(e: BildStandEingabe): Promise<BildStandEr
     } else if (globalOhne !== undefined) {
       angaben.set(datei, { ohneStand: { grund: globalOhne } });
       nurGlobal.add(datei);
-    } else return fehler(e.hinweis(datei));
+    } else {
+      pflichtAn ??= e.pflicht ? await e.pflicht() : true;
+      if (pflichtAn) return fehler(e.hinweis(datei));
+      ohnePflicht = true;
+    }
   }
-  return { angaben, nurGlobal, ...(globalCommit ? { globalCommit } : {}) };
+  return { angaben, nurGlobal, ...(ohnePflicht ? { ohnePflicht } : {}), ...(globalCommit ? { globalCommit } : {}) };
 }

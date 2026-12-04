@@ -197,7 +197,7 @@ function boardTeileEl(task, teile, refs, onOpen, srcOf, opts) {
   const big = boardEl('div', 'pb-teil-big');
   const line = boardEl('div', 'pb-teil-line');
   const tiles = boardEl('div', 'pb-teile');
-  // Stand-Sperren S2a: the state of the picture that is shown, under it (`opts.unklar`: a decision, where "Stand unklar" is the old answer).
+  // Stand-Sperren S2a: the state of the picture that is shown, under it (`opts.fehlt`: a decision or request from before the state was required says "Stand fehlt").
   const standBox = boardEl('div', 'pb-teil-stand');
   // 0..n-1 a part, n.. an extra picture, -1 the overview.
   let at = Math.min(BOARD_TEIL_AT.get(key) ?? -1, teile.length + extras.length - 1);
@@ -885,8 +885,56 @@ Object.assign(CodemanApp.prototype, {
 
   // ── Render ───────────────────────────────────────────────────────────────
 
+  /**
+   * "Stand-Pflicht aus" (Nachtrag 5): when board.json `stand_pflicht` is false, ONE red note stands over every board page. The server alone knows
+   * the value (`GET /api/board/stand-pflicht`); it is asked at most every 30 s while the board is open and drawn only for an explicit `an: false`
+   * (an old server, an error or any other answer shows nothing). Text only, no button.
+   */
+  _boardStandPflichtHinweis() {
+    const b = this._board;
+    if (!b?.open) return;
+    const zeige = () => {
+      let el = document.getElementById('pbStandPflicht');
+      if (!el) {
+        const ref = document.getElementById('pbBanner');
+        if (!ref || !ref.parentNode) return;
+        el = boardEl('div', 'pb-standpflicht-aus', 'Stand-Pflicht aus');
+        el.id = 'pbStandPflicht';
+        el.setAttribute('role', 'alert');
+        ref.parentNode.insertBefore(el, ref);
+      }
+      el.hidden = b.standPflichtAn !== false;
+    };
+    zeige();
+    if (typeof this._api !== 'function') return;
+    const jetzt = Date.now();
+    if (b.standPflichtAt && jetzt - b.standPflichtAt < 30000) return;
+    b.standPflichtAt = jetzt;
+    void (async () => {
+      let res = null;
+      try {
+        res = await this._api(boardUrl('/api/board/stand-pflicht'));
+      } catch {
+        res = null;
+      }
+      let an;
+      try {
+        const roh = res && res.ok ? await res.json() : null;
+        const d = roh ? (boardApiEntpacken(roh) ?? roh) : null;
+        an = d && typeof d.an === 'boolean' ? d.an : undefined;
+      } catch {
+        an = undefined;
+      }
+      if (b.standPflichtAn !== an) {
+        b.standPflichtAn = an;
+        zeige();
+      }
+    })();
+  },
+
   _renderBoard() {
     if (!this._board?.open) return;
+    this._boardStandPflichtHinweis();
     if (this._boardRenderView?.()) return;
     this._renderBoardTop();
     this._renderBoardList();
@@ -1516,7 +1564,11 @@ Object.assign(CodemanApp.prototype, {
       );
     const media = a.teile?.length ? [] : (this._boardNodeMedia?.(n, d.card.task) ?? []);
     if (a.teile?.length)
-      box.append(boardTeileEl(d.card.task, a.teile, n.refs, (list, k) => this._boardOpenLightbox?.(list, k)));
+      box.append(
+        boardTeileEl(d.card.task, a.teile, n.refs, (list, k) => this._boardOpenLightbox?.(list, k), undefined, {
+          fehlt: !(a.commit || a.ohneStand || a.stand),
+        })
+      );
     if (media.length) {
       const all = this._boardCardMedia(d.flow.nodes, d.card.task);
       const g = boardEl('div', 'pb-abig');
@@ -1554,7 +1606,7 @@ Object.assign(CodemanApp.prototype, {
     if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit, a.ohneStand, a.stand));
     // The state of each picture that has one of its own (a sidecar, --stand ...); a request's pictures are held by its own line above.
     if (typeof boardBilderStandEl === 'function' && !(a.teile && a.teile.length)) {
-      const bs = boardBilderStandEl(n.refs);
+      const bs = boardBilderStandEl(n.refs, { fehlt: !(a.commit || a.ohneStand || a.stand) });
       if (bs) box.append(bs);
     }
     if (a.technik) box.append(boardEl('p', 'pb-technik', `Technik: ${a.technik}`));

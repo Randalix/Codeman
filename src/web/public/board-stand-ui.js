@@ -258,11 +258,12 @@ function boardBildExtraEl(extra) {
 
 /**
  * The state of one picture as a block under it: the line (`stand`: the picture's own state, `ohneStand`: why it has no code), warning
- * colour for "not committed" and "working tree not checked", the extras small below. A picture with neither says "Stand unklar" when
- * `unklar` is set (a decision, where nothing else holds the state); nothing is guessed. Text only.
+ * colour for "not committed" and "working tree not checked", the extras small below. A picture with neither says "Stand fehlt" (warning
+ * colour) when `fehlt` is set: a picture of a decision or request made before the state was required, which nothing else covers (Nachtrag 5,
+ * K13); nothing is guessed. An event WITHOUT a picture keeps "Stand unklar". Text only.
  */
 function boardBildStandEl(ref, opts) {
-  if (!ref || (!(ref.stand || ref.ohneStand) && !(opts && opts.unklar))) return null;
+  if (!ref || (!(ref.stand || ref.ohneStand) && !(opts && opts.fehlt))) return null;
   const box = boardEl('div', 'pb-bild-stand');
   if (ref.stand) {
     const warn = ref.stand.dirty !== false;
@@ -270,7 +271,7 @@ function boardBildStandEl(ref, opts) {
     if (ref.stand.extra && Object.keys(ref.stand.extra).length) box.append(boardBildExtraEl(ref.stand.extra));
   } else if (ref.ohneStand)
     box.append(boardEl('p', 'pb-bild-stand-zeile ohne', `kein Code-Stand: ${ref.ohneStand.grund}`));
-  else box.append(boardEl('p', 'pb-bild-stand-zeile ohne', 'Stand unklar'));
+  else box.append(boardEl('p', 'pb-bild-stand-zeile fehlt', 'Stand fehlt'));
   return box;
 }
 
@@ -294,6 +295,42 @@ function boardBilderStandEl(refs, opts) {
     wrap.append(b);
   }
   return wrap.children.length ? wrap : null;
+}
+
+/**
+ * Which picture belongs to which option (Nachtrag 6): under the options a group per option that has pictures ("a) Blau: Bild 1, 3" with small
+ * thumbnails) and one "ohne Option" group; Joe's choice highlights the pictures of its option. A picture is numbered by its place among the
+ * stored copies of the decision (the same numbers the CLI names). Null without any mapping (an old decision, one picture). Text and
+ * <img> only; the thumbnails are the board's own copies.
+ */
+function boardOptionBilderEl(task, e) {
+  const mitBild = (e.optionen || []).filter((o) => o.bilder && o.bilder.length);
+  const ohne = e.ohneOption || [];
+  if (!mitBild.length && !ohne.length) return null;
+  const pics = (e.refs || []).filter((r) => r.art === 'datei' && r.kopie && r.kopie.id);
+  const nr = (id) => pics.findIndex((r) => r.kopie.id === id) + 1;
+  const wahl = e.antwort && e.antwort.option;
+  const box = boardEl('div', 'pb-opt-bilder');
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', 'Zuordnung der Bilder zu den Optionen');
+  const gruppe = (cls, titel, ids, gewaehlt, key) => {
+    const g = boardEl('div', `pb-opt-bilder-gruppe ${cls}${gewaehlt ? ' gewaehlt' : ''}`);
+    if (key) g.dataset.key = key;
+    const nummern = ids.map(nr).filter((n) => n > 0);
+    g.append(boardEl('span', 'pb-opt-bilder-name', `${titel}: Bild ${nummern.join(', ')}`));
+    for (const id of ids) {
+      if (nr(id) < 1) continue;
+      const img = boardEl('img', 'pb-opt-bilder-bild');
+      img.alt = `Bild ${nr(id)}`;
+      img.setAttribute('loading', 'lazy');
+      img.src = boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`);
+      g.append(img);
+    }
+    return g;
+  };
+  for (const o of mitBild) box.append(gruppe('opt', `${o.key}) ${o.text}`, o.bilder, wahl === o.key, o.key));
+  if (ohne.length) box.append(gruppe('ohne', 'ohne Option', ohne, false, ''));
+  return box;
 }
 
 /** The finding text of a row shows this much before "mehr" (characters / lines). */

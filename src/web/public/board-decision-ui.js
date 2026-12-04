@@ -167,7 +167,7 @@ Object.assign(CodemanApp.prototype, {
     if (e.teile?.length)
       el.append(
         boardTeileEl(d.card.task, e.teile, e.refs, (list, k) => this._boardOpenLightbox?.(list, k), undefined, {
-          unklar: true,
+          fehlt: true,
         })
       );
     if (pics.length) {
@@ -193,9 +193,11 @@ Object.assign(CodemanApp.prototype, {
         g.append(v);
       });
       el.append(g);
-      const bs = typeof boardBilderStandEl === 'function' ? boardBilderStandEl(e.refs, { unklar: true }) : null;
+      const bs = typeof boardBilderStandEl === 'function' ? boardBilderStandEl(e.refs, { fehlt: true }) : null;
       if (bs) el.append(bs);
     }
+    const ob = typeof boardOptionBilderEl === 'function' ? boardOptionBilderEl(d.card.task, e) : null;
+    if (ob) el.append(ob);
     if (e.uebersteuert?.length) {
       const f = boardEl('span', 'pb-pill warn', '⚑ Prüfer übersteuert');
       f.title = `Beanstandet: ${e.uebersteuert.join(', ')}`;

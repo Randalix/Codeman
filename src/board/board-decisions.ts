@@ -16,7 +16,9 @@ export interface BoardEntscheidung {
   /** The agent's heading and background for Joe (optional; the card title heads it otherwise). */
   titel?: string;
   worum?: string;
-  optionen: { key: string; text: string }[];
+  optionen: { key: string; text: string; bilder?: string[] }[];
+  /** Copies that belong to no option (Nachtrag 6). */
+  ohneOption?: string[];
   empfehlung?: string;
   uebersteuert?: string[];
   teile?: BoardTeil[];
@@ -112,6 +114,7 @@ export function deriveDecisions(entries: readonly BoardEntry[]): BoardEntscheidu
       if (e.entscheidung.empfehlung) d.empfehlung = e.entscheidung.empfehlung;
       if (e.entscheidung.uebersteuert) d.uebersteuert = e.entscheidung.uebersteuert;
       if (e.entscheidung.teile) d.teile = e.entscheidung.teile;
+      if (e.entscheidung.ohneOption) d.ohneOption = e.entscheidung.ohneOption;
       if (e.entscheidung.stand) d.stand = e.entscheidung.stand;
       out.push(d);
       byId.set(e.id, d);

@@ -954,7 +954,7 @@ describe('abnahme/entscheidung: copies refused for an unknown card', () => {
         ...files,
       })
     ).toBe(2);
-    expect(x.calls).toHaveLength(0);
+    expect(x.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /api/board/stand-pflicht']);
   });
 });
 

@@ -74,6 +74,8 @@ export interface BoardConfig {
   benachrichtigung?: boolean;
   /** Folder of the level maps (`Lxx/Lxx.json`, `transform.json`, `Lxx.png`); only an absolute path switches them on. */
   levelkarten?: string;
+  /** `false` switches the required state of a picture off (`board entscheidung` / `board abnahme`); absent or invalid = on (board-stand-pflicht.ts). */
+  stand_pflicht?: boolean;
 }
 
 export interface ExecResult {

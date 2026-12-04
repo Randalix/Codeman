@@ -52,7 +52,9 @@ export interface VerlaufZeile {
   frageTs?: string;
   titel?: string;
   worum?: string;
-  optionen?: { key: string; text: string }[];
+  optionen?: { key: string; text: string; bilder?: string[] }[];
+  /** Nachtrag 6: copies that belong to no option. */
+  ohneOption?: string[];
   empfehlung?: string;
   wahl?: { option?: string; text: string; ueberApi: boolean };
   frueher?: {
@@ -118,6 +120,7 @@ export function verlaufZeilen(k: VerlaufKarte): VerlaufZeile[] {
       ...(d.titel ? { titel: d.titel } : {}),
       ...(d.worum ? { worum: d.worum } : {}),
       optionen: d.optionen,
+      ...(d.ohneOption ? { ohneOption: d.ohneOption } : {}),
       ...(d.empfehlung ? { empfehlung: d.empfehlung } : {}),
       wahl: { ...(a.option ? { option: a.option } : {}), text: a.text, ueberApi: a.quelle === 'api' },
       ...(a.frueher.length
@@ -300,6 +303,8 @@ export interface VerlaufEreignis {
   /** The full sha of the stored state, else null: NEVER guessed from `technik`. */
   commit: string | null;
   stand: AnfrageStand;
+  /** Nachtrag 5: a picture of this event has no state and nothing covers it (an event from before the state was required): "Stand fehlt". */
+  stand_fehlt: boolean;
   bilder: { host: string; pfad: string; board_kopie: string | null; stand: BildStand | { ohneStand: string } | null }[];
   geloescht: boolean;
   /** entscheidung: the id of the answer this one replaced / that replaced this one. */
@@ -308,13 +313,19 @@ export interface VerlaufEreignis {
   /** entscheidung: withdrawn AFTER the answer (the note stays with the answer). */
   zurueckgezogen?: { grund: string; ts: string };
   // What `board ereignis <id>` adds (not part of the export form):
-  optionen?: { key: string; text: string }[];
+  optionen?: { key: string; text: string; bilder?: string[] }[];
+  /** Nachtrag 6: copies (ids) that belong to NO option; decisions with a mapping only. */
+  ohne_option?: string[];
   empfehlung?: string;
   aenderung?: string;
 }
 
 /** The full sha of a state that names one commit (a picture's or a request's); else null. NEVER taken from free text. */
 const sidecarSha = (s: AnfrageStand): string | null => (s && 'sha' in s ? s.sha : null);
+
+/** A stored picture has no state of its own and the event's state (`stand`) does not cover it: "Stand fehlt" (Nachtrag 5, K13). */
+const fehltStand = (refs: readonly BoardRef[] | undefined, stand: AnfrageStand): boolean =>
+  stand === null && (refs ?? []).some((r) => r.art === 'datei' && !!r.kopie && !r.stand && !r.ohneStand);
 
 /** The first run of 7-40 hex characters (word boundaries) of a free text that has at least one letter a-f; else null. A digits-only run (a date, a number) is not a hash. */
 export function technikHex(technik: string | null | undefined): string | null {
@@ -372,6 +383,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         // The state of the decision's pictures as a whole (made by the server); null for an old decision or one without a picture.
         commit: sidecarSha(standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs)),
         stand: standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs),
+        stand_fehlt: fehltStand(q?.refs, standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs)),
         bilder: bilderVon(q?.refs),
         ersetzt: e.aendert ?? null,
         ersetzt_durch: g.ersetztDurch ?? null,
@@ -379,6 +391,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         ...(q?.entscheidung
           ? {
               optionen: q.entscheidung.optionen,
+              ...(q.entscheidung.ohneOption ? { ohne_option: q.entscheidung.ohneOption } : {}),
               ...(q.entscheidung.empfehlung ? { empfehlung: q.entscheidung.empfehlung } : {}),
             }
           : {}),
@@ -397,6 +410,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         technik_hex: technikHex(an?.anfrage?.technik),
         commit: sidecarSha(stand),
         stand,
+        stand_fehlt: fehltStand(an?.refs, stand),
         bilder: bilderVon(an?.refs),
         ersetzt: null,
         ersetzt_durch: null,
@@ -415,6 +429,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         technik_hex: technikHex(an?.anfrage?.technik),
         commit: sidecarSha(stand),
         stand,
+        stand_fehlt: fehltStand(an?.refs, stand),
         bilder: bilderVon(an?.refs),
         ersetzt: null,
         ersetzt_durch: null,
@@ -426,9 +441,13 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
 }
 
 /** The export form of an event: the fields of BK's export (plus `projekt`, `ersetzt`, `ersetzt_durch`, `zurueckgezogen`); the detail extras are left out. */
-export function ereignisExport(e: VerlaufEreignis): Omit<VerlaufEreignis, 'optionen' | 'empfehlung' | 'aenderung'> {
-  const { optionen: _o, empfehlung: _e, aenderung: _a, ...rest } = e;
-  return rest;
+export function ereignisExport(
+  e: VerlaufEreignis
+): Omit<VerlaufEreignis, 'optionen' | 'empfehlung' | 'aenderung'> & Pick<VerlaufEreignis, 'optionen'> {
+  const { optionen, empfehlung: _e, aenderung: _a, ...rest } = e;
+  // Nachtrag 6: the mapping of pictures to options (`optionen[].bilder`, `ohne_option`) is part of the export of a decision with one.
+  const mitZuordnung = optionen?.some((o) => o.bilder?.length) || e.ohne_option?.length;
+  return mitZuordnung ? { ...rest, optionen } : rest;
 }
 
 /** Oldest first; the same time by id: a total order (the export pages upwards). */

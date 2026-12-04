@@ -271,6 +271,12 @@ export interface BoardEntry {
   joeUebersteuert?: string[];
   /** For a click: where the request came from (the board UI marks its own requests) plus UA/IP. */
   klick?: BoardClickOrigin;
+  /**
+   * Stand-Sperren S2a (Nachtrag 5): Joe's click (`entschieden`, `abnahme`, `nachbessern`) on a question or request whose picture has NO state
+   * (made before the state was required) always succeeds and carries this note, appended with the click, never added later. The list of checks
+   * reads it. An older reader drops it.
+   */
+  nachpruefung?: { grund: 'stand-fehlt' };
   /** abnahme: the beleg entry this approval is for (a newer beleg reopens the decision). */
   beleg?: string;
   /** anfrage: an agent's approval request (its pictures are the entry's refs with copies). */
@@ -758,7 +764,10 @@ export interface BoardEntscheidungFelder {
   titel?: string;
   /** Background: what it is about, two or three sentences (≤ 600, one paragraph). */
   worum?: string;
-  optionen: { key: string; text: string }[];
+  /** `bilder`: the copies (ids) that belong to this option (Nachtrag 6, `--option-bild`); absent for an old decision or one without a mapping. */
+  optionen: { key: string; text: string; bilder?: string[] }[];
+  /** Copies that belong to NO option (`--option-bild -=<datei>`, e.g. a "before" picture): never chosen. */
+  ohneOption?: string[];
   empfehlung?: string;
   uebersteuert?: string[];
   teile?: BoardTeil[];
@@ -770,6 +779,12 @@ export interface BoardEntscheidungFelder {
   stand?: EreignisStand;
 }
 
+/** A list of copy ids as stored: only well-formed ids, no doubles, at most MAX_REFS (the route refuses a bad one on writing; a stored one stays readable). */
+function kopieIdListe(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((x): x is string => typeof x === 'string' && UUID_RE.test(x)))].slice(0, 16);
+}
+
 export const OPTION_KEY_RE = /^[a-z0-9]{1,8}$/;
 
 function normalizeEntscheidung(raw: unknown): BoardEntscheidungFelder | { error: string } {
@@ -777,16 +792,19 @@ function normalizeEntscheidung(raw: unknown): BoardEntscheidungFelder | { error:
   const r = raw as Record<string, unknown>;
   if (!Array.isArray(r.optionen) || r.optionen.length < 2 || r.optionen.length > 6)
     return { error: 'entscheidung needs 2-6 options' };
-  const optionen: { key: string; text: string }[] = [];
+  const optionen: { key: string; text: string; bilder?: string[] }[] = [];
   for (const o of r.optionen) {
     const x = (o ?? {}) as Record<string, unknown>;
     if (typeof x.key !== 'string' || !OPTION_KEY_RE.test(x.key)) return { error: 'option key: 1-8 of a-z, 0-9' };
     const why = textProblem(x.text, 120, `option ${x.key}`);
     if (why) return { error: why };
     if (optionen.some((y) => y.key === x.key)) return { error: `option ${x.key} twice` };
-    optionen.push({ key: x.key, text: x.text as string });
+    const bilder = kopieIdListe(x.bilder);
+    optionen.push({ key: x.key, text: x.text as string, ...(bilder.length ? { bilder } : {}) });
   }
   const out: BoardEntscheidungFelder = { optionen };
+  const ohneOption = kopieIdListe(r.ohneOption);
+  if (ohneOption.length) out.ohneOption = ohneOption;
   if (r.titel !== undefined) {
     const why =
       textProblem(r.titel, MAX_ENT_TITEL_CHARS, 'titel') ??
@@ -1188,6 +1206,8 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
     if (typeof e.klick.ua === 'string') entry.klick.ua = e.klick.ua;
     if (typeof e.klick.ip === 'string') entry.klick.ip = e.klick.ip;
   }
+  if (e.nachpruefung && typeof e.nachpruefung === 'object' && e.nachpruefung.grund === 'stand-fehlt')
+    entry.nachpruefung = { grund: 'stand-fehlt' };
   if (typeof e.beleg === 'string') entry.beleg = e.beleg;
   if (e.anfrage !== undefined) {
     const a = normalizeAnfrage(e.anfrage, false);
@@ -1289,6 +1309,7 @@ export interface AppendInput {
   joe?: string;
   joeUebersteuert?: string[];
   klick?: BoardClickOrigin;
+  nachpruefung?: { grund: 'stand-fehlt' };
   beleg?: string;
   anfrage?: unknown;
   anfrageId?: string;
@@ -1861,6 +1882,7 @@ export class BoardStore {
       if (input.klick.ua) entry.klick.ua = input.klick.ua.replace(CONTROL_RE_G, '').slice(0, 300);
       if (input.klick.ip) entry.klick.ip = input.klick.ip.replace(CONTROL_RE_G, '').slice(0, 64);
     }
+    if (input.nachpruefung?.grund === 'stand-fehlt') entry.nachpruefung = { grund: 'stand-fehlt' };
     if (input.beleg !== undefined) entry.beleg = input.beleg;
     if (input.an) entry.an = { session: input.an.session, name: input.an.name.slice(0, MAX_TITLE_CHARS) };
     if (input.tw !== undefined) {

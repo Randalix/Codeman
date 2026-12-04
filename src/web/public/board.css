@@ -6079,3 +6079,46 @@ button.pb-agent-knopf {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.pb-bild-stand-zeile.fehlt {
+  color: var(--pb-warn);
+  font-weight: 600;
+}
+/* Stand-Pflicht aus (board.json stand_pflicht: false): one red note over every board page. */
+.pb-standpflicht-aus {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--pb-bad);
+  background: var(--pb-bad-soft);
+  color: var(--pb-ink);
+  font-weight: 600;
+}
+.pb-standpflicht-aus[hidden] {
+  display: none;
+}
+
+.pb-opt-bilder {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+  font-size: 0.85em;
+}
+.pb-opt-bilder-gruppe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border-left: 3px solid var(--pb-rule);
+}
+.pb-opt-bilder-gruppe.gewaehlt {
+  border-left-color: var(--pb-accent);
+  background: var(--pb-warn-soft);
+  font-weight: 600;
+}
+.pb-opt-bilder-bild {
+  height: 36px;
+  width: auto;
+  border: 1px solid var(--pb-rule);
+}

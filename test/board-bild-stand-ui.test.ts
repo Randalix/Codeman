@@ -120,12 +120,15 @@ describe('without code, and "Stand unklar"', () => {
     expect(t.textContent).toBe('kein Code-Stand: <b>Plan</b>');
     expect(t.querySelector('b')).toBeNull();
   });
-  it('an old picture: "Stand unklar" in a DECISION (unklar), nothing in a request (its own line holds the state)', () => {
+  it('N5: an old picture says "Stand fehlt" in the warning colour (instead of the neutral "Stand unklar") where nothing else covers it; nothing where a commit of the request holds it', () => {
     const win = boot();
-    expect(win.__f.el(ref(1), { unklar: true }).textContent).toBe('Stand unklar');
+    const f = win.__f.el(ref(1), { fehlt: true });
+    expect(f.textContent).toBe('Stand fehlt');
+    expect(f.querySelector('.pb-bild-stand-zeile').classList.contains('fehlt')).toBe(true);
     expect(win.__f.el(ref(1))).toBeNull();
     expect(win.__f.liste([ref(1)])).toBeNull();
-    expect(win.__f.liste([ref(1)], { unklar: true }).textContent).toBe('Stand unklar');
+    expect(win.__f.liste([ref(1)], { fehlt: true }).textContent).toBe('Stand fehlt');
+    expect(css).toMatch(/\.pb-bild-stand-zeile\.fehlt \{[^}]*color: var\(--pb-warn\);/);
   });
   it('a list over several pictures names each by its file; a ref without a copy is not a picture here', () => {
     const win = boot();
@@ -188,7 +191,7 @@ describe('a gallery with parts: the line of the picture that is shown', () => {
       { name: 'L1', zustand: 'ok', bild: kopie(1).id },
       { name: 'L2', zustand: 'ok', bild: kopie(2).id },
     ];
-    const w = win.__f.teile('3f2a', teile, refs, undefined, undefined, { unklar: true });
+    const w = win.__f.teile('3f2a', teile, refs, undefined, undefined, { fehlt: true });
     win.document.body.append(w);
     const zeile = () => w.querySelector('.pb-teil-stand .pb-bild-stand-zeile')?.textContent;
     const kachel = (k: number) => w.querySelectorAll('.pb-teil')[k] as HTMLButtonElement;
@@ -200,7 +203,7 @@ describe('a gallery with parts: the line of the picture that is shown', () => {
     kachel(1).click(); // a second tap goes back to the overview
     expect(zeile()).toBe('kein Code-Stand: Foto');
   });
-  it('an old picture in a decision gallery says "Stand unklar"; in a request gallery nothing', () => {
+  it('an old picture in a decision gallery says "Stand fehlt"; in a request gallery nothing', () => {
     const win = boot();
     const w = win.__f.teile(
       '3f2a',
@@ -208,9 +211,9 @@ describe('a gallery with parts: the line of the picture that is shown', () => {
       [ref(1)],
       undefined,
       undefined,
-      { unklar: true }
+      { fehlt: true }
     );
-    expect(w.querySelector('.pb-teil-stand').textContent).toBe('Stand unklar');
+    expect(w.querySelector('.pb-teil-stand').textContent).toBe('Stand fehlt');
     const v = win.__f.teile('3f2a', [{ name: 'L1', zustand: 'ok', bild: kopie(1).id }], [ref(1)]);
     expect(v.querySelector('.pb-teil-stand').textContent).toBe('');
   });
