@@ -57,7 +57,10 @@ with `codeman agent ack` once handled — **reading is not acknowledging**, so a
 that was read but not acted on stays in the inbox instead of vanishing. `codeman agent ls`
 shows who is parked on their inbox since when (`WAIT`), so two agents waiting for each
 other's post are visible instead of silently stalled (HTTP:
-`POST/GET /api/v1/sessions/:id/inbox`, `POST …/inbox/ack`). Prefer it over `input` for
+`POST/GET /api/v1/sessions/:id/inbox`, `POST …/inbox/ack`). Every message ever posted, also an
+acknowledged one, is kept in a read-only **archive** (secrets masked):
+`codeman agent archiv suche <text> [--von <id>] [--an <id>] [--seit <ISO>] [--n <k>] [--json]`
+(`GET /api/v1/agent-inbox/archiv`); it shows all messages you may see and cannot change or delete anything. Prefer it over `input` for
 anything that is a message rather than a prompt — it never starts a billed turn and
 never risks a control byte in a fullscreen TUI.
 

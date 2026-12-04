@@ -394,6 +394,9 @@ export function describeRequestError(error: unknown): string {
 
 /** One line describing a failed response, for humans. Plain-text guards (401/403/429) have no envelope. */
 export function describeFailure(res: ApiResponse): string {
+  // The server refuses a request body over a route's limit before the route runs (Fastify's own answer, no envelope): say what it means.
+  if (res.status === 413)
+    return 'HTTP 413: the request is larger than the server accepts for this call (a mailbox message is at most 16 KiB: write longer text to a file in the workspace and post its path)';
   if (res.json && !res.json.success) {
     return `${res.json.errorCode ?? 'ERROR'}: ${res.json.error ?? 'request failed'} (HTTP ${res.status})`;
   }
@@ -2197,6 +2200,68 @@ function age(createdAt: number, now: number): string {
   return `${Math.round(s / 3600)}h`;
 }
 
+/** What `agent archiv suche` takes as its words: everything that starts with `-` is an unknown option (exit 2), never searched for. */
+export function archivSucheArgs(words: readonly string[]): { text: string } | { error: string } {
+  const unbekannt = words.find((w) => w.startsWith('-'));
+  if (unbekannt) return { error: `unbekannte Option ${unbekannt} (erlaubt: --von, --an, --seit, --n, --json)` };
+  const text = words.join(' ').trim();
+  return text
+    ? { text }
+    : {
+        error:
+          'Suchtext fehlt: codeman agent archiv suche <text> [--von <id>] [--an <id>] [--seit <ISO>] [--n <k>] [--json]',
+      };
+}
+
+interface ArchivRow {
+  id: string;
+  von: string;
+  an: string;
+  zeit: string;
+  text: string;
+  quiet?: boolean;
+  abgelehnt?: string;
+  maskiert?: number;
+}
+
+/**
+ * `agent archiv suche` — search the mailbox ARCHIVE (every message ever posted to an agent mailbox, also acknowledged ones; secrets masked).
+ * Read only. The line is `zeit von → an [id8] text` with the text cut to 200 characters; the text is the STORED, masked one, so a cut
+ * never shows part of a secret. `--json` prints the whole answer. Exit 2 for an unknown option or a bad value, 0 with or without hits.
+ */
+export async function agentArchivSuche(
+  deps: AgentDeps,
+  o: { text: string; von?: string; an?: string; seit?: string; n?: string }
+): Promise<number> {
+  let n: number | undefined;
+  if (o.n !== undefined) {
+    if (!/^\d{1,3}$/.test(o.n) || Number(o.n) < 1 || Number(o.n) > 500) return fail(deps, '--n: 1 bis 500', 2);
+    n = Number(o.n);
+  }
+  const res = await deps.request(deps.ctx, {
+    method: 'GET',
+    path: '/api/v1/agent-inbox/archiv',
+    query: { suche: o.text, von: o.von, an: o.an, seit: o.seit, n },
+  });
+  if (!res.json?.success) return fail(deps, describeFailure(res), res.status === 400 ? 2 : EXIT.error);
+  const data = res.json.data as { zeilen?: ArchivRow[]; kaputt?: number } | undefined;
+  const zeilen = data?.zeilen ?? [];
+  if (deps.json) {
+    emitJson(deps, data ?? {});
+    return EXIT.ok;
+  }
+  const kurz = (id: string) => (id === 'user' ? 'user' : id.slice(0, 8));
+  for (const z of zeilen) {
+    const eine = terminalSafeText(z.text).replace(/\s+/g, ' ').trim();
+    const text = eine.length > 200 ? `${eine.slice(0, 199)}…` : eine;
+    const marke = z.abgelehnt ? `‹abgelehnt: ${z.abgelehnt}› ` : '';
+    deps.io.out(`${z.zeit} ${kurz(z.von)} → ${kurz(z.an)} [${z.id.slice(0, 8)}] ${marke}${text}`);
+  }
+  if (zeilen.length === 0) deps.io.out(palette.muted('keine Treffer'));
+  if (data?.kaputt) deps.io.err(palette.muted(`${data.kaputt} unlesbare Zeile(n) im Archiv übersprungen`));
+  return EXIT.ok;
+}
+
 /**
  * `agent inbox` — read this session's inbox (or peek at another's). Removes nothing:
  * a message stays until `agent ack`. Only reading your OWN inbox marks messages seen
@@ -3535,6 +3600,37 @@ export function registerAgentCommands(program: Command): Command {
           if ('error' in wait) return fail(deps, wait.error, EXIT.refused);
           return agentInboxRead(deps, { id: wait.id, waitMs: wait.waitMs, peek: Boolean(options.peek) });
         })
+    );
+
+  const archiv = agent
+    .command('archiv')
+    .description(
+      'The mailbox archive: every message ever posted to an agent mailbox, also acknowledged ones (secrets masked). Read only. Shows all messages you may see'
+    );
+  archiv
+    .command('suche [text...]')
+    .description(
+      'Search the archive (newest first, default the last 30 days). The text is a case-insensitive part of the message. Shows all messages you may see; read only'
+    )
+    .option('--von <id>', 'Only messages from this session (8+ characters of its id) or `user`')
+    .option('--an <id>', 'Only messages to this session (8+ characters of its id) or `user`')
+    .option('--seit <ISO>', 'Only messages since this date or time (default: 30 days back)')
+    .option('--n <k>', 'At most k lines (1-500, default 50)')
+    .option('--json', 'Machine-readable output')
+    // An unknown option is refused by us (exit 2), not by commander (exit 1): keep it among the words.
+    .allowUnknownOption()
+    .action((words: string[], options: { von?: string; an?: string; seit?: string; n?: string; json?: boolean }) =>
+      run(Boolean(options.json), async (deps) => {
+        const a = archivSucheArgs(words);
+        if ('error' in a) return fail(deps, a.error, 2);
+        return agentArchivSuche(deps, {
+          text: a.text,
+          von: options.von,
+          an: options.an,
+          seit: options.seit,
+          n: options.n,
+        });
+      })
     );
 
   agent

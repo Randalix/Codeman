@@ -132,7 +132,8 @@ import {
 } from './session-listener-wiring.js';
 import { sessionWaits } from './session-wait-registry.js';
 import { intentStore } from '../intent-store.js';
-import { agentInbox } from './agent-inbox.js';
+import { agentInbox, type PostEvent } from './agent-inbox.js';
+import { AgentInboxArchiv } from './agent-inbox-archiv.js';
 import { agentInboxPersistence } from './agent-inbox-persistence.js';
 import { AI_CHECK_MODEL } from '../config/ai-defaults.js';
 import { approvalInbox } from './approval-inbox.js';
@@ -517,6 +518,14 @@ export class WebServer extends EventEmitter {
     saveSubscriptions: (snapshot) => this.persistReportSubscriptions(snapshot),
   });
   private unsubscribeCoordinatorReports: (() => void) | null = null;
+  /**
+   * The mailbox archive (agent-inbox-archiv.ts): every post, append-only per month, always on. The owners of the two sessions are stamped
+   * at post time in multi-user mode, so a line keeps them after a session is deleted.
+   */
+  private readonly agentInboxArchiv = new AgentInboxArchiv({
+    ownerOf: (id) => (isMultiUserMode() ? this.sessions.get(id)?.owner : undefined),
+  });
+  private unsubscribeArchiv: (() => void) | null = null;
   private respawnControllers: Map<string, RespawnController> = new Map();
   private respawnTimers: Map<string, { timer: NodeJS.Timeout; endAt: number; startedAt: number }> = new Map();
   private runSummaryTrackers: Map<string, RunSummaryTracker> = new Map();
@@ -3773,6 +3782,10 @@ export class WebServer extends EventEmitter {
       this._settingsCache = null;
     }
 
+    // The mailbox archive hears every post from here on (before any route can answer), in every mode, tests included.
+    this.unsubscribeArchiv?.();
+    this.unsubscribeArchiv = agentInbox.onPost((e) => this.agentInboxArchiv.schreibe(e));
+
     // Restore mux sessions BEFORE accepting connections
     // This prevents race conditions where clients connect before state is ready
     // CRITICAL: Skip in test mode to prevent tests from picking up user sessions
@@ -3780,7 +3793,25 @@ export class WebServer extends EventEmitter {
       // Pending agent mail first (opt-in snapshot), so it is in place before any
       // route can answer. Pruned against the restored sessions in finalizeRestoredState.
       const restoredMail = agentInboxPersistence.load(await this.getAgentInboxPersistEnabled());
-      if (restoredMail > 0) console.log(`[AgentInbox] restored ${restoredMail} pending message(s)`);
+      if (restoredMail > 0) {
+        console.log(`[AgentInbox] restored ${restoredMail} pending message(s)`);
+        // Once: what the snapshot holds may predate the archive; it goes in unless its id is there already.
+        const offene: PostEvent[] = [];
+        for (const [to, queue] of Object.entries(agentInbox.snapshot().inboxes))
+          for (const m of queue)
+            offene.push({
+              id: m.id,
+              to,
+              from: m.from,
+              text: m.text,
+              createdAt: m.createdAt,
+              quiet: !!m.quiet,
+              bytes: Buffer.byteLength(m.text, 'utf8'),
+            });
+        void this.agentInboxArchiv
+          .uebernehme(offene)
+          .catch((err) => console.warn(`[AgentInboxArchiv] takeover failed: ${(err as Error).message}`));
+      }
       const restored = await this.restoreMuxSessions();
       await this.finalizeRestoredState(restored);
       void this.discordBridge
@@ -5053,6 +5084,9 @@ export class WebServer extends EventEmitter {
     // A post within the debounce window before shutdown would otherwise not reach disk.
     // Flushed again after `app.close()` below, for a post that lands in between.
     agentInboxPersistence.flush();
+    // The archive: what is in the write chain gets a few seconds to land (a hanging disk must not hold the stop). Flushed again after
+    // `app.close()` below, for a post that lands in between (the listener stays until then).
+    await this.agentInboxArchiv.flush(5000);
     // Same reason as `cancelEverything` above: an in-flight wake is awaited by a request,
     // and `app.close()` (at the end of this method) does not abort in-flight requests,
     // so without this a restart during a wake waits out the readiness poll.
@@ -5213,6 +5247,9 @@ export class WebServer extends EventEmitter {
       // would otherwise sit in an unref'd debounce timer and never reach disk.
       agentInboxPersistence.flush();
     }
+    this.unsubscribeArchiv?.();
+    this.unsubscribeArchiv = null;
+    await this.agentInboxArchiv.flush(5000);
   }
 }
 
