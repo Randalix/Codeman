@@ -24,6 +24,7 @@ import type { BoardConfig } from './tw-source.js';
 import { UUID_RE } from './board-store.js';
 import { PUNKT_KEY_RE, ZUSTAND_MAX } from './board-punkte.js';
 import { MAX_MS_FELDER, MS_FELDER_LEVEL, type MsFeldDef } from './board-ms-info.js';
+import { ABNAHME_SPALTE_RE, MAX_ABNAHME_SPALTEN } from './board-abnahme.js';
 import { seiteOf, type SeitenAbschnitt } from './board-seite.js';
 
 export interface BoardProject {
@@ -124,7 +125,9 @@ export interface BoardBereich extends BoardQuelle {
   /** The page of its milestones (`seite`, page builder G0a, checked by `seiteOf`); null = the standard page. */
   seite: SeitenAbschnitt[] | null;
   /** The area's own page: `tafel` = the picture board of its families on top (G2b); null = as before. */
-  uebersicht: 'tafel' | null;
+  uebersicht: 'tafel' | 'abnahme' | null;
+  /** `uebersicht: "abnahme"` (the matrix "Abgenommener Stand"): the order of its columns (names of check points; K7), absent = the tree's order. */
+  abnahmeSpalten: string[] | null;
   /** What `seiteOf` dropped or changed, for the log and the page (no text from board.json over 80 characters). */
   seiteWarnungen: string[];
   /** The area's lead (`leitung`: session name or id prefix): sets points and relations here directly. */
@@ -245,12 +248,37 @@ export function loadProjectMap(
     const felder = feldDefs(b.steckbrief_felder, key);
     const seite = seiteOf(b.seite, felder ?? MS_FELDER_LEVEL);
     warnSeite(key, seite.warnungen);
-    // G2b: `uebersicht` only 'tafel'; another value is a warning and falls away.
-    const uebersicht = b.uebersicht === 'tafel' ? ('tafel' as const) : null;
+    // G2b: `uebersicht` is 'tafel' or 'abnahme'; another value is a warning and falls away.
+    const uebersicht =
+      b.uebersicht === 'tafel' ? ('tafel' as const) : b.uebersicht === 'abnahme' ? ('abnahme' as const) : null;
     if (b.uebersicht !== undefined && uebersicht === null) {
       const w = `uebersicht ${JSON.stringify(b.uebersicht)?.slice(0, 40)} unbekannt, ohne Übersicht`;
       seite.warnungen.push(w);
       warnSeite(key, [w]);
+    }
+    // `abnahme: { spalten: [...] }` (only with `uebersicht: "abnahme"`): valid names ^[a-z0-9_-]{1,32}$, at most 12, no doubles; a bad one
+    // falls away with a warning, the area stays (K7).
+    let abnahmeSpalten: string[] | null = null;
+    if (uebersicht === 'abnahme' && b.abnahme !== undefined) {
+      const roh =
+        b.abnahme && typeof b.abnahme === 'object' ? (b.abnahme as Record<string, unknown>).spalten : undefined;
+      const w: string[] = [];
+      if (roh !== undefined && !Array.isArray(roh)) w.push('abnahme.spalten ist keine Liste, Reihenfolge des Baums');
+      else if (Array.isArray(roh)) {
+        const ok: string[] = [];
+        for (const sp of roh) {
+          const zeig = typeof sp === 'string' ? sp.slice(0, 40) : String(JSON.stringify(sp)).slice(0, 40);
+          if (typeof sp !== 'string' || !ABNAHME_SPALTE_RE.test(sp))
+            w.push(`abnahme.spalten: ${zeig} ist kein Name (a-z, 0-9, _ -, höchstens 32), fällt weg`);
+          else if (ok.includes(sp)) w.push(`abnahme.spalten: ${zeig} doppelt, fällt weg`);
+          else if (ok.length >= MAX_ABNAHME_SPALTEN)
+            w.push(`abnahme.spalten: mehr als ${MAX_ABNAHME_SPALTEN} Spalten, ${zeig} fällt weg`);
+          else ok.push(sp);
+        }
+        if (ok.length) abnahmeSpalten = ok;
+      }
+      seite.warnungen.push(...w);
+      warnSeite(key, w);
     }
     bereiche.push({
       key,
@@ -263,6 +291,7 @@ export function loadProjectMap(
       steckbriefFelder: felder,
       seite: seite.seite,
       uebersicht,
+      abnahmeSpalten,
       seiteWarnungen: seite.warnungen,
       leitung: oneLine(b.leitung, 64),
       ...quelleOf(b),

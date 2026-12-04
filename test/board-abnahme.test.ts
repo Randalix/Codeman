@@ -8,7 +8,9 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { abnahmeMatrix, zelleAusLook } from '../src/board/board-abnahme.js';
-import { SEITE_BAUSTEINE, seiteOf } from '../src/board/board-seite.js';
+import { SEITE_BAUSTEINE, seiteLookFuer, seiteLookNurUnterpunkte, seiteOf } from '../src/board/board-seite.js';
+import { loadProjects } from '../src/board/board-projects.js';
+import { traegtProfil, unterpunktUnterMeilenstein } from '../src/board/board-punkte.js';
 import { leiteLookAb, type LookZeile } from '../src/board/board-ms-look.js';
 
 const NOW = Date.parse('2026-12-04T12:00:00.000Z');
@@ -43,11 +45,13 @@ const zurueck = (ref: string, ts: string): LookZeile =>
 const BILD = (i: number) => `c0c0c0c0-1111-4222-8333-44445555000${i}`;
 const stand = (...z: LookZeile[]) => leiteLookAb(z, NOW);
 
-const p = (key: string, name: string, eltern: string | null = null, bereich = 'autos') => ({
+// A top point is a milestone (the start list), a check point a sub-point (`board punkt … --art unterpunkt --eltern`).
+const p = (key: string, name: string, eltern: string | null = null, bereich = 'autos', art?: string) => ({
   key,
   name,
   bereich,
   eltern,
+  art: art ?? (eltern && eltern.startsWith('au-') ? 'unterpunkt' : 'meilenstein'),
 });
 const AUTOS = [
   p('au-sedan', 'Sedan'),
@@ -101,6 +105,20 @@ describe('rows and columns come from the keys', () => {
     });
     expect(m.spalten.map((s) => s.pruefpunkt)).toEqual(['look', 'glow', 'kegel']);
     expect(m.hinweise.fremdeKinder).toEqual([{ auto: 'au-sedan', key: 'lose-glow' }]);
+  });
+  it('cars are milestones and check points are sub-points: a child of another kind is no column and is named; a top point that is no milestone is no row', () => {
+    const m = abnahmeMatrix({
+      bereich: 'autos',
+      punkte: [
+        ...AUTOS,
+        p('au-sedan-punkt', 'Punkt', 'au-sedan', 'autos', 'punkt'),
+        p('au-thema', 'Ein Punkt', null, 'autos', 'punkt'),
+      ],
+      look: ohneLook,
+    });
+    expect(m.zeilen.map((z) => z.auto.key)).toEqual(['au-sedan', 'au-muscle']);
+    expect(m.spalten.map((s) => s.pruefpunkt)).toEqual(['look', 'glow', 'kegel']);
+    expect(m.hinweise.fremdeKinder).toEqual([{ auto: 'au-sedan', key: 'au-sedan-punkt' }]);
   });
   it('more than 12 columns: the first 12 stand and the note says how many were left out', () => {
     const viele = [p('au-x', 'X')];
@@ -204,54 +222,130 @@ describe('a cell from the look stage of the child point', () => {
   });
 });
 
-describe('the option `spalten` of the block `abnahme` in a page list (K7)', () => {
-  const lies = (e: Record<string, unknown>) => seiteOf([{ baustein: 'kopf' }, { baustein: 'abnahme', ...e }], []);
-  const abn = (r: ReturnType<typeof seiteOf>) => r.seite!.find((a) => a.baustein === 'abnahme')!;
+describe('the matrix is an overview of the area: `uebersicht: "abnahme"` with `abnahme.spalten` (K7)', () => {
+  const lies = (uebersicht: unknown, abnahme?: unknown) =>
+    loadProjects({
+      projekte: {
+        neon: {
+          name: 'N',
+          bereiche: [{ key: 'autos', name: 'Autos', uebersicht, ...(abnahme !== undefined ? { abnahme } : {}) }],
+        },
+      },
+    } as never).list[0].bereiche[0];
 
-  it('the block is a known block and stands once', () => {
-    expect(SEITE_BAUSTEINE).toContain('abnahme');
-    const r = seiteOf([{ baustein: 'abnahme' }, { baustein: 'abnahme' }], []);
-    expect(r.seite!.map((a) => a.baustein)).toEqual(['abnahme']);
-  });
-  it('valid names are kept in order', () => {
-    expect(abn(lies({ spalten: ['look', 'lack', 'kegel', 'glow'] })).spalten).toEqual([
-      'look',
-      'lack',
-      'kegel',
-      'glow',
-    ]);
-  });
-  it('invalid names, duplicates and more than 12 fall away with a warning; the page stays', () => {
-    const lang = Array.from({ length: 14 }, (_, i) => `s${i}`);
-    const r = lies({ spalten: ['look', 'LOOK', 'a b', '', 5, 'x'.repeat(33), 'look', ...lang] });
-    expect(abn(r).spalten).toEqual(['look', ...lang.slice(0, 11)]);
-    const w = r.warnungen.join('\n');
-    expect(w).toMatch(/Spalte LOOK ist kein Name/);
-    expect(w).toMatch(/Spalte look doppelt/);
-    expect(w).toMatch(/mehr als 12 Spalten/);
-    expect(r.seite!.map((a) => a.baustein)).toEqual(['kopf', 'abnahme']);
-  });
-  it('a `spalten` that is no list, or has no valid name, leaves the block without the option (tree order) and warns', () => {
-    const a = lies({ spalten: 'look' });
-    expect(abn(a).spalten).toBeUndefined();
-    expect(a.warnungen.join(' ')).toMatch(/spalten ist keine Liste/);
-    const b = lies({ spalten: ['A B'] });
-    expect(abn(b).spalten).toBeUndefined();
-    expect(abn(b).baustein).toBe('abnahme');
-  });
-  it("the way back at today's reader: an unknown option on any block and an unknown block do not break the page", () => {
-    const r = seiteOf(
-      [
-        { baustein: 'kopf' },
-        { baustein: 'bilder', spalten: ['look'] },
-        { baustein: 'zukunft', x: 1 },
-        { baustein: 'merkmale' },
-      ],
-      []
-    );
-    expect(r.seite!.map((a) => a.baustein)).toEqual(['kopf', 'bilder', 'merkmale']);
-    expect((r.seite![1] as { spalten?: unknown }).spalten).toBeUndefined();
+  it('`abnahme` is no block of a page (the matrix is an overview, not a building block)', () => {
+    expect(SEITE_BAUSTEINE).not.toContain('abnahme');
+    const r = seiteOf([{ baustein: 'kopf' }, { baustein: 'abnahme' }], []);
+    expect(r.seite!.map((a) => a.baustein)).toEqual(['kopf']);
     expect(r.warnungen.join(' ')).toMatch(/unbekannter Baustein/);
+  });
+  it('`uebersicht: "abnahme"` is read next to "tafel"; the columns in the given order', () => {
+    const b = lies('abnahme', { spalten: ['look', 'lack', 'kegel'] });
+    expect(b.uebersicht).toBe('abnahme');
+    expect(b.abnahmeSpalten).toEqual(['look', 'lack', 'kegel']);
+    expect(lies('tafel').uebersicht).toBe('tafel');
+    expect(lies('abnahme').abnahmeSpalten).toBeNull(); // no list: the tree's order
+  });
+  it("the way back at today's reader: an unknown `uebersicht` falls back to the standard overview with a warning (the area stays)", () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const b = lies('zukunft');
+      expect(b.uebersicht).toBeNull();
+      expect(b.abnahmeSpalten).toBeNull();
+      expect(b.seiteWarnungen.join(' ')).toMatch(/uebersicht "zukunft" unbekannt/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it('invalid names, duplicates and more than 12 fall away with a warning; the area and the overview stay', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const lang = Array.from({ length: 14 }, (_, i) => `s${i}`);
+      const b = lies('abnahme', { spalten: ['look', 'LOOK', 'a b', '', 5, 'x'.repeat(33), 'look', ...lang] });
+      expect(b.abnahmeSpalten).toEqual(['look', ...lang.slice(0, 11)]);
+      const w = b.seiteWarnungen.join('\n');
+      expect(w).toMatch(/LOOK ist kein Name/);
+      expect(w).toMatch(/look doppelt/);
+      expect(w).toMatch(/mehr als 12 Spalten/);
+      expect(b.uebersicht).toBe('abnahme');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+  it("`spalten` that is no list, or has no valid name, means the tree's order, with a warning; `abnahme` without the overview is ignored", () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const a = lies('abnahme', { spalten: 'look' });
+      expect(a.abnahmeSpalten).toBeNull();
+      expect(a.seiteWarnungen.join(' ')).toMatch(/keine Liste/);
+      expect(lies('abnahme', { spalten: ['A B'] }).abnahmeSpalten).toBeNull();
+      expect(lies('tafel', { spalten: ['look'] }).abnahmeSpalten).toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('the look stage for sub-points only (`kopf.look: "nur-unterpunkte"`, P2)', () => {
+  const seite = (kopf: Record<string, unknown>) => seiteOf([{ baustein: 'kopf', ...kopf }], []);
+  it('is read with `stand: "look"`; the rule hangs on the KIND of the point', () => {
+    const r = seite({ stand: 'look', look: 'nur-unterpunkte' });
+    expect(r.seite![0]).toMatchObject({ stand: 'look', look: 'nur-unterpunkte' });
+    expect(seiteLookFuer(r.seite!, 'unterpunkt')).toBe(true);
+    expect(seiteLookFuer(r.seite!, 'meilenstein')).toBe(false);
+    expect(seiteLookNurUnterpunkte(r.seite!)).toBe(true);
+    const ohne = seite({ stand: 'look' });
+    expect(seiteLookFuer(ohne.seite!, 'meilenstein')).toBe(true);
+    expect(seiteLookFuer(ohne.seite!, 'unterpunkt')).toBe(true);
+    expect(seiteLookFuer(seite({}).seite!, 'unterpunkt')).toBe(false);
+  });
+  it('an unknown value, or the option without `stand: "look"`, falls away with a warning; the page stays', () => {
+    const a = seite({ stand: 'look', look: 'alle' });
+    expect(a.seite![0].look).toBeUndefined();
+    expect(a.seite![0].stand).toBe('look');
+    expect(a.warnungen.join(' ')).toMatch(/look "alle" unbekannt|look alle unbekannt/);
+    const b = seite({ look: 'nur-unterpunkte' });
+    expect(b.seite![0].look).toBeUndefined();
+    expect(b.warnungen.join(' ')).toMatch(/nur zusammen mit stand/);
+  });
+  it("the way back at today's reader: the option is ignored (a milestone then has the stage again), nothing breaks", () => {
+    // At the reader before this package `look` on a `kopf` is an option it does not know: the page and `stand: "look"` stay.
+    const r = seite({ stand: 'look', look: 'nur-unterpunkte' });
+    expect(r.seite!.map((x) => x.baustein)).toEqual(['kopf']);
+  });
+});
+
+describe('which points carry a profile (F1, one function)', () => {
+  const P = (key: string, art: string, eltern: string | null, extra: Record<string, unknown> = {}) => ({
+    key,
+    art,
+    eltern,
+    bereich: null,
+    ...extra,
+  });
+  const alle = [
+    P('au', 'meilenstein', null, { bereich: 'autos' }),
+    P('au-glow', 'unterpunkt', 'au'),
+    P('au-thema', 'unterpunkt', 'au', { thema: true }),
+    P('lose', 'unterpunkt', null),
+    P('lose-thema', 'unterpunkt', null, { thema: true }),
+    P('au-punkt', 'punkt', 'au'),
+    P('au-glow-x', 'unterpunkt', 'au-glow'),
+    P('ohne-bereich', 'meilenstein', null),
+    P('ohne-bereich-kind', 'unterpunkt', 'ohne-bereich'),
+  ] as never[];
+  const trifft = (key: string) => alle.find((x) => (x as { key: string }).key === key) as never;
+  it('a sub-point under a milestone with an area (thema or not): `unterpunktUnterMeilenstein`; a plain sub-point without a parent, a point of kind `punkt`, a sub-point under a sub-point: no', () => {
+    expect(unterpunktUnterMeilenstein(trifft('au-glow'), alle)).toBe(true);
+    expect(unterpunktUnterMeilenstein(trifft('au-thema'), alle)).toBe(true);
+    for (const k of ['lose', 'lose-thema', 'au-punkt', 'au-glow-x', 'au', 'ohne-bereich-kind'])
+      expect(unterpunktUnterMeilenstein(trifft(k), alle), k).toBe(false);
+  });
+  it('`traegtProfil` (the profile) = milestone, a topic, or such a sub-point; the topic alone still carries a profile as before', () => {
+    for (const k of ['au', 'au-glow', 'au-thema', 'lose-thema', 'ohne-bereich'])
+      expect(traegtProfil(trifft(k), alle), k).toBe(true);
+    for (const k of ['lose', 'au-punkt', 'au-glow-x', 'ohne-bereich-kind'])
+      expect(traegtProfil(trifft(k), alle), k).toBe(false);
   });
 });
 

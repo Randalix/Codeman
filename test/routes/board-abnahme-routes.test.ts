@@ -39,42 +39,58 @@ const ms = (key: string, name: string, extra: Record<string, unknown> = {}) => (
   name,
   ...extra,
 });
-const cfg = (seite: unknown): BoardConfig =>
+const cfg = (
+  seite: unknown,
+  uebersicht: unknown = 'abnahme',
+  abnahme: unknown = { spalten: ['kegel', 'glow'] }
+): BoardConfig =>
   ({
     projekte: {
       neon: {
         name: 'Neon Getaway',
+        koordinator: 'neon-koord',
         bereiche: [
-          { key: 'autos', name: 'Autos', leitung: 'fahrzeuge-w1', seite },
+          {
+            key: 'autos',
+            name: 'Autos',
+            leitung: 'fahrzeuge-w1',
+            seite,
+            ...(uebersicht ? { uebersicht } : {}),
+            ...(abnahme ? { abnahme } : {}),
+          },
           { key: 'level', name: 'Level' },
         ],
         meilensteine: [
           ms('au-sedan', 'Sedan'),
-          ms('au-sedan-look', 'Look', { eltern: 'au-sedan' }),
-          ms('au-sedan-glow', 'Glow', { eltern: 'au-sedan' }),
           ms('au-muscle', 'Muscle'),
-          ms('au-muscle-glow', 'Glow', { eltern: 'au-muscle' }),
-          ms('au-muscle-kegel', 'Kegel', { eltern: 'au-muscle' }),
           ms('au-panzer', 'Panzer'),
           { key: 'lv-01', bereich: 'level', name: 'Level 1' },
         ],
       },
     },
   }) as never;
-const MIT_LOOK = [
-  { baustein: 'kopf', stand: 'look' },
-  { baustein: 'abnahme', spalten: ['kegel', 'glow'] },
-  { baustein: 'bilder' },
+/** The check points: sub-points WITHOUT thema under their car (made with `board punkt … --art unterpunkt --eltern`). */
+const KINDER: [string, string, string][] = [
+  ['au-sedan-look', 'Look', 'au-sedan'],
+  ['au-sedan-glow', 'Glow', 'au-sedan'],
+  ['au-muscle-glow', 'Glow', 'au-muscle'],
+  ['au-muscle-kegel', 'Kegel', 'au-muscle'],
 ];
+const MIT_LOOK = [{ baustein: 'kopf', stand: 'look', look: 'nur-unterpunkte' }, { baustein: 'bilder' }];
 
 describe('GET …/bereich/:bereich/abnahme', () => {
   let app: FastifyInstance;
   let ctx: MockRouteContext;
   let dir: string;
   let looks: MsLookStore;
+  let boardStore: BoardStore;
   let uhr = Date.parse('2026-12-04T10:00:00Z');
 
-  const bauen = async (seite: unknown) => {
+  const bauen = async (
+    seite: unknown,
+    uebersicht: unknown = 'abnahme',
+    abnahme: unknown = { spalten: ['kegel', 'glow'] }
+  ) => {
     agentInbox.resetForTests();
     dir = mkdtempSync(join(tmpdir(), 'board-abn-'));
     app = Fastify({ logger: false });
@@ -84,12 +100,13 @@ describe('GET …/bereich/:bereich/abnahme', () => {
     s.name = 'fahrzeuge-w1';
     ctx.sessions.set(LEAD, s as never);
     const store = new BoardStore(dir);
+    boardStore = store;
     const tw = new TwSource({
       loadConfig: () => ({ taskwarrior: { argv: ['/fake'] } }),
       exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: true, ergebnis: [] }), stderr: '' }),
       ttlMs: 0,
     } as never);
-    const c = cfg(seite);
+    const c = cfg(seite, uebersicht, abnahme);
     const service = new BoardService(
       store,
       tw,
@@ -124,6 +141,16 @@ describe('GET …/bereich/:bereich/abnahme', () => {
     installRouteErrorHandler(app);
     await app.ready();
     await service.snapshot();
+    // The check points: made the way the CLI makes them (`board punkt <key> <name> --art unterpunkt --eltern <car>`).
+    for (const [key, name, eltern] of KINDER) {
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/board/projekt/neon/punkt',
+        headers: asLead,
+        payload: { key, name, art: 'unterpunkt', eltern },
+      });
+      if (r.statusCode !== 200) throw new Error(`could not make ${key}: ${r.statusCode} ${r.body}`);
+    }
   };
   afterEach(async () => {
     await app.close();
@@ -191,7 +218,7 @@ describe('GET …/bereich/:bereich/abnahme', () => {
   it("without the option `spalten` the tree's order stands", async () => {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
-    await bauen([{ baustein: 'kopf', stand: 'look' }, { baustein: 'abnahme' }]);
+    await bauen([{ baustein: 'kopf', stand: 'look' }], 'abnahme', null);
     expect((await hole()).json().data.spalten.map((s: { pruefpunkt: string }) => s.pruefpunkt)).toEqual([
       'look',
       'glow',
@@ -211,9 +238,8 @@ describe('GET …/bereich/:bereich/abnahme', () => {
     expect((await hole('gibtsnicht')).statusCode).toBe(404);
     expect((await hole('neon', 'gibtsnicht')).statusCode).toBe(404);
     expect((await hole('Neon', 'autos')).statusCode).toBe(400);
-    const level = (await hole('neon', 'level')).json().data;
-    expect(level.zeilen).toEqual([]);
-    expect(level.hinweise.ohnePruefpunkte).toEqual([{ key: 'lv-01', name: 'Level 1' }]);
+    // only an area with the overview `uebersicht: "abnahme"` has a matrix (like the picture board)
+    expect((await hole('neon', 'level')).statusCode).toBe(404);
   });
   it('reading only: there is no POST on the route; the way to approve stays the look route of the child point (Joe only, UI marker)', async () => {
     const post = await app.inject({
@@ -232,5 +258,136 @@ describe('GET …/bereich/:bereich/abnahme', () => {
     expect(joeOhne.statusCode).toBeGreaterThanOrEqual(400);
     expect((await hole()).json().data.zahlen.abgenommen).toBe(0);
     void asUi;
+  });
+
+  describe('F1 (b): the check points are sub-points without thema under a milestone; P2: the look only for sub-points', () => {
+    const look = (key: string, body: Record<string, unknown>, headers: Record<string, string>) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/board/projekt/neon/meilenstein/${key}/look`,
+        headers,
+        payload: body as never,
+      });
+    const kommentar = (key: string, headers: Record<string, string> = asUi) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/board/projekt/neon/meilenstein/${key}/kommentar`,
+        headers,
+        payload: { typ: 'kommentar', text: 'Glow zu schwach', anker: { teil: 'punkt' } },
+      });
+    const bildDa = (key: string) => {
+      // a copy the point knows: an info entry that names it
+      const id = '33333333-3333-4333-8333-333333333333';
+      return id + key;
+    };
+    void bildDa;
+
+    it('the sub-point carries a profile: the profile answer exists, and so do comments from Joe', async () => {
+      expect(
+        (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/au-sedan-glow' })).statusCode
+      ).toBe(200);
+      const r = await kommentar('au-sedan-glow');
+      expect(r.statusCode, r.body).toBe(200);
+    });
+    it('a sub-point WITHOUT a milestone parent still gets no comments (404 / 400 as before); so does a point of kind `punkt` with a parent', async () => {
+      const mk = (payload: Record<string, unknown>) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/board/projekt/neon/punkt',
+          headers: asLead,
+          payload: payload as never,
+        });
+      expect((await mk({ key: 'lose-eins', name: 'Lose', art: 'unterpunkt', bereich: 'autos' })).statusCode).toBe(200);
+      // as before this change: a plain sub-point is not found as a milestone at all (404); a point of kind `punkt` and a sub-point under a sub-point likewise; a topic without a milestone parent gets 400
+      expect((await kommentar('lose-eins')).statusCode).toBe(404);
+      expect(
+        (await mk({ key: 'lose-thema', name: 'Lose Thema', art: 'unterpunkt', bereich: 'autos', thema: true }))
+          .statusCode
+      ).toBe(200);
+      expect((await kommentar('lose-thema')).statusCode).toBe(400);
+      expect((await mk({ key: 'au-sedan-punkt', name: 'Punkt', art: 'punkt', eltern: 'au-sedan' })).statusCode).toBe(
+        200
+      );
+      expect((await kommentar('au-sedan-punkt')).statusCode).toBe(404);
+      // a sub-point under a sub-point (no milestone parent) is no check point either
+      expect(
+        (await mk({ key: 'au-sedan-glow-x', name: 'X', art: 'unterpunkt', eltern: 'au-sedan-glow' })).statusCode
+      ).toBe(200);
+      expect((await kommentar('au-sedan-glow-x')).statusCode).toBe(404);
+    });
+    it('the stage on a check point: the lead sets a candidate, only Joe in the browser approves (the rights are unchanged)', async () => {
+      const nein = await look('au-sedan-glow', { stufe: 'kandidat' }, asLead);
+      expect(nein.statusCode).toBe(400); // a candidate needs a picture: the route is reached (not "no look for this point")
+      expect(nein.json().error).not.toMatch(/no look for this point/);
+      const abgenommenVonSession = await look('au-sedan-glow', { stufe: 'abgenommen', bild: BILD(1) }, asLead);
+      expect(abgenommenVonSession.statusCode).toBeGreaterThanOrEqual(400);
+      expect(abgenommenVonSession.json().error).not.toMatch(/no look for this point/);
+    });
+    it('P2: the car (a milestone) has NO stage with `look: nur-unterpunkte`: 400 with the reason; the check point has one', async () => {
+      const auto = await look('au-sedan', { stufe: 'kandidat', bild: BILD(1) }, asLead);
+      expect(auto.statusCode).toBe(400);
+      expect(auto.json().error).toMatch(/sub-points only/);
+      const kind = await look('au-sedan-glow', { stufe: 'offen' }, asLead);
+      expect(kind.statusCode, kind.body).toBe(200);
+      // the profile answer of the car carries no look; the one of the check point does
+      const a = (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/au-sedan' })).json().data;
+      const k = (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/au-sedan-glow' })).json()
+        .data;
+      expect(a.look).toBeUndefined();
+      expect(k.look).toMatchObject({ stufe: 'offen' });
+    });
+    it('without the option `look: nur-unterpunkte` a milestone keeps its stage as before', async () => {
+      await app.close();
+      rmSync(dir, { recursive: true, force: true });
+      await bauen([{ baustein: 'kopf', stand: 'look' }]);
+      const r = await look('au-sedan', { stufe: 'offen' }, asLead);
+      expect(r.statusCode, r.body).toBe(200);
+    });
+    it('"Sound": a check point named like a common word is no topic; a card that says "Sound" makes no suggestion for it', async () => {
+      const mk = await app.inject({
+        method: 'POST',
+        url: '/api/board/projekt/neon/punkt',
+        headers: asLead,
+        payload: { key: 'au-sedan-sound', name: 'Sound', art: 'unterpunkt', eltern: 'au-sedan' },
+      });
+      expect(mk.statusCode, mk.body).toBe(200);
+      const task = '3f2a91c0-1111-4111-8111-000000000001';
+      boardStore.append({
+        task,
+        station: 'karte',
+        text: 'Sound klingt flach',
+        autor: A,
+        projekt: 'neon',
+        karte: { titel: 'Sound klingt flach', abt: 'fahrzeuge', art: 'task' },
+      } as never);
+      boardStore.append({
+        task,
+        station: 'befund',
+        text: 'Der Sound im Sedan ist zu leise, Sound fehlt',
+        autor: A,
+      } as never);
+      const d = (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/meilenstein/au-sedan-sound' })).json()
+        .data;
+      expect(d.thema).toBeFalsy();
+      expect(d.vorschlaege ?? []).toEqual([]);
+      const baum = (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/baum' })).json().data;
+      const alle = (k: { kinder: unknown[] }): { key: string; thema?: boolean; textStand?: unknown }[] => [
+        k as never,
+        ...(k.kinder as never[]).flatMap(alle),
+      ];
+      const n = baum.wurzeln.flatMap(alle).find((x: { key: string }) => x.key === 'punkt:au-sedan-sound');
+      expect(n.thema).toBe(false);
+      expect(n.textStand).toBeNull();
+    });
+    it('topics and suggestions stay as they are: a sub-point without thema is no topic', async () => {
+      const baum = (await app.inject({ method: 'GET', url: '/api/board/projekt/neon/baum' })).json().data;
+      const alle = (k: { thema?: boolean; kinder: unknown[] }): { key: string; thema?: boolean }[] => [
+        k as never,
+        ...(k.kinder as never[]).flatMap(alle),
+      ];
+      const kind = baum.wurzeln.flatMap(alle).find((k: { key: string }) => k.key === 'punkt:au-sedan-glow');
+      expect(kind.thema).toBe(false);
+      expect(kind.textStand).toBeNull();
+    });
   });
 });

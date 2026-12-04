@@ -5,7 +5,7 @@
  */
 
 import { KEY_RE } from '../../board/board-projects.js';
-import { PUNKT_KEY_RE, startPunkte } from '../../board/board-punkte.js';
+import { PUNKT_KEY_RE, startPunkte, unterpunktUnterMeilenstein } from '../../board/board-punkte.js';
 import { OHNE } from '../../board/board-paths.js';
 import { LEVEL_KEY_RE } from '../../board/board-levelkarte.js';
 import type { KommentarPunktArt } from '../../board/board-ms-kommentar.js';
@@ -17,6 +17,8 @@ export interface KommentarPunkt {
   key: string;
   bereich: string;
   art: KommentarPunktArt;
+  /** The kind of the point (`meilenstein`, `unterpunkt`): the look stage of a page may be for sub-points only. */
+  punktArt: string;
 }
 
 export type KommentarPunktErgebnis = { punkt: KommentarPunkt } | { code: 400 | 404; text: string };
@@ -34,15 +36,20 @@ export function kommentarPunktVon(
     // A block page needs a real area (a milestone without one sits under `_ohne`); a level point keeps today's rule.
     if (!bereich || (!level && bereich === OHNE))
       return { code: 400, text: 'comments exist for milestones with an area only' };
-    // Not a sub point or a topic under one: `meilensteinOf` also answers for those (they carry a profile).
+    // A milestone, or a sub-point under a milestone with an area (`unterpunktUnterMeilenstein`, ONE function; a topic alone gets no comments).
+    let punktArt = 'meilenstein';
     if (!level) {
       const proj = deps.service.projects().list.find((x) => x.key === projekt);
-      const meilenstein =
+      const alle = proj && deps.punkte ? deps.punkte.punkte(projekt, startPunkte(proj)) : [];
+      const p = alle.find((x) => x.key === key);
+      // A board.json milestone is one even when punkte.jsonl does not list it.
+      const traeget =
         !!proj &&
         (proj.meilensteine.some((m) => m.key === key) ||
-          !!deps.punkte?.punkte(projekt, startPunkte(proj)).some((x) => x.key === key && x.art === 'meilenstein'));
-      if (!meilenstein) return { code: 400, text: 'comments exist for milestones with an area only' };
+          (!!p && (p.art === 'meilenstein' || unterpunktUnterMeilenstein(p, alle))));
+      if (!traeget) return { code: 400, text: 'comments exist for milestones with an area only' };
+      punktArt = p?.art ?? 'meilenstein';
     }
-    return { punkt: { projekt, key, bereich, art: level ? 'level' : 'baukasten' } };
+    return { punkt: { projekt, key, bereich, art: level ? 'level' : 'baukasten', punktArt } };
   };
 }

@@ -254,15 +254,29 @@ describe('comments on block pages (routes)', () => {
       expect((await joe({}, 'st-99')).statusCode).toBe(404);
       expect((await joe({}, 'ST_1!')).statusCode).toBe(400);
     });
-    it('a sub point that is a topic under a milestone is no comment point (400), and a plain one is unknown (404)', async () => {
+    // F1 (fahrzeug-abnahme, Nachtrag 7): a sub-point under a milestone with an area (thema or not) is a comment point now; one without
+    // such a parent stays out (a plain one is unknown, 404; a topic without a milestone parent 400).
+    it('a sub point under a milestone is a comment point; a plain one without a milestone parent is unknown (404), a topic without one 400', async () => {
       const p = (body: Record<string, unknown>) =>
         app.inject({ method: 'POST', url: '/api/board/projekt/neon/punkt', headers: asKoord, payload: body as never });
       const a = await p({ key: 'st-thema', name: 'Thema', art: 'unterpunkt', eltern: 'st-1', thema: true });
       expect(a.statusCode, a.body).toBe(200);
       const b = await p({ key: 'st-unter', name: 'Unter', art: 'unterpunkt', eltern: 'st-1' });
       expect(b.statusCode, b.body).toBe(200);
-      expect((await joe({}, 'st-thema')).statusCode).toBe(400);
-      expect((await joe({}, 'st-unter')).statusCode).toBe(404);
+      expect((await joe({}, 'st-thema')).statusCode).toBe(200);
+      expect((await joe({}, 'st-unter')).statusCode).toBe(200);
+      const d = await p({ key: 'st-lose', name: 'Lose', art: 'unterpunkt', bereich: 'strassen' });
+      expect(d.statusCode, d.body).toBe(200);
+      expect((await joe({}, 'st-lose')).statusCode).toBe(404);
+      const e = await p({
+        key: 'st-lose-thema',
+        name: 'Lose Thema',
+        art: 'unterpunkt',
+        bereich: 'strassen',
+        thema: true,
+      });
+      expect(e.statusCode, e.body).toBe(200);
+      expect((await joe({}, 'st-lose-thema')).statusCode).toBe(400);
       // a milestone made through the point store counts
       const c = await p({ key: 'st-neu', name: 'Neu', art: 'meilenstein', bereich: 'strassen' });
       expect(c.statusCode, c.body).toBe(200);

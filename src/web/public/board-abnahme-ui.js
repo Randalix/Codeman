@@ -1,7 +1,7 @@
 /**
  * @fileoverview The matrix "Abgenommener Stand" on an area's pane (downstream, Randalix fork; server: src/board/board-abnahme.ts,
- * routes/board-abnahme-routes.ts; fahrzeug-abnahme-plan.md and its Nachträge). Shown only for an area whose `seite` has the block
- * `abnahme` (a board.json script puts it there); the code names no area and no kind of thing.
+ * routes/board-abnahme-routes.ts; fahrzeug-abnahme-plan.md and its Nachträge). Shown only for an area whose `uebersicht` is "abnahme" (a board.json script
+ * sets it, with `abnahme.spalten`); the code names no area and no kind of thing.
  *
  * - On top three numbers: abgenommen / Kandidat / offen (a cell "gilt nicht" is not counted).
  * - A table: one row per top point (a click opens its page), one column per check point (the column head is the key part; the child
@@ -34,10 +34,10 @@ function boardAbnahmeTag(iso) {
 }
 
 Object.assign(CodemanApp.prototype, {
-  /** The area's block `abnahme` from its `seite` (the area list the board loaded), or null: this area has no matrix. */
+  /** Whether the area has the overview `uebersicht: "abnahme"` (the area list the board loaded): only then it has a matrix. */
   _boardAbnahmeBlock(key) {
     const area = (this._board?.karte?.bereiche || []).find((x) => x.key === key);
-    return area?.seite?.find((a) => a?.baustein === 'abnahme') ?? null;
+    return area?.uebersicht === 'abnahme';
   },
 
   /** The matrix data of an area: read once, again after 30 s or when asked (a failed read says so and offers "Neu laden"). */
@@ -218,7 +218,7 @@ Object.assign(CodemanApp.prototype, {
     this._renderBoard?.();
   },
 
-  /** The matrix section on an area's pane, or null for an area whose `seite` has no block `abnahme`. */
+  /** The matrix section on an area's pane, or null for an area without `uebersicht: "abnahme"`. */
   _boardAbnahmeEl(n) {
     if (n?.art !== 'bereich' || !n.id.startsWith('bereich:')) return null;
     const key = n.id.slice('bereich:'.length);

@@ -251,11 +251,17 @@ describe('look of a member = what lookAn accepts (Gleichlauf)', () => {
     }
   });
 
-  it('a sub point and a milestone without an area: lookAn refuses them and no family or board lists them', async () => {
+  // F1 (fahrzeug-abnahme, Nachtrag 7): lookAn takes a sub-point under a milestone now (a check point); a milestone without an area and a
+  // sub-point without a milestone parent are still refused. No family or board lists any of them.
+  it('a sub point under a milestone takes a look (F1), a milestone without an area and a loose sub point do not; no family or board lists them', async () => {
     expect((await anlegen({ key: 'st-unter', name: 'Unter', art: 'unterpunkt', eltern: 'st-1' })).statusCode).toBe(200);
     expect((await anlegen({ key: 'frei-1', name: 'Frei', art: 'meilenstein' })).statusCode).toBe(200);
     await ordner('Straßentypen', 'strassen', ['st-1', 'st-2']);
-    expect(await lookAnNimmtAn('st-unter')).toBe(false);
+    expect((await anlegen({ key: 'st-lose', name: 'Lose', art: 'unterpunkt', bereich: 'strassen' })).statusCode).toBe(
+      200
+    );
+    expect(await lookAnNimmtAn('st-unter')).toBe(true);
+    expect(await lookAnNimmtAn('st-lose')).toBe(false);
     expect(await lookAnNimmtAn('frei-1')).toBe(false);
     const t = (await tafel('strassen')).json().data;
     const keys = [...t.familien.flatMap((f: any) => f.mitglieder), ...t.ohneOrdner].map((m: any) => m.key);

@@ -20,7 +20,7 @@ import { namedKopie } from '../../board/board-ms-info.js';
 import { oneLine } from '../../board/board-comments.js';
 import { teileNeuesteZuerst } from '../../board/board-ms-kommentar.js';
 import { MAX_LOOK_TEXT, lookRueckgaengigErlaubt, type LookStand, type MsLookStore } from '../../board/board-ms-look.js';
-import { seiteFuer, seiteHatLook } from '../../board/board-seite.js';
+import { seiteFuer, seiteHatLook, seiteLookFuer } from '../../board/board-seite.js';
 import type { MsInfoStore } from '../../board/board-ms-info.js';
 import type { PunktEmpfaenger, PunktMailerDeps } from '../../board/board-punkt-kommentar-mailer.js';
 import {
@@ -55,7 +55,15 @@ export function lookDienst(deps: Pick<BoardRouteDeps, 'service' | 'punkte'> & { 
       .projects()
       .list.find((x) => x.key === projekt)
       ?.bereiche.find((b) => b.key === r.punkt.bereich);
-    if (!seiteHatLook(seiteFuer(key, bereich?.seite ?? null))) return { code: 400, text: 'no look for this point' };
+    // The page carries a look stage, and with `look: 'nur-unterpunkte'` only a sub-point has one (the rule hangs on the kind).
+    if (!seiteLookFuer(seiteFuer(key, bereich?.seite ?? null), r.punkt.punktArt))
+      return {
+        code: 400,
+        text:
+          r.punkt.punktArt !== 'unterpunkt' && seiteHatLook(seiteFuer(key, bereich?.seite ?? null))
+            ? 'no look for this point: the page of this area has the look stage for sub-points only'
+            : 'no look for this point',
+      };
     return r;
   };
   return {

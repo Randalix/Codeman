@@ -47,8 +47,6 @@ export const SEITE_BAUSTEINE = [
   'arbeit',
   // C-2 (C3c): the chapter's "Anweisung an das Kapitel": Joe's input and the instructions so far.
   'anweisung',
-  // The matrix of an area's approved state: one row per top point, one column per check point (its child points); shown on the AREA's pane.
-  'abnahme',
 ] as const;
 export type SeiteBaustein = (typeof SEITE_BAUSTEINE)[number];
 
@@ -92,7 +90,6 @@ const SEITE_EINMAL: ReadonlySet<SeiteBaustein> = new Set<SeiteBaustein>([
   'imspiel',
   'arbeit',
   'anweisung',
-  'abnahme',
 ]);
 export const SEITE_ANORDNUNG = ['raster', 'tafel'] as const;
 export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
@@ -100,10 +97,6 @@ export type SeiteAnordnung = (typeof SEITE_ANORDNUNG)[number];
 export const MAX_SEITE_ABSCHNITTE = 12;
 export const MAX_SEITE_TITEL = 40;
 export const MAX_SEITE_FELDER = 10;
-/** `abnahme.spalten`: at most this many column names (the order of the columns; K7). */
-export const MAX_ABNAHME_SPALTEN = 12;
-/** A column name: the part of a child point's key behind `<parent>-` (the matrix of the block `abnahme`). */
-export const ABNAHME_SPALTE_RE = /^[a-z0-9_-]{1,32}$/;
 const MAX_WARNUNGEN = 20;
 
 export interface SeitenAbschnitt {
@@ -123,10 +116,10 @@ export interface SeitenAbschnitt {
   leiste?: false;
   /** `kopf`: `look` = the point carries a look stage (G2a): a pill, the approval button, marks at the pictures. */
   stand?: 'look';
+  /** `kopf` with `stand: 'look'`: `nur-unterpunkte` = only sub-points carry the stage, a milestone of the area does not (the matrix "Abgenommener Stand"). */
+  look?: 'nur-unterpunkte';
   /** `zeichnung`: which drawing; only `querschnitt` (the road's cross-section) is known (absent = `querschnitt`). */
   art?: 'querschnitt';
-  /** `abnahme`: the order of the columns (names of check points); absent = the tree's order. Others come behind, empty ones are hidden. */
-  spalten?: string[];
 }
 
 export interface SeiteErgebnis {
@@ -234,23 +227,14 @@ export function seiteOf(raw: unknown, felder: readonly Pick<MsFeldDef, 'key'>[])
       if (e.stand === 'look') a.stand = 'look';
       else warn(`seite[${i}]: stand ${zeig(e.stand)} unbekannt, ohne Stand`);
     }
-    if (baustein === 'zeichnung') a.art = 'querschnitt';
-    // `abnahme.spalten`: names of check points in the wanted order; a bad value falls away with a warning, the page stays (K7).
-    if (baustein === 'abnahme' && e.spalten !== undefined) {
-      if (!Array.isArray(e.spalten)) warn(`seite[${i}]: spalten ist keine Liste, Reihenfolge des Baums`);
-      else {
-        const ok: string[] = [];
-        for (const sp of e.spalten) {
-          if (typeof sp !== 'string' || !ABNAHME_SPALTE_RE.test(sp))
-            warn(`seite[${i}]: Spalte ${zeig(sp)} ist kein Name (a-z, 0-9, _ -, höchstens 32), fällt weg`);
-          else if (ok.includes(sp)) warn(`seite[${i}]: Spalte ${zeig(sp)} doppelt, fällt weg`);
-          else if (ok.length >= MAX_ABNAHME_SPALTEN)
-            warn(`seite[${i}]: mehr als ${MAX_ABNAHME_SPALTEN} Spalten, ${zeig(sp)} fällt weg`);
-          else ok.push(sp);
-        }
-        if (ok.length) a.spalten = ok;
-      }
+    // `look` only at `kopf`, only with `stand: "look"` and only 'nur-unterpunkte'; another value falls away with a warning.
+    if (baustein === 'kopf' && e.look !== undefined) {
+      if (e.look !== 'nur-unterpunkte')
+        warn(`seite[${i}]: look ${zeig(e.look)} unbekannt (nur nur-unterpunkte), ohne Option`);
+      else if (a.stand !== 'look') warn(`seite[${i}]: look nur zusammen mit stand "look", ohne Option`);
+      else a.look = 'nur-unterpunkte';
     }
+    if (baustein === 'zeichnung') a.art = 'querschnitt';
     roh.push({ a, ...(baustein === 'mehr' ? { inhaltRoh: e.inhalt } : {}) });
   }
   if (!roh.length) {
@@ -389,6 +373,19 @@ export function seiteHatFamilie(seite: readonly SeitenAbschnitt[]): boolean {
 /** Whether a page has a block of this kind (the server asks it for what a point's answer carries, G2c). */
 export function seiteHat(seite: readonly SeitenAbschnitt[], baustein: SeiteBaustein): boolean {
   return seite.some((a) => a.baustein === baustein);
+}
+
+/** Whether the page's look stage is for sub-points only (`kopf.look: 'nur-unterpunkte'`). */
+export function seiteLookNurUnterpunkte(seite: readonly SeitenAbschnitt[]): boolean {
+  return seite.some((a) => a.baustein === 'kopf' && a.stand === 'look' && a.look === 'nur-unterpunkte');
+}
+
+/**
+ * THE rule whether a point of kind `art` (`meilenstein`, `unterpunkt`, …) has a look stage on this page: the page carries one
+ * (`kopf.stand: "look"`), and with `look: 'nur-unterpunkte'` only a sub-point does. The rule hangs on the kind, not on "has a parent".
+ */
+export function seiteLookFuer(seite: readonly SeitenAbschnitt[], art: string): boolean {
+  return seiteHatLook(seite) && (!seiteLookNurUnterpunkte(seite) || art === 'unterpunkt');
 }
 
 /** Whether a page carries the look stage (G2a): a `kopf` block with `stand: "look"`. */

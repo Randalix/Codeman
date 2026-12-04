@@ -330,9 +330,6 @@ const BOARD_BAUSTEINE = {
       return ctx.app._boardZeichnungBau?.(ctx, cfg) ?? null;
     },
   },
-  // The matrix "Abgenommener Stand" stands on the AREA's pane (board-abnahme-ui.js), never on a point page: no section here. The block
-  // is listed so a `seite` naming it is a known block (the twin of `abnahme` in src/board/board-seite.ts).
-  abnahme: { titel: 'Abgenommener Stand', bau: () => null },
   // F2 (Paket C-1): the cards at the point with their working light and progress line (board-stand-ui.js).
   arbeit: {
     titel: 'Arbeit jetzt',

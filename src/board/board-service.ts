@@ -25,7 +25,7 @@ import { deriveFlow, pruefStand, STUCK_MS, type Category, type Flow, type PlanSt
 import { loadBoardConfig, type TwSnapshot, type TwSource, type TwTask } from './tw-source.js';
 import { loadProjects, projectOfTw, type BoardProject, type BoardProjects } from './board-projects.js';
 import type { BaumKarte } from './board-baum.js';
-import { bereichVonPunkt, startPunkte, type PunktStore } from './board-punkte.js';
+import { bereichVonPunkt, startPunkte, traegtProfil, type PunktStore } from './board-punkte.js';
 import { OHNE } from './board-paths.js';
 import { deriveKarte, istGeloescht, type KarteZustand } from './board-karte.js';
 import {
@@ -848,8 +848,8 @@ export class BoardService {
     const p = this.projects().list.find((x) => x.key === projekt);
     if (!p || !this.punkte) return null;
     const alle = this.punkte.punkte(projekt, startPunkte(p));
-    // A milestone, or a sub-point that is a topic (v4): both carry a profile.
-    const punkt = alle.find((x) => x.key === key && (x.art === 'meilenstein' || (x.art === 'unterpunkt' && x.thema)));
+    // A milestone, a sub-point that is a topic (v4), or a sub-point under a milestone with an area (F1): all carry a profile.
+    const punkt = alle.find((x) => x.key === key && traegtProfil(x, alle));
     if (!punkt) return null;
     const { cards } = await this.allCards();
     return {

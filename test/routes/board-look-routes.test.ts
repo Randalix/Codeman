@@ -211,7 +211,9 @@ describe('look stage (routes)', () => {
       expect((await look({ stufe: 'offen' }, asLead, 'st-99')).statusCode).toBe(404);
       expect((await look({ stufe: 'offen' }, asLead, 'ST_1!')).statusCode).toBe(400);
     });
-    it('a point that is no comment point (a sub point) is refused by the same check', async () => {
+    // F1 (fahrzeug-abnahme, Nachtrag 7): a sub-point under a milestone IS a comment point now (the check points of the matrix); one without
+    // a milestone parent is refused by the same check.
+    it('a sub point under a milestone takes a look (F1); one without a milestone parent is refused by the same check', async () => {
       const a = await app.inject({
         method: 'POST',
         url: '/api/board/projekt/neon/punkt',
@@ -219,7 +221,16 @@ describe('look stage (routes)', () => {
         payload: { key: 'st-unter', name: 'Unter', art: 'unterpunkt', eltern: 'st-1' } as never,
       });
       expect(a.statusCode, a.body).toBe(200);
-      expect((await look({ stufe: 'offen' }, asLead, 'st-unter')).statusCode).toBe(404);
+      const lk = await look({ stufe: 'offen' }, asKoord, 'st-unter');
+      expect(lk.statusCode, lk.body).toBe(200);
+      const b = await app.inject({
+        method: 'POST',
+        url: '/api/board/projekt/neon/punkt',
+        headers: asKoord,
+        payload: { key: 'st-lose', name: 'Lose', art: 'unterpunkt', bereich: 'strassen' } as never,
+      });
+      expect(b.statusCode, b.body).toBe(200);
+      expect((await look({ stufe: 'offen' }, asKoord, 'st-lose')).statusCode).toBe(404);
     });
   });
 

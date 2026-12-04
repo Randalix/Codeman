@@ -1,8 +1,8 @@
 /**
  * @fileoverview The matrix "Abgenommener Stand" of an area (downstream, Randalix fork; fahrzeug-abnahme-plan.md and its Nachträge). Pure:
- * one ROW per top point of the area (a point with no parent in the area), one COLUMN per check point. A check point is a child point
+ * one ROW per top point of the area (a MILESTONE with no parent in the area), one COLUMN per check point. A check point is a child point
  * (`eltern` = the top point) whose key is `<top key>-<name>`; the column is `<name>`. Nothing in here names an area or a kind of thing:
- * the order of the columns is the option `spalten` of the block `abnahme` in the area's `seite` (set by a board.json script), else the
+ * the order of the columns is the option `abnahme.spalten` of the area (`uebersicht: "abnahme"` in board.json, set by a script), else the
  * tree's order of first appearance.
  *
  * A cell is read from the look stage of the CHILD point only (`stufe`, `aktuell`, `abnahme` of board-ms-look.ts; the stage of the top point
@@ -11,8 +11,12 @@
  * The three numbers count what the cells show. A top point with no check point at all gets no row and is named below.
  */
 import type { Punkt } from './board-punkte.js';
-import { ABNAHME_SPALTE_RE, MAX_ABNAHME_SPALTEN } from './board-seite.js';
 import type { LookEintrag, LookStand } from './board-ms-look.js';
+
+/** `abnahme.spalten` in board.json: at most this many column names. */
+export const MAX_ABNAHME_SPALTEN = 12;
+/** A column name: the part of a child point's key behind `<parent>-`. */
+export const ABNAHME_SPALTE_RE = /^[a-z0-9_-]{1,32}$/;
 
 export type ZellenStand = 'abgenommen' | 'kandidat' | 'offen';
 
@@ -61,7 +65,7 @@ export interface AbnahmeMatrix {
 
 export interface AbnahmeEingabe {
   bereich: string;
-  punkte: readonly Pick<Punkt, 'key' | 'name' | 'bereich' | 'eltern'>[];
+  punkte: readonly Pick<Punkt, 'key' | 'name' | 'art' | 'bereich' | 'eltern'>[];
   /** The option `spalten` of the block (validated by `seiteOf`), if the area names one. */
   spalten?: readonly string[];
   /** The look stage of a child point; null when the area's page has no look stage. */
@@ -113,8 +117,8 @@ export function zelleAusLook(pruefpunkt: string, key: string, name: string, stan
 export function abnahmeMatrix(inp: AbnahmeEingabe): AbnahmeMatrix {
   const imBereich = inp.punkte.filter((p) => p.bereich === inp.bereich);
   const keysImBereich = new Set(imBereich.map((p) => p.key));
-  // A top point: a point of the area whose parent is no point of the area (none, or one that lies elsewhere).
-  const oben = imBereich.filter((p) => !p.eltern || !keysImBereich.has(p.eltern));
+  // A top point (a row): a MILESTONE of the area whose parent is no point of the area (none, or one that lies elsewhere).
+  const oben = imBereich.filter((p) => p.art === 'meilenstein' && (!p.eltern || !keysImBereich.has(p.eltern)));
   const hinweise: AbnahmeMatrix['hinweise'] = { fremdeKinder: [], ohnePruefpunkte: [], spaltenGekappt: 0 };
   const rohZeilen: { auto: { key: string; name: string }; kinder: Map<string, { key: string; name: string }> }[] = [];
   const erscheinung: string[] = [];
@@ -122,8 +126,9 @@ export function abnahmeMatrix(inp: AbnahmeEingabe): AbnahmeMatrix {
     const kinder = new Map<string, { key: string; name: string }>();
     for (const k of inp.punkte) {
       if (k.eltern !== a.key) continue;
+      // A check point is a SUB-POINT; any other child (another kind, or a key without the `<top>-` prefix) is no column and is named.
       const rest = k.key.startsWith(`${a.key}-`) ? k.key.slice(a.key.length + 1) : '';
-      if (!ABNAHME_SPALTE_RE.test(rest)) {
+      if (k.art !== 'unterpunkt' || !ABNAHME_SPALTE_RE.test(rest)) {
         hinweise.fremdeKinder.push({ auto: a.key, key: k.key });
         continue;
       }

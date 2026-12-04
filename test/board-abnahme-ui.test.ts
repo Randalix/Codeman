@@ -1,9 +1,9 @@
 /**
  * @fileoverview The matrix "Abgenommener Stand" in the browser (board-abnahme-ui.js, jsdom): shown only for an area whose `seite` has the
- * block `abnahme`; three numbers; a table with a row per top point and a column per check point (head = the key part, the name in the
+ * overview `abnahme`; three numbers; a table with a row per top point and a column per check point (head = the key part, the name in the
  * tooltip); a cell with picture / "noch kein Bild", the pill, the day, "neuer Kandidat vom …", "gilt nicht" (tooltip with the key); a click
  * on the picture opens it big, on the row or the cell opens the page; "✓ abnehmen" (second tap confirms) and "Rückgängig" call the look
- * route of the child point; notes for what was left out; the phone rule; the block never builds a section on a point page; text only.
+ * route of the child point; notes for what was left out; the phone rule; no block of a page; text only.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
@@ -39,13 +39,9 @@ function boot(opts: { block?: boolean } = {}) {
         {
           key: 'autos',
           name: 'Autos',
-          seite:
-            opts.block === false
-              ? [{ id: 'kopf', baustein: 'kopf' }]
-              : [
-                  { id: 'kopf', baustein: 'kopf' },
-                  { id: 'abnahme', baustein: 'abnahme' },
-                ],
+          seite: [{ id: 'kopf', baustein: 'kopf' }],
+          // the matrix is an overview of the area (board.json `uebersicht: "abnahme"`), not a block of the page
+          uebersicht: opts.block === false ? 'tafel' : 'abnahme',
         },
       ],
     },
@@ -113,16 +109,16 @@ const zelle = (sec: HTMLElement, auto: string, pp: string) =>
   sec.querySelector(`tr[data-auto="${auto}"] td[data-pruefpunkt="${pp}"]`) as HTMLElement;
 
 describe('the section', () => {
-  it('shows only for an area whose `seite` has the block; other areas and other nodes get nothing', () => {
+  it('shows only for an area whose `uebersicht` is "abnahme" (not "tafel", not none); other areas and other nodes get nothing', () => {
     const { app } = boot({ block: false });
     expect(app._boardAbnahmeEl({ id: 'bereich:autos', art: 'bereich' })).toBeNull();
     const mit = boot();
     expect(mit.app._boardAbnahmeEl({ id: 'punkt:au-sedan', art: 'meilenstein' })).toBeNull();
     expect(mit.app._boardAbnahmeEl({ id: 'bereich:level', art: 'bereich' })).toBeNull();
   });
-  it("the block builds no section on a point page (the matrix stands on the area's pane)", () => {
+  it('there is no block `abnahme` for a page: the browser has no twin of it', () => {
     const { win } = boot();
-    expect(win.__Bau.abnahme.bau({}, { id: 'abnahme', baustein: 'abnahme' })).toBeNull();
+    expect(win.__Bau.abnahme).toBeUndefined();
   });
   it('while it loads: "Lädt …"; a failed read says so and offers "Neu laden"', () => {
     const { app, doc } = boot();

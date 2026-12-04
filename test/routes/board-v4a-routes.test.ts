@@ -467,15 +467,20 @@ describe('Projektbaum v4a (server)', () => {
       expect(s.felder[1].aktuell.wert).toHaveLength(1200);
     });
 
-    it('a sub-point that is a topic has a profile; one that is not, does not', async () => {
+    // F1 (fahrzeug-abnahme, Nachtrag 7): a sub-point WITHOUT thema under a milestone with an area now has a profile too (the check points
+    // of the matrix); one without such a parent still has none.
+    it('a sub-point that is a topic has a profile; one under a milestone too (F1); one without a milestone parent does not', async () => {
       await themen();
       await punkt({ key: 'kein-thema', name: 'Kein Thema', art: 'unterpunkt', eltern: 'choreografie' });
+      await punkt({ key: 'lose-unter', name: 'Lose', art: 'unterpunkt', bereich: 'verkehr' });
       expect((await info('brems-slalom', { kurz: 'Vor der Kurve bremsen' })).statusCode).toBe(200);
       const s = await steckbrief('brems-slalom');
       expect(s).toMatchObject({ key: 'brems-slalom', thema: true, bereich: 'verkehr' });
       expect(s.felder[0].aktuell.wert).toBe('Vor der Kurve bremsen');
-      expect((await info('kein-thema', { kurz: 'x' })).statusCode).toBe(404);
-      expect((await app.inject({ method: 'GET', url: `${base}/meilenstein/kein-thema` })).statusCode).toBe(404);
+      expect((await info('kein-thema', { kurz: 'x' })).statusCode).toBe(200);
+      expect((await app.inject({ method: 'GET', url: `${base}/meilenstein/kein-thema` })).statusCode).toBe(200);
+      expect((await info('lose-unter', { kurz: 'x' })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'GET', url: `${base}/meilenstein/lose-unter` })).statusCode).toBe(404);
     });
 
     it('beispiel_level: default lv-07, label "Am Beispiel <Name>"; a chosen level must be a point of the project', async () => {

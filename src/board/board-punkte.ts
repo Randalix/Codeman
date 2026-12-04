@@ -712,6 +712,30 @@ export function elternGrund(
   return null;
 }
 
+/**
+ * F1 (fahrzeug-abnahme, Nachtrag 7): a sub-point WITHOUT regard to `thema` whose parent point is a milestone with an area. The check points of
+ * the matrix "Abgenommener Stand" are such points. ONE function: `traegtProfil` and `kommentarPunktVon` both ask it.
+ */
+export function unterpunktUnterMeilenstein(
+  p: Pick<Punkt, 'art' | 'eltern'>,
+  punkte: readonly Pick<Punkt, 'key' | 'art' | 'bereich' | 'eltern'>[]
+): boolean {
+  if (p.art !== 'unterpunkt') return false;
+  const eltern = p.eltern ? punkte.find((x) => x.key === p.eltern) : undefined;
+  return !!eltern && eltern.art === 'meilenstein' && !!bereichVonPunkt(eltern.key, punkte as readonly Punkt[]);
+}
+
+/**
+ * Which points carry a profile (`punktMeilenstein`): a milestone, a sub-point that is a topic (v4), or a sub-point under a milestone with an
+ * area. Comments and the look use `unterpunktUnterMeilenstein` for the sub-points (a topic alone gets no comments).
+ */
+export function traegtProfil(
+  p: Pick<Punkt, 'art' | 'thema' | 'eltern'>,
+  punkte: readonly Pick<Punkt, 'key' | 'art' | 'bereich' | 'eltern'>[]
+): boolean {
+  return p.art === 'meilenstein' || (p.art === 'unterpunkt' && !!p.thema) || unterpunktUnterMeilenstein(p, punkte);
+}
+
 export function bereichVonPunkt(key: string, punkte: readonly Punkt[]): string | null {
   const seen = new Set<string>();
   for (let p = punkte.find((x) => x.key === key); p && !seen.has(p.key); ) {
