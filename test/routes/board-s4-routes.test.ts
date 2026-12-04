@@ -544,4 +544,65 @@ describe("S3: Joe's click marks for good (cards)", () => {
       warn.mockRestore();
     });
   });
+
+  describe('BK: "Markierung ausstehend seit <Datum>" as long as `markiert` is missing; the states in the history export (Auftrag-Nachtrag 1, point 5)', () => {
+    it('25 hours without `markiert`: the line says since when (the click), also without any recipient; after `markiert` it is gone', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      cfg.c = { projekte: { neon: { name: 'Neon' } } } as never; // nobody to tell at all
+      const { w } = await gewaehlt();
+      vor(25 * 3_600_000);
+      await dienst.tick();
+      const a = zustand(w)!;
+      expect(a.markierung).toBe('ausstehend');
+      expect(a.markierungSeit).toBe(w.klickTs);
+      const r = await app.inject({ method: 'GET', url: '/api/board/spielstand' });
+      expect(r.json().data.wahlen[0].anzeige).toMatchObject({ markierung: 'ausstehend', markierungSeit: w.klickTs });
+      cfg.c = {
+        projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-w1' } } },
+        rollen: { gf: 'gf-w3' },
+      } as never;
+      expect(
+        (await melden(asPlat, w, { status: 'markiert', tag: 'joe/entschieden/3f2a91c0-00000000-00000000' })).statusCode
+      ).toBe(200);
+      const b = zustand(w)!;
+      expect(b.markierung).toBe('ok');
+      expect(b.markierungSeit).toBeUndefined();
+      warn.mockRestore();
+    });
+    it('`board verlauf --json` (form=ereignisse): every picture of an event carries `spielstand` { gewaehlt, zustand } where Joe made a pick; an event without a pick is as it was', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b') })], {
+        optionen: [
+          { key: 'a', text: 'Blau', bilder: [a.kopie.id] },
+          { key: 'b', text: 'Rot', bilder: [b.kopie.id] },
+        ],
+      });
+      const r = await antwort(id, { option: 'a' });
+      await dienst.idle();
+      const w = picks().find((x) => x.kopie === a.kopie.id)!;
+      await melden(asPlat, w, { status: 'in-dev', devSha: DEV1 });
+      await melden(asPlat, w, { status: 'bild-passt', devSha: DEV1 });
+      const v = await app.inject({ method: 'GET', url: '/api/board/verlauf?form=ereignisse', headers: asUi });
+      expect(v.statusCode, v.body).toBe(200);
+      const e = v.json().data.ereignisse.find((x: any) => x.ereignis_id === r.json().data.id);
+      const sp = Object.fromEntries(e.bilder.map((x: any) => [x.board_kopie, x.spielstand]));
+      expect(sp[a.kopie.id]).toMatchObject({
+        gewaehlt: true,
+        zustand: { zustand: 'im-spiel', geprueftAuf: DEV1.slice(0, 7) },
+      });
+      expect(sp[b.kopie.id]).toEqual({ gewaehlt: false });
+      const einzel = await app.inject({ method: 'GET', url: `/api/board/ereignis/${r.json().data.id}`, headers: asUi });
+      expect(einzel.json().data.bilder.find((x: any) => x.board_kopie === a.kopie.id).spielstand.zustand.zustand).toBe(
+        'im-spiel'
+      );
+      // a decision without a pick has no `spielstand` on its pictures
+      const c = await hoch('c');
+      const id2 = await entscheidung([ref(c, { ohneStand: { grund: 'Konzept' } })]);
+      const r2 = await antwort(id2, { option: 'a' });
+      const v2 = await app.inject({ method: 'GET', url: '/api/board/verlauf?form=ereignisse', headers: asUi });
+      const e2 = v2.json().data.ereignisse.find((x: any) => x.ereignis_id === r2.json().data.id);
+      expect(e2.bilder.every((x: any) => x.spielstand === undefined)).toBe(true);
+    });
+  });
 });

@@ -746,6 +746,7 @@ Object.assign(CodemanApp.prototype, {
     if (b.view === 'baum' || (b.view === 'fuer' && b.fuerFilter)) this._boardBaumLoad?.();
     this._boardBegriffeLaden?.();
     this._boardHeuteLaden?.();
+    this._boardSpielstandLaden?.();
     this._boardVerlaufNeu?.();
     this._boardWegeLaden?.();
     this._boardBezugArtenLaden?.();

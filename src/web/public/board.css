@@ -6139,3 +6139,26 @@ button.pb-agent-knopf {
 .pb-look-herkunft {
   margin: 2px 0 0;
 }
+
+/* S4: how far Joe's pick is in the game, under the picture; the hints in "Wartet auf dich". */
+.pb-spielstand.ok {
+  color: var(--pb-ok);
+  font-weight: 600;
+}
+.pb-spielstand.warn {
+  color: var(--pb-warn);
+}
+.pb-spielstand.bad {
+  color: var(--pb-bad);
+  font-weight: 600;
+}
+.pb-spielstand-hinweis {
+  margin: 6px 0 0;
+}
+.pb-spielstand-hinweis.warn {
+  color: var(--pb-warn);
+}
+.pb-spielstand-hinweis.bad {
+  color: var(--pb-bad);
+  font-weight: 600;
+}

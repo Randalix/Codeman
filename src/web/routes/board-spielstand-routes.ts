@@ -175,20 +175,16 @@ export function registerBoardSpielstandRoutes(
     const session = ctx.sessions.get(from);
     let z;
     try {
-      z = deps.stand.append(
-        scope,
-        {
-          art: 'spielstand',
-          ereignis: wahl.ereignis,
-          kopie: wahl.kopie,
-          status: st,
-          ...(devSha ? { devSha } : {}),
-          ...(beleg ? { beleg } : {}),
-          ...(tag ? { tag } : {}),
-          autor: { session: from, name: session?.name ?? from.slice(0, 8) },
-        },
-        true
-      );
+      z = deps.stand.append(scope, {
+        art: 'spielstand',
+        ereignis: wahl.ereignis,
+        kopie: wahl.kopie,
+        status: st,
+        ...(devSha ? { devSha } : {}),
+        ...(beleg ? { beleg } : {}),
+        ...(tag ? { tag } : {}),
+        autor: { session: from, name: session?.name ?? from.slice(0, 8) },
+      });
     } catch (err) {
       if (err instanceof BoardInputError) return storeError(err, reply);
       throw err;

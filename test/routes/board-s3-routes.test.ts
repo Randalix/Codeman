@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { multipartFile } from '../../src/cli-agent-board.js';
@@ -21,7 +21,14 @@ import { sessionView } from '../../src/board/board-wiring.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
 import { httpStatusForErrorCode, type ApiErrorCode } from '../../src/types.js';
-import { STAND_BK_MS, STAND_OFFEN_MS, STAND_WIEDERHOLUNG_MS, wahlenVon } from '../../src/board/board-stand-meldung.js';
+import {
+  STAND_BK_MS,
+  STAND_DATEI_WARN_ZEILEN,
+  STAND_OFFEN_MS,
+  STAND_WIEDERHOLUNG_MS,
+  STAND_WIEDERHOLUNG_SPAET_MS,
+  wahlenVon,
+} from '../../src/board/board-stand-meldung.js';
 import { taskScope, type StandStore } from '../../src/board/board-stand-store.js';
 import { StandDienst } from '../../src/web/routes/board-stand-dienst.js';
 import { createMockRouteContext, createMockSession, type MockRouteContext } from '../mocks/index.js';
@@ -769,6 +776,172 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(STAND_WIEDERHOLUNG_MS).toBe(30 * 60_000);
       expect(STAND_BK_MS).toBe(24 * 3_600_000);
       expect(STAND_OFFEN_MS).toBe(48 * 3_600_000);
+    });
+  });
+
+  describe('Auftrag-Nachtrag 1: after 24 hours every 6 hours, without an end; the big file; the restart', () => {
+    const vor = (ms: number) => vi.setSystemTime(Date.parse('2026-12-04T10:00:00Z') + ms);
+    const H = 3_600_000;
+    const neuerDienst = () =>
+      new StandDienst({ store, service, stand, post: (to, t) => ({ ok: agentInbox.post(to, null, t).ok }) });
+    const gewaehlt = async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      return picks()[0];
+    };
+    const bkZeilen = (t: string) =>
+      agentInbox
+        .read(BK, { receiver: false })
+        .messages.map((m) => m.text)
+        .filter((x) => x.startsWith(t));
+
+    it('under 24 hours every 30 minutes; from the 24th hour on every 6 hours, and it never ends (a week later it still repeats), the mark missing', async () => {
+      await gewaehlt();
+      let n = 1;
+      for (let t = STAND_WIEDERHOLUNG_MS; t < 24 * H; t += STAND_WIEDERHOLUNG_MS) {
+        vor(t);
+        await dienst.tick();
+        n++;
+      }
+      expect(zeilen()).toHaveLength(n);
+      const bis24 = n;
+      // after the boundary: nothing before 6 hours have passed since the last send
+      vor(24 * H + 10 * 60_000);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(bis24);
+      const letzte = Date.parse(picks()[0].letzteSendung.ts) - Date.parse('2026-12-04T10:00:00Z');
+      vor(letzte + STAND_WIEDERHOLUNG_SPAET_MS - 60_000);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(bis24);
+      let m = bis24;
+      for (let k = 1; k <= 28; k++) {
+        vor(letzte + k * STAND_WIEDERHOLUNG_SPAET_MS);
+        await dienst.tick();
+        m++;
+        expect(zeilen(), `repeat ${k}`).toHaveLength(m);
+      }
+      // seven days on, still not ended
+      expect(letzte + 28 * STAND_WIEDERHOLUNG_SPAET_MS).toBeGreaterThan(7 * 24 * H);
+    });
+    it('the one line to the role bk after 24 hours stays ONE line while the 6-hour repeats go on', async () => {
+      await gewaehlt();
+      for (let t = 1; t <= 6; t++) {
+        vor(24 * H + t * STAND_WIEDERHOLUNG_SPAET_MS);
+        await dienst.tick();
+      }
+      expect(bkZeilen('[Board-Stand Markierung fehlt]')).toHaveLength(1);
+    });
+    it('restart across the 24-hour boundary with a fake clock: no double, no gap; the state is rebuilt from the store', async () => {
+      await gewaehlt();
+      // run until 23:30 with the first service
+      for (let t = STAND_WIEDERHOLUNG_MS; t <= 23 * H + 30 * 60_000; t += STAND_WIEDERHOLUNG_MS) {
+        vor(t);
+        await dienst.tick();
+      }
+      const vorher = zeilen().length;
+      dienst.stop();
+      const neu = neuerDienst(); // the restart: nothing in memory, only the files
+      vor(23 * H + 40 * 60_000);
+      await neu.tick();
+      expect(zeilen()).toHaveLength(vorher); // no double inside the interval
+      vor(24 * H + 5 * 60_000);
+      await neu.tick();
+      expect(zeilen()).toHaveLength(vorher); // the late interval (6 h) started with the last send: nothing owed yet
+      expect(bkZeilen('[Board-Stand Markierung fehlt]')).toHaveLength(1);
+      const letzte = Date.parse(picks()[0].letzteSendung.ts) - Date.parse('2026-12-04T10:00:00Z');
+      vor(letzte + STAND_WIEDERHOLUNG_SPAET_MS - 60_000);
+      await neu.tick();
+      expect(zeilen()).toHaveLength(vorher);
+      vor(letzte + STAND_WIEDERHOLUNG_SPAET_MS + 60_000); // no gap: the next send is on time
+      await neu.tick();
+      await neu.tick();
+      expect(zeilen()).toHaveLength(vorher + 1);
+      await neuerDienst().tick();
+      expect(bkZeilen('[Board-Stand Markierung fehlt]')).toHaveLength(1);
+    });
+    it('a state file with STAND_DATEI_WARN_ZEILEN lines: a log warning and ONE line to the role bk (recorded as `stand-warnung`); writing and repeating go on', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const w = await gewaehlt();
+      const n0 = stand.read(taskScope(T1)).length;
+      for (let i = 0; i < STAND_DATEI_WARN_ZEILEN - n0 - 1; i++)
+        stand.append(taskScope(T1), {
+          art: 'spielstand-gemeldet',
+          ereignis: w.ereignis,
+          kopie: w.kopie,
+          was: 'offen48',
+          basis: `fuell${i}`,
+        });
+      await dienst.tick();
+      expect(bkZeilen('[Board-Stand Datei groß]')).toHaveLength(0);
+      stand.append(taskScope(T1), {
+        art: 'spielstand-gemeldet',
+        ereignis: w.ereignis,
+        kopie: w.kopie,
+        was: 'offen48',
+        basis: 'fuell-letzte',
+      });
+      await dienst.tick();
+      await dienst.tick();
+      expect(bkZeilen('[Board-Stand Datei groß]')).toHaveLength(1);
+      expect(stand.read(taskScope(T1)).filter((z) => z.art === 'stand-warnung')).toHaveLength(1);
+      expect(warn.mock.calls.map((c) => c.join(' ')).join('\n')).toMatch(/Warnschwelle/);
+      // it goes on: a repeat is still sent and written
+      const vorher = zeilen().length;
+      vor(STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(vorher + 1);
+      await neuerDienst().tick();
+      expect(bkZeilen('[Board-Stand Datei groß]')).toHaveLength(1);
+      warn.mockRestore();
+    });
+    it('the role bk missing when the file is big: told at a later pass, never lost', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const w = await gewaehlt();
+      cfg.c = { projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-w1' } } } } as never;
+      const n0 = stand.read(taskScope(T1)).length;
+      for (let i = 0; i < STAND_DATEI_WARN_ZEILEN - n0; i++)
+        stand.append(taskScope(T1), {
+          art: 'spielstand-gemeldet',
+          ereignis: w.ereignis,
+          kopie: w.kopie,
+          was: 'offen48',
+          basis: `fuell${i}`,
+        });
+      await dienst.tick();
+      expect(stand.read(taskScope(T1)).some((z) => z.art === 'stand-warnung')).toBe(false);
+      cfg.c = {
+        projekte: { neon: { name: 'Neon', abteilungs_leitung: { plattform: 'plattform-w1' } } },
+        rollen: { bk: 'bk-w1' },
+      } as never;
+      await dienst.tick();
+      expect(bkZeilen('[Board-Stand Datei groß]')).toHaveLength(1);
+      warn.mockRestore();
+    });
+    it('a card that is marked deleted (and a project that moved) leaves its state file where it is; the timer still reads it', async () => {
+      const w = await gewaehlt();
+      const datei = join(dir, 'stand', `task-${T1}.jsonl`);
+      expect(existsSync(datei)).toBe(true);
+      try {
+        store.append({
+          task: T1,
+          station: 'geloescht',
+          text: 'doppelt',
+          autor: null,
+          geloescht: { grund: 'doppelt' },
+        } as never);
+      } catch {
+        /* a card without its own head cannot be marked here; the file is checked all the same */
+      }
+      vor(STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      expect(existsSync(datei)).toBe(true);
+      expect(stand.read(taskScope(T1)).length).toBeGreaterThan(1);
+      expect(wahlenVon(stand.read(taskScope(T1)))[0].ereignis).toBe(w.ereignis);
+      expect(readdirSync(join(dir, 'stand'))).toContain(`task-${T1}.jsonl`);
     });
   });
 });

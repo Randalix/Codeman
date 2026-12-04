@@ -17,8 +17,12 @@ import type { BildStand } from './board-store.js';
 
 /** The timer of S3/S4 runs this often (one `setInterval`, also the repeat of an unconfirmed mark). */
 export const STAND_TICK_MS = 15 * 60_000;
-/** An unconfirmed mark (`gewaehlt: true`, no `markiert`) is sent again after this long (Nachtrag 2, W2). */
+/** An unconfirmed mark (`gewaehlt: true`, no `markiert`) is sent again after this long, for the first 24 hours (Nachtrag 2, W2). */
 export const STAND_WIEDERHOLUNG_MS = 30 * 60_000;
+/** After the 24 hours the repeat goes on every 6 hours, WITHOUT an end, as long as `markiert` is missing (Auftrag-Nachtrag 1, point 7: a stop would be a shortcut). */
+export const STAND_WIEDERHOLUNG_SPAET_MS = 6 * 3_600_000;
+/** A state file with this many lines gives a log warning and ONE line to the role bk (`stand-warnung`); writing and repeating go on. */
+export const STAND_DATEI_WARN_ZEILEN = 2000;
 /** After this long without `markiert` ONE line goes to the role `bk` (W2). */
 export const STAND_BK_MS = 24 * 3_600_000;
 /** A pick that is not "im Spiel" after this long is reported ONCE to the role `gf` and shown to Joe (S4 point 4). The deadline is the order's. */
@@ -158,7 +162,18 @@ export interface GemeldetZeile {
   an?: string;
 }
 
-export type StandZeileAlle = GesendetZeile | SpielstandZeile | GemeldetZeile;
+/** The file of a scope has grown large: told once to the role bk (a record, nothing stops). */
+export interface WarnungZeile {
+  v: 1;
+  art: 'stand-warnung';
+  id: string;
+  ts: string;
+  scope: string;
+  zeilen: number;
+  an?: string;
+}
+
+export type StandZeileAlle = GesendetZeile | SpielstandZeile | GemeldetZeile | WarnungZeile;
 
 const GEMELDET_SET = new Set<string>(GEMELDET_ARTEN);
 const STATUS_SET = new Set<string>(SPIELSTAND_STATUS);
@@ -181,6 +196,20 @@ export function leseStandZeile(line: string): StandZeileAlle | null {
   const id = str(raw.id, 40);
   const ts = typeof raw.ts === 'string' && !Number.isNaN(Date.parse(raw.ts)) ? raw.ts : undefined;
   const scope = str(raw.scope, 200);
+  if (raw.art === 'stand-warnung') {
+    if (!id || !ts || !scope) return null;
+    const w: WarnungZeile = {
+      v: 1,
+      art: 'stand-warnung',
+      id,
+      ts,
+      scope,
+      zeilen: typeof raw.zeilen === 'number' ? raw.zeilen : 0,
+    };
+    const an = str(raw.an, 80);
+    if (an) w.an = an;
+    return w;
+  }
   const ereignis = typeof raw.ereignis === 'string' && UUIDISH.test(raw.ereignis) ? raw.ereignis : undefined;
   const kopie = typeof raw.kopie === 'string' && UUIDISH.test(raw.kopie) ? raw.kopie : undefined;
   if (!id || !ts || !scope || !ereignis || !kopie) return null;
@@ -287,7 +316,7 @@ export function wahlenVon(zeilen: readonly StandZeileAlle[]): Wahl[] {
     }
   }
   for (const z of zeilen) {
-    if (z.art === 'stand-gesendet') continue;
+    if (z.art === 'stand-gesendet' || z.art === 'stand-warnung') continue;
     const w = map.get(`${z.ereignis}|${z.kopie}`);
     if (!w) continue;
     if (z.art === 'spielstand') w.spielstaende.push(z);
@@ -315,8 +344,10 @@ export interface SpielAnzeige {
   /** The newest `in-dev` report names another sha than the comparison: dev has moved on since (7). */
   devSeitdem?: string;
   beleg?: string;
-  /** Only for a pick with `gewaehlt: true`: `ok` when the platform confirmed the mark, else `ausstehend` (the line went out). */
+  /** Only for a pick with `gewaehlt: true`: `ok` when the platform confirmed the mark, else `ausstehend` (always, also without an address and after 24 hours). */
   markierung?: 'ok' | 'ausstehend';
+  /** `ausstehend`: since when (the click). */
+  markierungSeit?: string;
   tag?: string;
 }
 
@@ -335,12 +366,10 @@ export function leiteSpielstand(w: Wahl, abgeloest: boolean): SpielAnzeige | nul
   const dev = neueste((z) => z.status === 'in-dev');
   const bild = neueste((z) => istBildStatus(z.status));
   const markiert = neueste((z) => z.status === 'markiert');
-  const mark: Pick<SpielAnzeige, 'markierung' | 'tag'> = markiert
+  const mark: Pick<SpielAnzeige, 'markierung' | 'markierungSeit' | 'tag'> = markiert
     ? { markierung: 'ok', ...(markiert.tag ? { tag: markiert.tag } : {}) }
-    : w.versendet > 0
-      ? { markierung: 'ausstehend' }
-      : {};
-  const dazu = (a: Omit<SpielAnzeige, 'markierung' | 'tag'>): SpielAnzeige => ({ ...a, ...mark });
+    : { markierung: 'ausstehend' as const, markierungSeit: w.klickTs };
+  const dazu = (a: Omit<SpielAnzeige, 'markierung' | 'markierungSeit' | 'tag'>): SpielAnzeige => ({ ...a, ...mark });
   const geprueft = bild ? { geprueftAuf: kurz7(bild.devSha) } : {};
   const seitdem =
     dev && bild && dev.devSha && bild.devSha && dev.devSha !== bild.devSha ? { devSeitdem: kurz7(dev.devSha) } : {};
@@ -409,7 +438,9 @@ export function faelligkeiten(o: {
         out.push({ was: 'weicht', wahl: w, basis: z.id, spielstand: z });
     if (!markiert) {
       // The unconfirmed mark: sent again every 30 minutes (only when an earlier send went into a mailbox or could not).
-      if (o.now - ms(w.letzteSendung.ts) >= STAND_WIEDERHOLUNG_MS) out.push({ was: 'wiederholen', wahl: w });
+      // Every 30 minutes for the first 24 hours after the click, then every 6 hours without an end (the interval is that of the age NOW).
+      const abstand = o.now - ms(w.klickTs) >= STAND_BK_MS ? STAND_WIEDERHOLUNG_SPAET_MS : STAND_WIEDERHOLUNG_MS;
+      if (o.now - ms(w.letzteSendung.ts) >= abstand) out.push({ was: 'wiederholen', wahl: w });
       if (o.now - ms(w.klickTs) >= STAND_BK_MS && !gemeldetHat(w, 'markierung24', ''))
         out.push({ was: 'bk24', wahl: w });
     }

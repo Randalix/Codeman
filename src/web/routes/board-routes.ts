@@ -461,7 +461,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
   app.get('/api/board/heute', async () => ({ success: true, data: await deps.service.heute() }));
 
   // The "Verlauf" of "Für dich": every past decision, approval and verdict, read only (board-fuerdich-verlauf.ts).
-  registerBoardVerlaufRoute(app, deps.service);
+  registerBoardVerlaufRoute(app, deps.service, () => standDienst.spielstandKarte());
 
   app.get('/api/board/:task', async (req, reply): Promise<ApiResponse<BoardDetail>> => {
     const { task } = req.params as { task: string };

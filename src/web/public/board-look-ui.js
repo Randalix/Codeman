@@ -69,6 +69,9 @@ function boardLookStaendeEl(e, titel) {
     if (st) eins.append(st);
     const h = boardLookHerkunftEl(b);
     if (h) eins.append(h);
+    // Joe's approval of this candidate: how far the picture is in the game (S4); a candidate has no pick, so nothing shows.
+    const sp = typeof boardSpielstandZeileEl === 'function' ? boardSpielstandZeileEl(b.bild, e.id) : null;
+    if (sp) eins.append(sp);
     box.append(eins);
   }
   return box;

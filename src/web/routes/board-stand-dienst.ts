@@ -16,6 +16,7 @@ import type { BoardStore, BildStand, BoardRef } from '../../board/board-store.js
 import { MAX_MESSAGE_BYTES } from '../agent-inbox.js';
 import { StandStore, lookScope, taskScope } from '../../board/board-stand-store.js';
 import {
+  STAND_DATEI_WARN_ZEILEN,
   STAND_OFFEN_MS,
   STAND_TICK_MS,
   bkZeile,
@@ -308,6 +309,7 @@ export class StandDienst {
   private async tickInnen(): Promise<void> {
     const now = this.jetzt();
     for (const scope of this.d.stand.scopes()) {
+      await this.dateiWarnung(scope);
       let due: Faellig[] = [];
       try {
         due = faelligkeiten({ wahlen: wahlenVon(this.d.stand.read(scope)), now, abgeloest: this.abgeloestFn(scope) });
@@ -326,6 +328,31 @@ export class StandDienst {
         }
       }
     }
+  }
+
+  /** A state file that has grown to STAND_DATEI_WARN_ZEILEN lines: a log warning and ONE line to the role bk, recorded as `stand-warnung`. Nothing stops. */
+  private async dateiWarnung(scope: string): Promise<void> {
+    const zeilen = this.d.stand.read(scope);
+    if (zeilen.length < STAND_DATEI_WARN_ZEILEN || zeilen.some((z) => z.art === 'stand-warnung')) return;
+    this.warn(
+      `gross:${scope}`,
+      `Stand-Datei ${scope} hat ${zeilen.length} Zeilen (Warnschwelle ${STAND_DATEI_WARN_ZEILEN}); es wird weiter geschrieben`
+    );
+    const adr = this.d.service.rolleAdresse('bk');
+    if ('grund' in adr) return; // told at the next pass
+    const r = this.d.post(
+      adr.an,
+      `[Board-Stand Datei groß] ${scope}: ${zeilen.length} Zeilen (Schwelle ${STAND_DATEI_WARN_ZEILEN}); geschrieben und wiederholt wird weiter, bitte nach der fehlenden Markierung sehen.`
+    );
+    if (r.ok) this.d.stand.append(scope, { art: 'stand-warnung', zeilen: zeilen.length, an: adr.an });
+  }
+
+  /** The state of every pick by `ereignis|kopie`, for the export of the history (one pass over the files). */
+  spielstandKarte(): Map<string, { gewaehlt: boolean | null; anzeige: SpielAnzeige | null }> {
+    const m = new Map<string, { gewaehlt: boolean | null; anzeige: SpielAnzeige | null }>();
+    for (const x of this.alle())
+      m.set(`${x.wahl.ereignis}|${x.wahl.kopie}`, { gewaehlt: x.wahl.payload.gewaehlt, anzeige: x.anzeige });
+    return m;
   }
 
   private gemeldet(

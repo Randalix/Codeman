@@ -8,14 +8,21 @@
  *
  * @module board/board-stand-store
  */
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { BoardInputError } from './board-store.js';
 import { leseStandZeile, type StandZeileAlle } from './board-stand-meldung.js';
-
-/** Lines per scope: one pick makes a handful (a send, reports, notes); the cap stops a runaway repeat, not a normal card. */
-export const MAX_STAND_ZEILEN = 5000;
 
 const SCOPE_TASK_RE = /^task:[0-9a-f-]{36}$/;
 const SCOPE_LOOK_RE = /^look:([a-z][a-z0-9_-]{0,31})\/([a-z][a-z0-9_-]{0,31})$/;
@@ -72,6 +79,8 @@ export class StandStore {
     const file = this.pfad(scope);
     let st: { size: number; mtimeMs: number };
     try {
+      // A link at the file is not read (the file is ours or it is nothing).
+      if (lstatSync(file).isSymbolicLink()) return [];
       st = statSync(file);
     } catch {
       this.cache.delete(scope);
@@ -101,16 +110,25 @@ export class StandStore {
   }
 
   /**
-   * Append one line; `id` and `ts` are made here. `streng`: a full file refuses (a report of the platform); otherwise the line goes in whatever the count
-   * (a record of the board itself).
+   * Append one line; `id` and `ts` are made here. No cap stops a line (a file that grows is warned about by the service, never stopped).
    */
-  append<T extends NeueZeile>(scope: string, zeile: T, streng = false): T & { id: string; ts: string; v: 1 } {
-    if (streng && this.read(scope).length >= MAX_STAND_ZEILEN)
-      throw new BoardInputError(`the state lines of this card are full (${MAX_STAND_ZEILEN})`, 'full');
+  append<T extends NeueZeile>(scope: string, zeile: T): T & { id: string; ts: string; v: 1 } {
     const file = this.pfad(scope);
     mkdirSync(this.dir(), { recursive: true, mode: 0o700 });
+    // The folder is ours and no link: a symbolic link there (or at the file) is refused, never followed.
+    if (lstatSync(this.dir()).isSymbolicLink()) throw new BoardInputError('the state folder is a symbolic link');
     const voll = { v: 1 as const, id: randomUUID(), ts: this.now().toISOString(), ...zeile, scope };
-    appendFileSync(file, `${JSON.stringify(voll)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'a' });
+    // One synchronous O_APPEND write per line, as the card store does it (the server is one process: two reports at the same time give two whole lines).
+    const fd = openSync(
+      file,
+      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+      0o600
+    );
+    try {
+      writeSync(fd, `${JSON.stringify(voll)}\n`);
+    } finally {
+      closeSync(fd);
+    }
     this.cache.delete(scope);
     return voll as never;
   }

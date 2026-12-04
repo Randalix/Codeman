@@ -277,6 +277,12 @@ function boardBildStandEl(ref, opts) {
   } else if (ref.ohneStand)
     box.append(boardEl('p', 'pb-bild-stand-zeile ohne', `kein Code-Stand: ${ref.ohneStand.grund}`));
   else box.append(boardEl('p', 'pb-bild-stand-zeile fehlt', 'Stand fehlt'));
+  // S4: how far Joe's pick of this picture is in the game (board-spielstand-ui.js); nothing for a picture without a pick.
+  const sp =
+    ref.kopie && typeof boardSpielstandZeileEl === 'function'
+      ? boardSpielstandZeileEl(ref.kopie.id, opts && opts.ereignis)
+      : null;
+  if (sp) box.append(sp);
   return box;
 }
 

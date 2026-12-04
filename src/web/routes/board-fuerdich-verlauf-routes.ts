@@ -42,7 +42,30 @@ import {
 const einzeln = (v: unknown): string | null | undefined =>
   v === undefined ? undefined : typeof v === 'string' ? v : null;
 
-export function registerBoardVerlaufRoute(app: FastifyInstance, service: BoardService): void {
+/** The state of the pick of one picture of an event (S4), by `ereignis|kopie`. */
+export type SpielstandSicht = () => Map<string, { gewaehlt: boolean | null; anzeige: unknown }>;
+
+/** `bilder[].spielstand` (only where a pick exists, so an event without one is as it was): whether Joe chose the picture and how far it is in the game. */
+function mitSpielstand<T extends { ereignis_id: string; bilder: { board_kopie: string | null }[] }>(
+  e: T,
+  karte: ReturnType<SpielstandSicht> | null
+): T {
+  if (!karte) return e;
+  let geaendert = false;
+  const bilder = e.bilder.map((b) => {
+    const s = b.board_kopie ? karte.get(`${e.ereignis_id}|${b.board_kopie}`) : undefined;
+    if (!s) return b;
+    geaendert = true;
+    return { ...b, spielstand: { gewaehlt: s.gewaehlt, ...(s.anzeige ? { zustand: s.anzeige } : {}) } };
+  });
+  return geaendert ? { ...e, bilder } : e;
+}
+
+export function registerBoardVerlaufRoute(
+  app: FastifyInstance,
+  service: BoardService,
+  spielstand?: SpielstandSicht
+): void {
   app.get('/api/board/verlauf', async (req, reply) => {
     const q = req.query as Record<string, unknown>;
     const fehler = (error: string) => reply.code(400).send({ success: false, error, errorCode: 'INVALID_INPUT' });
@@ -114,7 +137,10 @@ export function registerBoardVerlaufRoute(app: FastifyInstance, service: BoardSe
       return {
         success: true,
         data: {
-          ereignisse: s.ereignisse.map(ereignisExport),
+          ereignisse: (() => {
+            const karte = spielstand ? spielstand() : null;
+            return s.ereignisse.map((e) => mitSpielstand(ereignisExport(e), karte));
+          })(),
           weiter: s.weiter,
           weiterNach: s.weiterNach,
           gesamt: passend.length,
@@ -162,7 +188,7 @@ export function registerBoardVerlaufRoute(app: FastifyInstance, service: BoardSe
           datum_iso: e.datum_iso,
         })),
       });
-    const e = hits[0];
+    const e = mitSpielstand(hits[0], spielstand ? spielstand() : null);
     return {
       success: true,
       data: { ...e, quelle: { herkunft: e.herkunft, klickweg: e.klickweg }, zeit: e.datum_iso },

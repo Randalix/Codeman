@@ -403,6 +403,8 @@ Object.assign(CodemanApp.prototype, {
       stack.append(btn);
     });
     if (!q.length) stack.append(boardEl('p', 'pb-note', 'Nichts.'));
+    // S4: the hints about Joe's picks that are not in the game (no button; the list above is as it was).
+    for (const h of this._boardSpielstandHinweisEls?.() ?? []) stack.append(h);
     const laeuft = this._boardFuerLaeuft(cards);
     const kopf = boardEl('h3', null);
     if (this._boardLaeuftUebersicht) {
