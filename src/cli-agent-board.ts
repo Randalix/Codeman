@@ -3509,7 +3509,7 @@ interface EreignisRow {
   datum_iso: string;
   typ: string;
   joe_antwort: unknown;
-  herkunft: string;
+  herkunft: string | null;
   klickweg: string | null;
   anfrage_id: string | null;
   frage: string | null;
@@ -3522,7 +3522,7 @@ interface EreignisRow {
   empfehlung?: string;
   aenderung?: string;
   zeit?: string;
-  quelle?: { herkunft: string; klickweg: string | null };
+  quelle?: { herkunft: string | null; klickweg: string | null };
 }
 
 /** The state of an event as one short text: the short sha, `kein Code-Stand: <Grund>` or `Stand unklar`. */
@@ -3681,7 +3681,7 @@ export async function agentBoardEreignis(deps: AgentDeps, id: string): Promise<n
       `          zurückgezogen (${e.zurueckgezogen.ts.slice(0, 16).replace('T', ' ')}): ${t(e.zurueckgezogen.grund)}`
     );
   const q = e.quelle ?? { herkunft: e.herkunft, klickweg: e.klickweg };
-  out(deps, `Quelle:   ${q.herkunft}${q.klickweg ? ` (${q.klickweg})` : ''}`);
+  out(deps, `Quelle:   ${q.herkunft ?? 'unbekannt'}${q.klickweg ? ` (${q.klickweg})` : ''}`);
   out(deps, `Zeit:     ${e.zeit ?? e.datum_iso}`);
   if (e.typ !== 'entscheidung') out(deps, `Stand:    ${t(standText(e.stand))}`);
   return BOARD_EXIT.ok;
@@ -3920,7 +3920,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
   board
     .command('verlauf [rest...]')
     .description(
-      'EVERY Joe event (decision answers, approvals, rework clicks, verdicts on check points), oldest first, with the fields of the export (--json: { ereignisse: [ { karte, karte_titel, abteilung, ereignis_id, datum_iso, typ, joe_antwort, herkunft, klickweg, anfrage_id, frage, technik, technik_hex, commit, stand, bilder, geloescht, … } ], weiter? }). Read only; pages on by itself (at most 50 pages, then a notice and exit 1: nothing is cut silently). `commit` is the stored state only; `technik_hex` is GUESSED from the free text of `technik` (no proof, never a basis for anything)'
+      'EVERY Joe event (decision answers, approvals, rework clicks, verdicts on check points), oldest first, with the fields of the export (herkunft null = unbekannt (alte Zeile ohne Angabe); --json: { ereignisse: [ { karte, karte_titel, abteilung, ereignis_id, datum_iso, typ, joe_antwort, herkunft, klickweg, anfrage_id, frage, technik, technik_hex, commit, stand, bilder, geloescht, … } ], weiter? }). Read only; pages on by itself (at most 50 pages, then a notice and exit 1: nothing is cut silently). `commit` is the stored state only; `technik_hex` is GUESSED from the free text of `technik` (no proof, never a basis for anything)'
     )
     .option(
       '--seit <ISO>',

@@ -917,4 +917,43 @@ describe('GET /api/board/verlauf', () => {
     await ereignis(q.id);
     expect(readFileSync(join(dir, 'projekte', 'neon', 'karten', `${T1}.jsonl`), 'utf8')).toBe(vorher);
   });
+
+  it('W2: herkunft is never guessed: no klick field = null, api = api, a browser click = browser-ui (export and board ereignis)', async () => {
+    const an = line(T2, 'anfrage', 1, { anfrage: { aenderung: 'x', frage: 'Passt es?' } });
+    const alt = line(T2, 'abnahme', 2, {
+      id: 'aaaa0001-1111-4111-8111-111111111111',
+      autor: null,
+      anfrageId: an.id,
+      text: 'ok',
+    });
+    const api = line(T2, 'abnahme', 3, {
+      id: 'aaaa0002-1111-4111-8111-111111111111',
+      autor: null,
+      anfrageId: an.id,
+      klick: { quelle: 'api' },
+      text: 'ok',
+    });
+    const ui = line(T2, 'abnahme', 4, {
+      id: 'aaaa0003-1111-4111-8111-111111111111',
+      autor: null,
+      anfrageId: an.id,
+      klick: { quelle: 'browser-ui' },
+      text: 'ok',
+    });
+    const q = frage(T1, 1);
+    const alteAntwort = antwort(q, 2, 'a', { id: 'aaaa0004-1111-4111-8111-111111111111', klick: undefined });
+    await boot({ [T2]: [an, alt, api, ui], [T1]: [q, alteAntwort] });
+    const r = ereignisse((await get('form=ereignisse')).body);
+    const von = (id: string) => r.find((e) => e.ereignis_id === id).herkunft;
+    expect([von(alt.id), von(api.id), von(ui.id), von(alteAntwort.id)]).toEqual([null, 'api', 'browser-ui', null]);
+    for (const [e, erwartet] of [
+      [alt, null],
+      [api, 'api'],
+      [ui, 'browser-ui'],
+    ] as const) {
+      const d = (await ereignis(e.id)).body.data;
+      expect(d.herkunft).toBe(erwartet);
+      expect(d.quelle.herkunft).toBe(erwartet);
+    }
+  });
 });

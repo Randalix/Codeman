@@ -289,7 +289,7 @@ export interface VerlaufEreignis {
   /** abnahme/nachbessern: Joe's text or reason (else null); urteil: `{ punkt, wert, text? }`; entscheidung: `{ option?, text }`. */
   joe_antwort: string | { punkt: string; wert: UrteilWert; text?: string } | { option?: string; text: string } | null;
   /** `browser-ui` (a click on the board page) or `api` (over the API). */
-  herkunft: 'browser-ui' | 'api';
+  herkunft: 'browser-ui' | 'api' | null;
   /** The way the click came in as stored (`domain` | `lokal`); null for an old line without the field. */
   klickweg: 'domain' | 'lokal' | null;
   anfrage_id: string | null;
@@ -337,7 +337,8 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
     abteilung: k.abt,
     ereignis_id: e.id,
     datum_iso: e.ts,
-    herkunft: (e.klick?.quelle === 'api' ? 'api' : 'browser-ui') as 'api' | 'browser-ui',
+    // Never guessed: a line without the `klick` field (an old line) has no known source.
+    herkunft: e.klick?.quelle ?? null,
     klickweg: e.klick?.weg ?? null,
     geloescht,
   });

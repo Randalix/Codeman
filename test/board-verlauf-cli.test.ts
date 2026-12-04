@@ -203,6 +203,13 @@ describe('board ereignis', () => {
     await agentBoardEreignis(j.d, ev(1).ereignis_id);
     expect(JSON.parse(j.out.join('')).optionen).toHaveLength(2);
   });
+  it('W2: an unknown source (null) reads "unbekannt", never a guessed one', async () => {
+    const x = fake(() =>
+      ok(ev(3, { herkunft: null, quelle: { herkunft: null, klickweg: null }, zeit: ev(3).datum_iso }))
+    );
+    expect(await agentBoardEreignis(x.d, ev(3).ereignis_id)).toBe(0);
+    expect(x.out.join('\n')).toContain('Quelle:   unbekannt');
+  });
   it('404 is exit 3, 409 is exit 1 with the candidates, a short id is exit 2 without a request', async () => {
     const n = fake(() => ({ status: 404, json: { success: false, error: 'no event' } }));
     expect(await agentBoardEreignis(n.d, 'deadbeef')).toBe(3);
