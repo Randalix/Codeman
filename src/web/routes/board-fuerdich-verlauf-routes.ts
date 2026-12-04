@@ -59,7 +59,7 @@ export function registerBoardVerlaufRoute(app: FastifyInstance, service: BoardSe
       n = Number(nRoh);
     }
     const keys = view ? [view.key] : views.map((p) => p.key);
-    const alle = (await Promise.all(keys.map((k) => service.verlaufVon(k)))).flat();
+    const alle = [...(await service.verlaufVonProjekte(keys)).values()].flat();
     if (keys.length > 1) alle.sort(vergleicheVerlauf);
     const passend = filtereVerlauf(alle, {
       art: artListe as VerlaufArt[],

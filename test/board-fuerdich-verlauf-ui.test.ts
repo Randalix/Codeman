@@ -416,7 +416,7 @@ describe('filters', () => {
   });
 
   it('an answer for a filter that has changed meanwhile is dropped', async () => {
-    let frei: ((v: unknown) => void)[] = [];
+    const frei: ((v: unknown) => void)[] = [];
     const { doc, oeffne, settle } = await boot(() => new Promise((r) => frei.push(r)) as never);
     const p = oeffne();
     await settle();

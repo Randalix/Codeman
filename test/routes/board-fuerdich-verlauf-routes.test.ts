@@ -4,7 +4,7 @@
  * the note and no link target change (F1), nothing written, the fingerprint (K4: a new entry shows, an unchanged read is not built again,
  * one remembered result per project whatever filters are asked). Fixtures only, in a temp folder.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
 import {
@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { registerBoardRoutes } from '../../src/web/routes/board-routes.js';
 import { BoardStore } from '../../src/board/board-store.js';
 import { BoardService } from '../../src/board/board-service.js';
@@ -459,5 +459,102 @@ describe('GET /api/board/verlauf', () => {
       pfad: '/x/a.png',
       kopie: { id: '11111111-1111-4111-8111-111111111111', mime: 'image/png' },
     });
+  });
+
+  describe('W1: the copies of a deleted card load (GET /api/board/:task/kopie/:id)', () => {
+    const KOPIE = '11111111-1111-4111-8111-111111111111';
+    const ANDERE = '22222222-2222-4222-8222-222222222222';
+    const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    const mitBild = (task: string, kopie: string) => {
+      const q = frage(task, 1, 'Mit Bild?') as Record<string, unknown>;
+      q.refs = [
+        { art: 'datei', host: 'huff', pfad: '/x/a.png', kopie: { id: kopie, mime: 'image/png', size: PNG.length } },
+      ];
+      return q;
+    };
+    const lege = (task: string, kopie: string) => {
+      const p = store.anhangPath(task, kopie);
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, PNG);
+    };
+    async function bootMitGeloeschter() {
+      const q = mitBild(TD, KOPIE);
+      const q1 = mitBild(T1, ANDERE);
+      await boot({
+        [TD]: [q, antwort(q as never, 2, 'a'), line(TD, 'geloescht', 9, { geloescht: { grund: 'weg' } })],
+        [T1]: [q1, antwort(q1 as never, 2, 'a')],
+      });
+      lege(TD, KOPIE);
+      lege(T1, ANDERE);
+    }
+    const kopie = (task: string, id: string) => app!.inject({ method: 'GET', url: `/api/board/${task}/kopie/${id}` });
+
+    it('the picture of a deleted card by its FULL id: 200, the bytes, the same headers and CSP as for a live card', async () => {
+      await bootMitGeloeschter();
+      const r = await kopie(TD, KOPIE);
+      expect(r.statusCode).toBe(200);
+      expect(r.rawPayload.equals(PNG)).toBe(true);
+      const live = await kopie(T1, ANDERE);
+      for (const h of [
+        'content-type',
+        'x-content-type-options',
+        'content-security-policy',
+        'content-disposition',
+        'cache-control',
+      ])
+        expect(r.headers[h], h).toBe(live.headers[h]);
+      expect(r.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+    });
+
+    it('the same card by a prefix of its id: 404 (no prefix matching for a deleted card)', async () => {
+      await bootMitGeloeschter();
+      for (const kurz of [TD.slice(0, 13), TD.slice(0, 20), TD.slice(0, 35)])
+        expect((await kopie(kurz, KOPIE)).statusCode, kurz).toBe(404);
+    });
+
+    it('an unknown full id: 404; a copy the deleted card does not refer to: 404 (also one that exists for another card)', async () => {
+      await bootMitGeloeschter();
+      expect((await kopie('3f2a91c0-9999-4999-8999-000000000009', KOPIE)).statusCode).toBe(404);
+      expect((await kopie(TD, ANDERE)).statusCode).toBe(404); // the live card's copy, asked under the deleted card
+      expect((await kopie(TD, '33333333-3333-4333-8333-333333333333')).statusCode).toBe(404);
+      expect((await kopie(T1, KOPIE)).statusCode).toBe(404); // and the other way round
+    });
+
+    it('a deleted card whose copy file is gone: 404, not an error', async () => {
+      await bootMitGeloeschter();
+      rmSync(store.anhangPath(TD, KOPIE));
+      expect((await kopie(TD, KOPIE)).statusCode).toBe(404);
+    });
+
+    it('a live card as before (full id and prefix)', async () => {
+      await bootMitGeloeschter();
+      expect((await kopie(T1, ANDERE)).statusCode).toBe(200);
+      expect((await kopie(T1.slice(0, 13), ANDERE)).statusCode).toBe(200);
+    });
+
+    it('GET only: nothing of this opens another method for a deleted card (DELETE on the copy still resolves like any unknown card)', async () => {
+      await bootMitGeloeschter();
+      const r = await app!.inject({ method: 'DELETE', url: `/api/board/${TD}/kopie/${KOPIE}` });
+      expect(r.statusCode).toBeGreaterThanOrEqual(400);
+      expect((await kopie(TD, KOPIE)).statusCode).toBe(200); // still there
+    });
+
+    it('the row of the Verlauf names the copy, so the page can ask for it', async () => {
+      await bootMitGeloeschter();
+      const z = zeilen((await get()).body).find((x) => x.task === TD);
+      expect(z.geloescht).toBe(true);
+      expect(z.bilder.refs[0].kopie.id).toBe(KOPIE);
+    });
+  });
+
+  it('K5 the deleted cards are read once per request, not once per project (all projects)', async () => {
+    const q = frage(TD, 1);
+    await boot({ [TD]: [q, antwort(q, 2), line(TD, 'geloescht', 9, { geloescht: { grund: 'weg' } })], [T1]: [] });
+    const spy = vi.spyOn(service, 'card');
+    await get();
+    expect(spy.mock.calls.filter((c) => c[0] === TD)).toHaveLength(1);
+    spy.mockClear();
+    await get('projekt=neon');
+    expect(spy.mock.calls.filter((c) => c[0] === TD)).toHaveLength(1);
   });
 });

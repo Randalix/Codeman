@@ -770,13 +770,19 @@ export class BoardService {
    * the department of every card: a new entry, a rename or a move shows on the next read, and nothing grows with the filters asked.
    */
   async verlaufVon(projekt: string): Promise<VerlaufZeile[]> {
+    return (await this.verlaufVonProjekte([projekt])).get(projekt) ?? [];
+  }
+
+  /** The same for several projects of ONE request: the cards and the deleted cards are read once, not once per project (K5). */
+  async verlaufVonProjekte(projekte: readonly string[]): Promise<Map<string, VerlaufZeile[]>> {
     const { cards: all } = await this.allCards();
-    const karten: Omit<VerlaufKarte, 'entries'>[] = [];
     const bekannt = new Set<string>();
+    const proProjekt = new Map<string, Omit<VerlaufKarte, 'entries'>[]>(projekte.map((p) => [p, []]));
     for (const c of all) {
       bekannt.add(c.task);
-      if (c.projekt === projekt)
-        karten.push({ task: c.task, projekt, titel: c.titelJoe?.text ?? c.title, abt: c.abt ?? null });
+      proProjekt
+        .get(c.projekt)
+        ?.push({ task: c.task, projekt: c.projekt, titel: c.titelJoe?.text ?? c.title, abt: c.abt ?? null });
     }
     // A deleted card is gone from the lists, its lines are not: the Verlauf shows them, marked (Joe: "alle").
     for (const t of this.store.tasks()) {
@@ -784,9 +790,16 @@ export class BoardService {
       const entries = this.store.read(t);
       if (!istGeloescht(entries)) continue;
       const c = this.card(t, null, entries);
-      if (c.projekt === projekt)
-        karten.push({ task: t, projekt, titel: c.titelJoe?.text ?? c.title, abt: c.abt ?? null });
+      proProjekt
+        .get(c.projekt)
+        ?.push({ task: t, projekt: c.projekt, titel: c.titelJoe?.text ?? c.title, abt: c.abt ?? null });
     }
+    const out = new Map<string, VerlaufZeile[]>();
+    for (const [projekt, karten] of proProjekt) out.set(projekt, this.verlaufProjekt(projekt, karten));
+    return out;
+  }
+
+  private verlaufProjekt(projekt: string, karten: Omit<VerlaufKarte, 'entries'>[]): VerlaufZeile[] {
     karten.sort((a, b) => (a.task < b.task ? -1 : 1));
     const h = createHash('sha256');
     for (const k of karten) h.update(`${k.task}\0${this.store.dateiStand(k.task)}\0${k.titel}\0${k.abt ?? ''}\n`);

@@ -96,7 +96,7 @@ import { klickSchluessel, klickWeg } from '../../board/board-leitplanke.js';
 import { startPunkte } from '../../board/board-punkte.js';
 import type { WegStore } from '../../board/board-wege.js';
 import type { OrdnungStore } from '../../board/board-ordnung.js';
-import { deriveKarte } from '../../board/board-karte.js';
+import { deriveKarte, istGeloescht } from '../../board/board-karte.js';
 import { commitZeile, pruefZeit } from '../../board/board-commit.js';
 import { OHNE } from '../../board/board-paths.js';
 import { agentInbox } from '../agent-inbox.js';
@@ -2172,15 +2172,25 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     const { task: typed, id } = req.params as { task: string; id: string };
     const snap = await deps.service.snapshot();
     const r = deps.service.resolve(typed, snap);
-    if (!('task' in r)) {
+    // A DELETED card is gone from `resolve`, its copies are not (the "Verlauf" shows them): the FULL id of a deleted card in the store is
+    // accepted here, GET only, and only for copies an entry of that card refers to. No prefix: a short id never finds a deleted card.
+    let eintraege: readonly BoardEntry[];
+    if ('task' in r) {
+      // The card's entries with an accepted draft's merged in: a copy made on the draft still shows.
+      eintraege = deps.service.entriesFor(r.task);
+    } else if (r.error === 'none' && UUID_RE.test(typed) && deps.store.tasks().includes(typed)) {
+      const es = deps.store.read(typed);
+      if (!istGeloescht(es)) {
+        reply.code(404);
+        return createErrorResponse(ApiErrorCode.NOT_FOUND, 'no such copy');
+      }
+      eintraege = es;
+    } else {
       const e = resolveError(r);
       reply.code(e.code);
       return e.body;
     }
-    // The card's entries with an accepted draft's merged in: a copy made on the draft still shows.
-    const own = deps.service
-      .entriesFor(r.task)
-      .find((e) => (e.refs ?? []).some((x) => x.art === 'datei' && x.kopie?.id === id));
+    const own = eintraege.find((e) => (e.refs ?? []).some((x) => x.art === 'datei' && x.kopie?.id === id));
     const ref = own?.refs.find((x) => x.art === 'datei' && x.kopie?.id === id);
     const kopie = ref?.art === 'datei' ? ref.kopie : undefined;
     let path = '';
