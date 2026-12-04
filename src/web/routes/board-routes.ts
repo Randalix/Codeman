@@ -461,7 +461,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
   app.get('/api/board/heute', async () => ({ success: true, data: await deps.service.heute() }));
 
   // The "Verlauf" of "Für dich": every past decision, approval and verdict, read only (board-fuerdich-verlauf.ts).
-  registerBoardVerlaufRoute(app, deps.service, () => standDienst.spielstandKarte());
+  registerBoardVerlaufRoute(
+    app,
+    deps.service,
+    Object.assign(() => standDienst.spielstandKarte(), { vermerke: () => standDienst.vermerke() })
+  );
 
   app.get('/api/board/:task', async (req, reply): Promise<ApiResponse<BoardDetail>> => {
     const { task } = req.params as { task: string };
@@ -1455,6 +1459,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       }
       // S3: Joe's pick marks for good: one line per picture with a state, started now and not waited for (the click is never refused or delayed).
       void standDienst.klick({
+        quelle: clickOrigin(req),
         scope: 'task',
         karte: card.task,
         projekt: card.projekt,
@@ -2652,6 +2657,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       // S3: Joe approves the request as a whole: every picture of it with a state is marked (not for a rework: that is no choice).
       if (body.art === 'abnahme' && offeneAnfrage)
         void standDienst.klick({
+          quelle: clickOrigin(req),
           scope: 'task',
           karte: card.task,
           projekt: card.projekt,
@@ -2814,6 +2820,18 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     const looks = new MsLookStore((p, k) => msInfo.dateiPfad(p, k));
     const look = lookDienst({ service: deps.service, punkte: deps.punkte, looks });
     standDienst.setLooks(looks);
+    // A refused report of the game on a look point: the note goes to the point as a hint of the board (like a note on a card).
+    standDienst.setPunktNotiz((projekt, key, text) => {
+      kommentare.neu({
+        projekt,
+        key,
+        text,
+        typ: 'hinweis',
+        anker: { teil: 'punkt' },
+        autor: { session: 'board', name: 'Board' },
+        joe: false,
+      });
+    });
     punktLeitung = async (projekt, key, session) => {
       const r = await look.lookAn(projekt, key);
       return 'punkt' in r && deps.service.istLeitung(projekt, r.punkt.bereich, session);

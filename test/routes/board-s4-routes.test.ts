@@ -21,7 +21,7 @@ import { sessionView } from '../../src/board/board-wiring.js';
 import { agentInbox } from '../../src/web/agent-inbox.js';
 import { installRouteErrorHandler } from '../../src/web/route-error-handler.js';
 import { httpStatusForErrorCode, type ApiErrorCode } from '../../src/types.js';
-import { STAND_OFFEN_MS, wahlenVon } from '../../src/board/board-stand-meldung.js';
+import { STAND_ABGELEHNT_NOTIZ_MS, STAND_OFFEN_MS, wahlenVon } from '../../src/board/board-stand-meldung.js';
 import { taskScope, type StandStore } from '../../src/board/board-stand-store.js';
 import { StandDienst } from '../../src/web/routes/board-stand-dienst.js';
 import { createMockRouteContext, createMockSession, type MockRouteContext } from '../mocks/index.js';
@@ -666,6 +666,53 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(offene.antwort).toBeNull();
       expect(store.read(T1).filter((e) => e.station === 'entschieden')).toHaveLength(1);
       void q;
+    });
+  });
+
+  describe('review W2: a refused report leaves ONE note per sender and card and hour', () => {
+    const notizen = () =>
+      store.read(T1).filter((e) => e.station === 'notiz' && e.text.startsWith('abgelehnt: spielstand'));
+    const zustandKarte = async () => {
+      const d = (await app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+      return { category: d.card.category, wait: d.flow.waitNodeId ?? null, owner: d.card.owner?.name ?? null };
+    };
+    it('a 403 leaves exactly one note under the name of the board with the agreed text; the card does not move', async () => {
+      const { w } = await gewaehlt();
+      const zk = await zustandKarte();
+      expect((await melden(asFremd, w, { status: 'bild-passt', devSha: DEV1 })).statusCode).toBe(403);
+      expect(notizen()).toHaveLength(1);
+      expect(notizen()[0].text).toBe(`abgelehnt: spielstand bild-passt von ${FREMD.slice(0, 8)} (keine Berechtigung)`);
+      expect(notizen()[0].autor).toMatchObject({ name: 'Board' });
+      expect(await zustandKarte()).toEqual(zk);
+    });
+    it('a second refusal of the same sender in the hour: no further note (only the log); another sender or another status of the same sender: still the one note per sender and card', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { w } = await gewaehlt();
+      await melden(asFremd, w, { status: 'bild-passt', devSha: DEV1 });
+      await melden(asFremd, w, { status: 'markiert', tag: 'x' });
+      vor(59 * 60_000);
+      await melden(asFremd, w, { status: 'in-dev' });
+      expect(notizen()).toHaveLength(1);
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('abgelehnt: spielstand')).length).toBe(3);
+      await melden(asAgent, w, { status: 'bild-weicht', devSha: DEV1 }); // the department lead may not report a picture
+      expect(notizen()).toHaveLength(2);
+      warn.mockRestore();
+    });
+    it('after an hour the next refusal leaves a note again', async () => {
+      const { w } = await gewaehlt();
+      await melden(asFremd, w, { status: 'bild-passt', devSha: DEV1 });
+      vor(3_600_000 + 60_000);
+      await melden(asFremd, w, { status: 'bild-passt', devSha: DEV1 });
+      expect(notizen()).toHaveLength(2);
+    });
+    it('a refusal that is no right problem (a bad form, an unknown pick) leaves no note', async () => {
+      const { w } = await gewaehlt();
+      await melden(asPlat, w, { status: 'bild-passt' });
+      await melden(asFremd, { ereignis: '12345678-1234-4234-8234-123456789012', kopie: w.kopie }, { status: 'in-dev' });
+      expect(notizen()).toHaveLength(0);
+    });
+    it('the constant is an hour', () => {
+      expect(STAND_ABGELEHNT_NOTIZ_MS).toBe(3_600_000);
     });
   });
 });

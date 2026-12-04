@@ -265,4 +265,43 @@ describe('Stand-Sperren S2b (routes)', () => {
     expect(z.statusCode, z.body).toBe(200);
     expect(dienst.wahlenMitZustand(lookScope('neon', 'st-1'))[0].anzeige?.zustand).toBe('abgeloest');
   });
+
+  it('review W1: a look approval over the API (no board header) is refused (403) and makes no line, no pick and no note', async () => {
+    const a = await bildMit('a', { stand: sidecarStand('a') }, 'A');
+    await kandidat([{ bild: a }]);
+    const r = await post('/look', { stufe: 'abgenommen', bild: a }, { 'user-agent': 'curl/8' });
+    expect(r.statusCode).toBe(403);
+    await dienst.idle();
+    expect(zeilen()).toHaveLength(0);
+    expect(wahlenVon(stand.read(lookScope('neon', 'st-1')))).toHaveLength(0);
+    expect(stand.read(lookScope('neon', 'st-1')).some((z) => z.art === 'stand-vermerk')).toBe(false);
+  });
+  it('review W2: a refused report of the game on a look point leaves ONE hint of the board on the point per sender and hour', async () => {
+    const a = await bildMit('a', { stand: sidecarStand('a') }, 'A');
+    await kandidat([{ bild: a }]);
+    const ab = await abnehmen(a);
+    await dienst.idle();
+    const w = wahlenVon(stand.read(lookScope('neon', 'st-1')))[0];
+    const fremd = { 'x-codeman-parent-session': OTHER };
+    const hinweise = () =>
+      readFileSync(msInfo.dateiPfad('neon', 'st-1'), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as Record<string, any>)
+        .filter((z) => z.art === 'kommentar' && z.typ === 'hinweis');
+    const melde = () =>
+      app.inject({
+        method: 'POST',
+        url: '/api/board/spielstand',
+        headers: fremd,
+        payload: { ereignis: w.ereignis, kopie: w.kopie, status: 'bild-passt', devSha: 'a'.repeat(40) },
+      });
+    expect((await melde()).statusCode).toBe(403);
+    expect(hinweise()).toHaveLength(1);
+    expect(hinweise()[0].text).toBe(`abgelehnt: spielstand bild-passt von ${OTHER.slice(0, 8)} (keine Berechtigung)`);
+    expect(hinweise()[0].autor.name).toBe('Board');
+    expect((await melde()).statusCode).toBe(403);
+    expect(hinweise()).toHaveLength(1);
+    void ab;
+  });
 });

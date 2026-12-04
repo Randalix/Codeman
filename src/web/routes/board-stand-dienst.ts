@@ -16,6 +16,7 @@ import type { BoardStore, BildStand, BoardRef } from '../../board/board-store.js
 import { MAX_MESSAGE_BYTES } from '../agent-inbox.js';
 import { StandStore, lookScope, taskScope } from '../../board/board-stand-store.js';
 import {
+  STAND_ABGELEHNT_NOTIZ_MS,
   STAND_DATEI_WARN_ZEILEN,
   STAND_OFFEN_MS,
   STAND_TICK_MS,
@@ -60,6 +61,8 @@ export interface KlickBild {
 }
 
 export interface KlickEreignis {
+  /** Where the click came from: only Joe's own click in the browser marks (Plan S3 point 1); an API click gets the note `ueber-api` and nothing else. */
+  quelle: 'browser-ui' | 'api';
   scope: 'task' | 'look';
   /** `task`: the card's uuid. `look`: the point's key (its `projekt` is below). */
   karte: string;
@@ -117,6 +120,43 @@ export class StandDienst {
 
   constructor(private readonly d: StandDienstDeps) {}
 
+  /** The place a note for a look point goes (set where the point comments exist, like `setLooks`). */
+  setPunktNotiz(f: (projekt: string, key: string, text: string) => void): void {
+    this.punktNotiz = f;
+  }
+
+  private punktNotiz: ((projekt: string, key: string, text: string) => void) | null = null;
+  private abgelehntNotiz = new Map<string, number>();
+
+  /**
+   * A refused report (403): ONE note on the card or the look point per (sender, card) and hour, under the name of the board; further refusals of the hour only go to the log.
+   */
+  notizAbgelehnt(scope: string, absender: string, status: string): void {
+    const text = `abgelehnt: spielstand ${status} von ${absender.slice(0, 8)} (keine Berechtigung)`;
+    const jetzt = this.jetzt();
+    for (const [k, t] of this.abgelehntNotiz) if (jetzt - t >= STAND_ABGELEHNT_NOTIZ_MS) this.abgelehntNotiz.delete(k);
+    (this.d.log ?? ((m: string) => console.warn(m)))(`[board] ${text} (${scope})`);
+    const key = `${absender}|${scope}`;
+    if (this.abgelehntNotiz.has(key)) return;
+    this.abgelehntNotiz.set(key, jetzt);
+    try {
+      if (scope.startsWith('task:'))
+        this.d.store.append({
+          task: scope.slice(5),
+          station: 'notiz',
+          text,
+          autor: { session: 'board', name: 'Board' },
+          leise: true,
+        });
+      else {
+        const m = /^look:([^/]+)\/(.+)$/.exec(scope);
+        if (m) this.punktNotiz?.(m[1], m[2], text);
+      }
+    } catch {
+      // a full or read-only card: the log has it
+    }
+  }
+
   /** The look lines are known once the milestone routes exist (they are made after the click routes). */
   setLooks(l: MsLookStore): void {
     this.d.looks = l;
@@ -169,6 +209,15 @@ export class StandDienst {
 
   private async klickInnen(k: KlickEreignis): Promise<void> {
     const scope = k.scope === 'task' ? taskScope(k.karte) : lookScope(k.projekt, k.karte);
+    if (k.quelle !== 'browser-ui') {
+      // No line, no timer, no game for it; one note per event, so the list of checks finds the click.
+      if (
+        k.bilder.length &&
+        !this.d.stand.read(scope).some((z) => z.art === 'stand-vermerk' && z.ereignis === k.ereignis)
+      )
+        this.d.stand.append(scope, { art: 'stand-vermerk', ereignis: k.ereignis, ok: false, grund: 'ueber-api' });
+      return;
+    }
     for (const b of k.bilder) {
       const schluessel = `${k.ereignis}|${b.kopie}`;
       if (this.laufend.has(schluessel)) continue;
@@ -220,10 +269,15 @@ export class StandDienst {
       grund = 'Kopie nicht lesbar, kein sha256';
     } else {
       an = adr.an;
-      const text = standZeile(p);
-      const bytes = Buffer.byteLength(text, 'utf8');
-      if (bytes > MAX_MESSAGE_BYTES)
-        grund = `Zeile zu groß für das Postfach (${bytes} Byte, höchstens ${MAX_MESSAGE_BYTES})`;
+      let text = standZeile(p);
+      let bytes = Buffer.byteLength(text, 'utf8');
+      // Too large for the mailbox: the line goes out WITHOUT `sidecar.extra` and says so (`extra_weggelassen`); nothing else is cut, the full state stays at the event.
+      if (bytes > MAX_MESSAGE_BYTES && p.sidecar?.extra) {
+        const { extra: _extra, ...ohneExtra } = p.sidecar;
+        text = standZeile({ ...p, sidecar: ohneExtra, extra_weggelassen: true });
+        bytes = Buffer.byteLength(text, 'utf8');
+      }
+      if (bytes > MAX_MESSAGE_BYTES) grund = `Zeile zu gross (${bytes} Byte, höchstens ${MAX_MESSAGE_BYTES})`;
       else {
         const r = this.d.post(adr.an, text);
         ok = r.ok;
@@ -348,6 +402,15 @@ export class StandDienst {
   }
 
   /** The state of every pick by `ereignis|kopie`, for the export of the history (one pass over the files). */
+  /** The events whose click came over the API (`stand_meldung`), for the export of the history. */
+  vermerke(): Map<string, { ok: false; grund: string }> {
+    const m = new Map<string, { ok: false; grund: string }>();
+    for (const scope of this.d.stand.scopes())
+      for (const z of this.d.stand.read(scope))
+        if (z.art === 'stand-vermerk') m.set(z.ereignis, { ok: false, grund: z.grund });
+    return m;
+  }
+
   spielstandKarte(): Map<string, { gewaehlt: boolean | null; anzeige: SpielAnzeige | null }> {
     const m = new Map<string, { gewaehlt: boolean | null; anzeige: SpielAnzeige | null }>();
     for (const x of this.alle())

@@ -244,10 +244,12 @@ describe("S3: Joe's click marks for good (cards)", () => {
         'kopie',
         'sha',
         'repo',
+        'branch',
         'sidecar',
         'wahl',
         'gewaehlt',
       ]);
+      expect(p.branch).toBe('feat/x');
       expect(p.karte).toBe(T1);
       expect(p.ereignis).toBe(r.json().data.id);
       expect(p.typ).toBe('entschieden');
@@ -942,6 +944,211 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(stand.read(taskScope(T1)).length).toBeGreaterThan(1);
       expect(wahlenVon(stand.read(taskScope(T1)))[0].ereignis).toBe(w.ereignis);
       expect(readdirSync(join(dir, 'stand'))).toContain(`task-${T1}.jsonl`);
+    });
+  });
+
+  describe("review W1: only Joe's own click in the browser marks; an API click gets the note `ueber-api` and nothing else", () => {
+    const asApi = { 'user-agent': 'curl/8' };
+    const antwortApi = (id: string, body: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url: `/api/board/entscheidung/${id}/antwort`, headers: asApi, payload: body });
+    const vermerke = () => stand.read(taskScope(T1)).filter((z) => z.art === 'stand-vermerk');
+
+    it('a browser click marks (the line is there); the same decision answered over the API makes no line, no record of a send, only the note; the click works as before', async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      const r = await antwortApi(id, { option: 'a' });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.json().data.quelle).toBe('api');
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+      expect(stand.read(taskScope(T1)).filter((z) => z.art === 'stand-gesendet')).toHaveLength(0);
+      expect(vermerke()).toHaveLength(1);
+      expect(vermerke()[0]).toMatchObject({ ereignis: r.json().data.id, ok: false, grund: 'ueber-api' });
+      expect(store.read(T1).some((e) => e.station === 'entschieden' && e.id === r.json().data.id)).toBe(true);
+    });
+    it('no timer, no repeat, no game, no report for it, much later', async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      await antwortApi(id, { option: 'a' });
+      await dienst.idle();
+      vi.setSystemTime(Date.parse('2026-12-04T10:00:00Z') + 10 * 24 * 3_600_000);
+      await dienst.tick();
+      expect(zeilen()).toHaveLength(0);
+      expect(agentInbox.read(BK, { receiver: false }).messages).toHaveLength(0);
+      expect(agentInbox.read(GF, { receiver: false }).messages).toHaveLength(0);
+      expect(picks()).toHaveLength(0);
+      expect(dienst.hinweise()).toEqual([]);
+      expect(vermerke()).toHaveLength(1);
+    });
+    it('the history export names it: `stand_meldung` { ok: false, grund: "ueber-api" } at the event; a browser click has none', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const id1 = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      const api = await antwortApi(id1, { option: 'a' });
+      const id2 = await entscheidung([ref(b, { stand: sidecar('b') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [b.kopie.id] }, OPT[1]],
+      });
+      const ui = await antwort(id2, { option: 'a' });
+      await dienst.idle();
+      const v = await app.inject({ method: 'GET', url: '/api/board/verlauf?form=ereignisse', headers: asUi });
+      const es = v.json().data.ereignisse as { ereignis_id: string; stand_meldung?: unknown }[];
+      expect(es.find((e) => e.ereignis_id === api.json().data.id)!.stand_meldung).toEqual({
+        ok: false,
+        grund: 'ueber-api',
+      });
+      expect(es.find((e) => e.ereignis_id === ui.json().data.id)!.stand_meldung).toBeUndefined();
+    });
+    it('an approval over the API: no line, the note; a click without pictures with a state leaves no note', async () => {
+      const a = await hoch('a');
+      const id = await anfrage([ref(a, { stand: sidecar('a') })], [a]);
+      store.append({
+        task: T1,
+        station: 'urteil',
+        text: 'p1',
+        ref: id,
+        urteil: { punkt: 'p1', wert: 'ok' },
+        klick: { quelle: 'browser-ui' },
+      } as never);
+      const r = await app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/klick',
+        headers: asApi,
+        payload: { art: 'abnahme', anfrage: id, ort: 'Board' },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+      expect(vermerke()).toHaveLength(1);
+    });
+    it('a click over the API on a decision without any picture makes no note (nothing to mark)', async () => {
+      const id = await entscheidung([]);
+      expect((await antwortApi(id, { option: 'a' })).statusCode).toBe(200);
+      await dienst.idle();
+      expect(vermerke()).toHaveLength(0);
+    });
+    it("a header of another origin does not count as Joe's click either", async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      const r = await app.inject({
+        method: 'POST',
+        url: `/api/board/entscheidung/${id}/antwort`,
+        headers: { 'x-codeman-board-ui': '1', 'sec-fetch-site': 'cross-site' },
+        payload: { option: 'a' },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      await dienst.idle();
+      expect(zeilen()).toHaveLength(0);
+      expect(vermerke()).toHaveLength(1);
+    });
+  });
+
+  describe('platform 2764b8c6: `branch` on top, a line over 16 KiB, nothing else cut', () => {
+    const grosseExtra = () =>
+      Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`dev_log_${i}`, 'x'.repeat(900)]));
+    const wahlMit = async (stand: Record<string, unknown>, n = 'a') => {
+      const a = await hoch(n);
+      const id = await entscheidung([ref(a, { stand })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      await antwort(id, { option: 'a' });
+      await dienst.idle();
+      return a;
+    };
+    it("branch: a sidecar's branch; a state from git: the branch the agent's git gave", async () => {
+      await wahlMit(sidecar('a', { branch: 'feat/sidecar' }), 'a');
+      await wahlMit(gitStand(), 'b');
+      const p = payloads();
+      expect(p).toHaveLength(2);
+      expect(p.map((x) => x.branch).sort()).toEqual(['feat/sidecar', 'feat/x']);
+      expect(p.find((x) => x.branch === 'feat/x')!.sidecar).toBeNull();
+    });
+    it('branch is null when the state does not know it, never guessed; a handed-in state brings its own branch', async () => {
+      const { standPayload } = await import('../../src/board/board-stand-meldung.js');
+      const basis = {
+        karte: T1,
+        ereignis: 'e',
+        typ: 'abnahme' as const,
+        kopie: { id: 'k', pfad: '/p', sha256: 'a'.repeat(64) },
+        gewaehlt: true as const,
+      };
+      const p = standPayload({ ...basis, stand: { ...gitStand(), branch: '' } as never });
+      expect(p.branch).toBeNull();
+      expect(Object.keys(p)).toContain('branch');
+      const q = standPayload({
+        ...basis,
+        stand: { ...gitStand(), branch: 'feat/nach', quelle: 'nachgereicht' } as never,
+      });
+      expect(q).toMatchObject({ branch: 'feat/nach', sidecar: null, quelle: 'nachgereicht' });
+    });
+    it('a sidecar with a big `extra`: the line goes out WITHOUT extra and with `extra_weggelassen: true`, every other field whole, valid and one line; the record and the event keep the full state', async () => {
+      await wahlMit(sidecar('a', { extra: grosseExtra() }));
+      const z = zeilen();
+      expect(z).toHaveLength(1);
+      expect(Buffer.byteLength(z[0], 'utf8')).toBeLessThanOrEqual(16_384);
+      expect(z[0]).not.toContain('\n');
+      const p = payloads()[0];
+      expect(p.extra_weggelassen).toBe(true);
+      expect(p.sidecar.extra).toBeUndefined();
+      expect(p.sidecar).toMatchObject({
+        sha: H40('a'),
+        branch: 'feat/x',
+        repo: 'neon',
+        quelle: 'sidecar',
+        bild_sha256: sha('a'),
+        dirty: false,
+      });
+      expect(p).toMatchObject({
+        karte: T1,
+        typ: 'entschieden',
+        sha: H40('a'),
+        repo: 'neon',
+        branch: 'feat/x',
+        wahl: 'a',
+        gewaehlt: true,
+      });
+      expect(p.kopie.sha256).toBe(sha('a'));
+      expect(Object.keys(picks()[0].payload.sidecar!.extra ?? {})).toHaveLength(30);
+      const v = await app.inject({ method: 'GET', url: '/api/board/verlauf?form=ereignisse', headers: asUi });
+      const b = v.json().data.ereignisse.find((e: { ereignis_id: string }) => e.ereignis_id === picks()[0].ereignis)
+        .bilder[0];
+      expect(Object.keys(b.stand.extra)).toHaveLength(30);
+      expect(picks()[0].ersteSendung.ok).toBe(true);
+    });
+    it('a line too large even without extra: `ok: false`, "Zeile zu gross", nothing sent, nothing else cut', async () => {
+      const gesendet: string[] = [];
+      const d = new StandDienst({ store, service, stand, post: (_to, t) => (gesendet.push(t), { ok: true }) });
+      const a = await hoch('a');
+      const EV = '77777777-7777-4777-8777-777777777777';
+      await d.klick({
+        quelle: 'browser-ui',
+        scope: 'task',
+        karte: T1,
+        projekt: 'neon',
+        ereignis: EV,
+        typ: 'abnahme',
+        klickTs: new Date().toISOString(),
+        bilder: [
+          { kopie: a.kopie.id, stand: { ...sidecar('a'), branch: 'b'.repeat(20_000) } as never, gewaehlt: true },
+        ],
+      });
+      expect(gesendet).toHaveLength(0);
+      const g = picks().find((w) => w.ereignis === EV)!.ersteSendung;
+      expect(g.ok).toBe(false);
+      expect(g.grund).toMatch(/^Zeile zu gross/);
+    });
+    it('a line that fits is never changed: no `extra_weggelassen`, extra whole', async () => {
+      await wahlMit(sidecar('a'));
+      const p = payloads()[0];
+      expect(p.extra_weggelassen).toBeUndefined();
+      expect(p.sidecar.extra).toEqual({ werkzeug: 'capture.sh', dev_boot: 'z1' });
     });
   });
 });

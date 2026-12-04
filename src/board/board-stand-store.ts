@@ -3,8 +3,9 @@
  * `<board root>/stand/`, a scope being a card (`task:<uuid>`) or a point with a look (`look:<projekt>/<key>`). Nothing in the files of the cards or of the milestones
  * changes, so every older reader of those files stays as it was.
  *
- * Append-only: a line is never rewritten. A file that is full (`MAX_STAND_ZEILEN`) refuses a REPORT of the platform (409) but never loses a record of the board
- * itself (the board's own lines must not fail, or a sent line would go unrecorded); a file that cannot be read is never overwritten.
+ * Append-only: a line is never rewritten, and nothing is ever deleted (no method of the store removes a file or a line). No limit stops a write: a file that grows
+ * to `STAND_DATEI_WARN_ZEILEN` lines is warned about by the service (a log line and ONE line to the role bk), and writing and repeating go on. A file that cannot be
+ * read is never overwritten; a symbolic link at the folder or at a file is refused, never followed.
  *
  * @module board/board-stand-store
  */

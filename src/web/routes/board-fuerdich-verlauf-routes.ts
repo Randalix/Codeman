@@ -43,22 +43,28 @@ const einzeln = (v: unknown): string | null | undefined =>
   v === undefined ? undefined : typeof v === 'string' ? v : null;
 
 /** The state of the pick of one picture of an event (S4), by `ereignis|kopie`. */
-export type SpielstandSicht = () => Map<string, { gewaehlt: boolean | null; anzeige: unknown }>;
+export type SpielstandSicht = (() => Map<string, { gewaehlt: boolean | null; anzeige: unknown }>) & {
+  /** Events whose click came over the API: `stand_meldung` { ok: false, grund: 'ueber-api' } (the list of checks finds them). */
+  vermerke?: () => Map<string, { ok: false; grund: string }>;
+};
 
 /** `bilder[].spielstand` (only where a pick exists, so an event without one is as it was): whether Joe chose the picture and how far it is in the game. */
 function mitSpielstand<T extends { ereignis_id: string; bilder: { board_kopie: string | null }[] }>(
   e: T,
-  karte: ReturnType<SpielstandSicht> | null
+  karte: ReturnType<SpielstandSicht> | null,
+  vermerke?: Map<string, { ok: false; grund: string }>
 ): T {
   if (!karte) return e;
   let geaendert = false;
+  const meldung = vermerke?.get(e.ereignis_id);
   const bilder = e.bilder.map((b) => {
     const s = b.board_kopie ? karte.get(`${e.ereignis_id}|${b.board_kopie}`) : undefined;
     if (!s) return b;
     geaendert = true;
     return { ...b, spielstand: { gewaehlt: s.gewaehlt, ...(s.anzeige ? { zustand: s.anzeige } : {}) } };
   });
-  return geaendert ? { ...e, bilder } : e;
+  const mitBildern = geaendert ? { ...e, bilder } : e;
+  return meldung ? { ...mitBildern, stand_meldung: meldung } : mitBildern;
 }
 
 export function registerBoardVerlaufRoute(
@@ -139,7 +145,8 @@ export function registerBoardVerlaufRoute(
         data: {
           ereignisse: (() => {
             const karte = spielstand ? spielstand() : null;
-            return s.ereignisse.map((e) => mitSpielstand(ereignisExport(e), karte));
+            const vermerke = spielstand?.vermerke?.();
+            return s.ereignisse.map((e) => mitSpielstand(ereignisExport(e), karte, vermerke));
           })(),
           weiter: s.weiter,
           weiterNach: s.weiterNach,
@@ -188,7 +195,7 @@ export function registerBoardVerlaufRoute(
           datum_iso: e.datum_iso,
         })),
       });
-    const e = mitSpielstand(hits[0], spielstand ? spielstand() : null);
+    const e = mitSpielstand(hits[0], spielstand ? spielstand() : null, spielstand?.vermerke?.());
     return {
       success: true,
       data: { ...e, quelle: { herkunft: e.herkunft, klickweg: e.klickweg }, zeit: e.datum_iso },

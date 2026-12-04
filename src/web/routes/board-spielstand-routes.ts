@@ -161,7 +161,10 @@ export function registerBoardSpielstandRoutes(
         darf = !!m && !!deps.punktLeitung && (await deps.punktLeitung(m[1], m[2], from));
       }
     }
-    if (!darf)
+    if (!darf) {
+      // One note on the card or the point per sender and hour (review W2); every refusal goes to the log.
+      deps.dienst.notizAbgelehnt(scope, from, st);
+      ctx.broadcast(BOARD_UPDATED_EVENT, { spielstand: wahl.ereignis });
       return fehler(
         reply,
         403,
@@ -170,6 +173,7 @@ export function registerBoardSpielstandRoutes(
           ? 'abgelehnt: in-dev is reported by the lead of the department plattform or of the department of the card'
           : `abgelehnt: ${st} is reported only by the lead of the department plattform`
       );
+    }
     if (!deps.take(from))
       return fehler(reply, 429, ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
     const session = ctx.sessions.get(from);

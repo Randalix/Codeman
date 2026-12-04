@@ -374,6 +374,7 @@ export function registerBoardLookRoutes(
     // without one gets no line (it is a case for the list of checks). Started now, never waited for: the click is never refused or delayed.
     if (stufe === 'abgenommen' && z.joe)
       void deps.standDienst?.klick({
+        quelle: clickOrigin(req),
         scope: 'look',
         karte: p.key,
         projekt: p.projekt,

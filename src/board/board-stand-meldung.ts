@@ -21,6 +21,8 @@ export const STAND_TICK_MS = 15 * 60_000;
 export const STAND_WIEDERHOLUNG_MS = 30 * 60_000;
 /** After the 24 hours the repeat goes on every 6 hours, WITHOUT an end, as long as `markiert` is missing (Auftrag-Nachtrag 1, point 7: a stop would be a shortcut). */
 export const STAND_WIEDERHOLUNG_SPAET_MS = 6 * 3_600_000;
+/** At most ONE note per (sender, card) in this time for a refused report of the game (W2 of the review); more 403s of the hour only count in the log. */
+export const STAND_ABGELEHNT_NOTIZ_MS = 3_600_000;
 /** A state file with this many lines gives a log warning and ONE line to the role bk (`stand-warnung`); writing and repeating go on. */
 export const STAND_DATEI_WARN_ZEILEN = 2000;
 /** After this long without `markiert` ONE line goes to the role `bk` (W2). */
@@ -45,8 +47,12 @@ export interface StandPayload {
   kopie: { id: string; pfad: string; sha256: string };
   sha: string;
   repo: string;
+  /** The branch of the state (a sidecar's, the agent's git, or the one handed in); null when unknown, never guessed (platform 2764b8c6). */
+  branch: string | null;
   /** The stored state of the picture (all fields, `extra` too) when it came from a sidecar; null for a state from git or one handed in. */
   sidecar: BildStand | null;
+  /** Only a line that was too large for the mailbox: it went out WITHOUT `sidecar.extra`; the full state is at the event (`board ereignis <id> --json`). */
+  extra_weggelassen?: true;
   /** Only `nachgereicht`: the state was handed in at the candidate and is NOT bound to the bytes of the picture. */
   quelle?: 'nachgereicht';
   /** `entschieden`: the option Joe took; null for "Anderes". */
@@ -96,6 +102,7 @@ export function standPayload(o: {
     kopie: o.kopie,
     sha: o.stand.sha,
     repo: o.stand.repo,
+    branch: o.stand.branch || null,
     sidecar: o.stand.quelle === 'sidecar' ? o.stand : null,
     ...(o.stand.quelle === 'nachgereicht' ? { quelle: 'nachgereicht' as const } : {}),
     ...(o.wahl !== undefined ? { wahl: o.wahl } : {}),
@@ -173,7 +180,19 @@ export interface WarnungZeile {
   an?: string;
 }
 
-export type StandZeileAlle = GesendetZeile | SpielstandZeile | GemeldetZeile | WarnungZeile;
+/** A click that came over the API (not Joe's own click in the browser): it makes no mark and no pick; the note is how the list of checks finds it. */
+export interface VermerkZeile {
+  v: 1;
+  art: 'stand-vermerk';
+  id: string;
+  ts: string;
+  scope: string;
+  ereignis: string;
+  ok: false;
+  grund: 'ueber-api';
+}
+
+export type StandZeileAlle = GesendetZeile | SpielstandZeile | GemeldetZeile | WarnungZeile | VermerkZeile;
 
 const GEMELDET_SET = new Set<string>(GEMELDET_ARTEN);
 const STATUS_SET = new Set<string>(SPIELSTAND_STATUS);
@@ -196,6 +215,11 @@ export function leseStandZeile(line: string): StandZeileAlle | null {
   const id = str(raw.id, 40);
   const ts = typeof raw.ts === 'string' && !Number.isNaN(Date.parse(raw.ts)) ? raw.ts : undefined;
   const scope = str(raw.scope, 200);
+  if (raw.art === 'stand-vermerk') {
+    const ev = typeof raw.ereignis === 'string' && UUIDISH.test(raw.ereignis) ? raw.ereignis : undefined;
+    if (!id || !ts || !scope || !ev || raw.grund !== 'ueber-api') return null;
+    return { v: 1, art: 'stand-vermerk', id, ts, scope, ereignis: ev, ok: false, grund: 'ueber-api' };
+  }
   if (raw.art === 'stand-warnung') {
     if (!id || !ts || !scope) return null;
     const w: WarnungZeile = {
@@ -316,7 +340,7 @@ export function wahlenVon(zeilen: readonly StandZeileAlle[]): Wahl[] {
     }
   }
   for (const z of zeilen) {
-    if (z.art === 'stand-gesendet' || z.art === 'stand-warnung') continue;
+    if (z.art === 'stand-gesendet' || z.art === 'stand-warnung' || z.art === 'stand-vermerk') continue;
     const w = map.get(`${z.ereignis}|${z.kopie}`);
     if (!w) continue;
     if (z.art === 'spielstand') w.spielstaende.push(z);
