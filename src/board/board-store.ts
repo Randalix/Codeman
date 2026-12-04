@@ -378,6 +378,8 @@ export interface AnfrageCommit {
   geprueftAm: string;
 }
 export const MAX_COMMIT_TEXT = 120;
+/** The limit of `repo` in a request's own `commit` (`normalizeCommit`); `MAX_COMMIT_TEXT` is that of `branch` and `devRef`. */
+export const MAX_COMMIT_REPO = 80;
 
 // ─── The state of ONE picture (Stand-Sperren S2a; stand-sperren-s2-plan-nachtrag-3.md) ──────────────────────────────────────────────────
 
@@ -555,7 +557,7 @@ export function normalizeCommit(raw: unknown): AnfrageCommit | { error: string }
     return { error: 'commit.sha: 40 lowercase hex characters' };
   const branch = textProblem(c.branch, MAX_COMMIT_TEXT, 'commit.branch');
   if (branch) return { error: branch };
-  const repo = textProblem(c.repo, 80, 'commit.repo');
+  const repo = textProblem(c.repo, MAX_COMMIT_REPO, 'commit.repo');
   if (repo) return { error: repo };
   for (const f of ['branch', 'repo'] as const)
     if (/[\n\r\t]/.test(c[f] as string)) return { error: `commit.${f} must be one line` };

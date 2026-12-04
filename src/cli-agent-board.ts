@@ -56,7 +56,14 @@ import { MAX_MS_FELD_HARD, MS_MEHRZEILIG } from './board/board-ms-info.js';
 import { bildStandText, commitZeile, pruefZeit } from './board/board-commit.js';
 import { haengtKarte, laeuftGerade } from './board/board-stand.js';
 import { ohnePunkt } from './board/board-ohnepunkt.js';
-import { normalizeOhneStand, type AnfrageCommit, type BildStand, type BoardRef } from './board/board-store.js';
+import {
+  MAX_COMMIT_REPO,
+  MAX_COMMIT_TEXT,
+  normalizeOhneStand,
+  type AnfrageCommit,
+  type BildStand,
+  type BoardRef,
+} from './board/board-store.js';
 import { loeseBildStaende, type BildAngabe, type SidecarIo } from './board/board-bild-stand.js';
 import { ereignisStand } from './board/board-anfrage-stand.js';
 import type { CommitStand, GitRunner } from './board-git.js';
@@ -901,7 +908,7 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       const es = gemeinsamerStand(o.host ?? hostname(), st.angaben);
       // A request's own `commit` has the narrower limits of the `--sha` way (branch 120, repo 80); a longer sidecar name makes NO commit, the server
       // then forms `anfrage.stand` from the pictures and the display is the same (Fix S2a-1, W2).
-      if (es && 'sha' in es && es.branch.length <= 120 && es.repo.length <= 80)
+      if (es && 'sha' in es && es.branch.length <= MAX_COMMIT_TEXT && es.repo.length <= MAX_COMMIT_REPO)
         commit = {
           sha: es.sha,
           branch: es.branch,

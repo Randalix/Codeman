@@ -1,5 +1,5 @@
 /**
- * @fileoverview Stand-Sperren S2a rollback proof AT TODAY'S LIVE READER (the code of 85dbdd7f9, read from git at run time: no copy of it and no
+ * @fileoverview Stand-Sperren S2a rollback proof AT TODAY'S LIVE READER (the code of 6741ba954, read from git at run time: no copy of it and no
  * store copy lives in the repository; skipped, with the reason, when the commit is not in the checkout): a decision or request written by the
  * NEW writer with a state on its pictures (`refs[].stand`, `refs[].ohneStand`, `entscheidung.stand`, `anfrage.stand`) is still an ENTRY for the
  * old reader: the question, the options, the pictures and the request stay visible, the new fields fall away, so it reads as a decision or

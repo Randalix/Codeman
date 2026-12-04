@@ -12,6 +12,7 @@ import { agentBoardAbnahme, agentBoardEntscheidung } from '../src/cli-agent-boar
 import { trenneDateiWert } from '../src/board/board-bild-stand.js';
 import type { SidecarIo, SidecarLesen } from '../src/board/board-bild-stand.js';
 import type { GitRunner } from '../src/board-git.js';
+import { MAX_COMMIT_REPO, MAX_COMMIT_TEXT } from '../src/board/board-store.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
@@ -676,7 +677,7 @@ describe('Fix S2a-1: W1 (each Abnahme picture carries its state), W2 (branch up 
   });
 
   const lang = (n: number) => 'b'.repeat(n);
-  it('W2: ONE sidecar state with branch <= 120 and repo <= 80: the request gets the commit (N1 §3); a longer branch (500) or repo: NO commit, the full state stands on the picture', async () => {
+  it('W2: ONE sidecar state with branch <= MAX_COMMIT_TEXT (120) and repo <= MAX_COMMIT_REPO (80): the request gets the commit (N1 §3); a longer branch (500) or repo: NO commit, the full state stands on the picture', async () => {
     const kurz = stub();
     expect(
       await agentBoardAbnahme(
@@ -684,12 +685,19 @@ describe('Fix S2a-1: W1 (each Abnahme picture carries its state), W2 (branch up 
         abn({
           ...dateien('a.png'),
           pruef: pruef('a.png'),
-          sidecar: io({ 'a.png': sc('a.png', { branch: lang(120), repo: 'r'.repeat(80) }) }),
+          sidecar: io({ 'a.png': sc('a.png', { branch: lang(MAX_COMMIT_TEXT), repo: 'r'.repeat(MAX_COMMIT_REPO) }) }),
         })
       )
     ).toBe(0);
-    expect(body(kurz, '/anfrage').commit).toMatchObject({ branch: lang(120), repo: 'r'.repeat(80) });
-    for (const over of [{ branch: lang(500) }, { branch: lang(121) }, { repo: 'r'.repeat(81) }]) {
+    expect(body(kurz, '/anfrage').commit).toMatchObject({
+      branch: lang(MAX_COMMIT_TEXT),
+      repo: 'r'.repeat(MAX_COMMIT_REPO),
+    });
+    for (const over of [
+      { branch: lang(500) },
+      { branch: lang(MAX_COMMIT_TEXT + 1) },
+      { repo: 'r'.repeat(MAX_COMMIT_REPO + 1) },
+    ]) {
       const x = stub();
       expect(
         await agentBoardAbnahme(
