@@ -17,7 +17,7 @@
  */
 import { antwortKette, deriveDecisions } from './board-decisions.js';
 import { istGeloescht } from './board-karte.js';
-import type { BoardEntry, BoardRef, BoardTeil, UrteilWert } from './board-store.js';
+import type { BildStand, BoardEntry, BoardRef, BoardTeil, UrteilWert } from './board-store.js';
 import { standVonAnfrage, type AnfrageStand } from './board-anfrage-stand.js';
 
 export const VERLAUF_ARTEN = ['entscheidung', 'abnahme', 'nachbessern'] as const;
@@ -159,7 +159,7 @@ export function verlaufZeilen(k: VerlaufKarte): VerlaufZeile[] {
         frage: f.frage,
         frageTs: an.ts,
         aenderung: f.aenderung,
-        stand: standVonAnfrage(f),
+        stand: standVonAnfrage(f, an.refs),
         ...(klick.station === 'nachbessern' && klick.text.trim() ? { grund: klick.text.trim() } : {}),
         ...(api(klick) ? { ueberApi: true } : {}),
         bilder: bilder(f.teile, an.refs),
@@ -184,7 +184,7 @@ export function verlaufZeilen(k: VerlaufKarte): VerlaufZeile[] {
         frageTs: an.ts,
         urteile: true,
         aenderung: f.aenderung,
-        stand: standVonAnfrage(f),
+        stand: standVonAnfrage(f, an.refs),
         ...(liste.some(api) ? { ueberApi: true } : {}),
         pruefpunkte: liste
           .sort((a, b) => a.urteil!.punkt.localeCompare(b.urteil!.punkt, 'en', { numeric: true }))
@@ -300,7 +300,7 @@ export interface VerlaufEreignis {
   /** The full sha of the stored state, else null: NEVER guessed from `technik`. */
   commit: string | null;
   stand: AnfrageStand;
-  bilder: { host: string; pfad: string; board_kopie: string | null }[];
+  bilder: { host: string; pfad: string; board_kopie: string | null; stand: BildStand | { ohneStand: string } | null }[];
   geloescht: boolean;
   /** entscheidung: the id of the answer this one replaced / that replaced this one. */
   ersetzt: string | null;
@@ -313,6 +313,9 @@ export interface VerlaufEreignis {
   aenderung?: string;
 }
 
+/** The full sha of a state that names one commit (a picture's or a request's); else null. NEVER taken from free text. */
+const sidecarSha = (s: AnfrageStand): string | null => (s && 'sha' in s ? s.sha : null);
+
 /** The first run of 7-40 hex characters (word boundaries) of a free text that has at least one letter a-f; else null. A digits-only run (a date, a number) is not a hash. */
 export function technikHex(technik: string | null | undefined): string | null {
   if (!technik) return null;
@@ -324,7 +327,13 @@ export function technikHex(technik: string | null | undefined): string | null {
 const bilderVon = (refs: readonly BoardRef[] | undefined): VerlaufEreignis['bilder'] =>
   (refs ?? [])
     .filter((r): r is Extract<BoardRef, { art: 'datei' }> => r.art === 'datei')
-    .map((r) => ({ host: r.host, pfad: r.pfad, board_kopie: r.kopie?.id ?? null }));
+    .map((r) => ({
+      host: r.host,
+      pfad: r.pfad,
+      board_kopie: r.kopie?.id ?? null,
+      // The picture's own state, unchanged (`extra` included); an old picture has none ("Stand unklar": null, nothing is guessed).
+      stand: r.stand ?? (r.ohneStand ? { ohneStand: r.ohneStand.grund } : null),
+    }));
 
 /** Every Joe event of one card (unsorted). Pure; reads only the protocol. */
 export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
@@ -360,8 +369,9 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         frage: q?.text ?? null,
         technik: null,
         technik_hex: null,
-        commit: null,
-        stand: null,
+        // The state of the decision's pictures as a whole (made by the server); null for an old decision or one without a picture.
+        commit: sidecarSha(standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs)),
+        stand: standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs),
         bilder: bilderVon(q?.refs),
         ersetzt: e.aendert ?? null,
         ersetzt_durch: g.ersetztDurch ?? null,
@@ -375,7 +385,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
       });
     } else if (e.station === 'abnahme' || e.station === 'nachbessern') {
       const an = anfrageVon(e.anfrageId);
-      const stand = standVonAnfrage(an?.anfrage);
+      const stand = standVonAnfrage(an?.anfrage, an?.refs);
       out.push({
         ...basis(e),
         typ: e.station,
@@ -385,7 +395,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         frage: an?.anfrage?.frage ?? null,
         technik: an?.anfrage?.technik ?? null,
         technik_hex: technikHex(an?.anfrage?.technik),
-        commit: stand && 'sha' in stand ? stand.sha : null,
+        commit: sidecarSha(stand),
         stand,
         bilder: bilderVon(an?.refs),
         ersetzt: null,
@@ -394,7 +404,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
       });
     } else if (e.station === 'urteil' && e.urteil) {
       const an = anfrageVon(e.ref);
-      const stand = standVonAnfrage(an?.anfrage);
+      const stand = standVonAnfrage(an?.anfrage, an?.refs);
       out.push({
         ...basis(e),
         typ: 'urteil',
@@ -403,7 +413,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         frage: an?.anfrage?.frage ?? null,
         technik: an?.anfrage?.technik ?? null,
         technik_hex: technikHex(an?.anfrage?.technik),
-        commit: stand && 'sha' in stand ? stand.sha : null,
+        commit: sidecarSha(stand),
         stand,
         bilder: bilderVon(an?.refs),
         ersetzt: null,

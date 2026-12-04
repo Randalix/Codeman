@@ -20,6 +20,10 @@
  * - A rework click posts its reason to the owner's mailbox, marked as a board click. When the
  *   owner sleeps, is gone or has no session, a copy goes to the board.json `koordinator`.
  *
+ * - Stand-Sperren S2a: a decision with a picture and every picture of an approval request carry the state they were made at
+ *   (`refs[].stand` = a `BildStand`, or `refs[].ohneStand` = why there is none); a picture with neither is 400 unless the request's own
+ *   `commit` / `ohneStand` (a decision: `ohneStand`) covers it. The server forms the state of the whole itself (`entscheidung.stand`,
+ *   `anfrage.stand`), refuses a contradiction (K7) and a `bild_sha256` that differs from the stored copy (the copy is stored byte for byte).
  * Nothing here writes to Taskwarrior; reads go through the cached, single-flight tw-source.
  * Every write broadcasts `board:updated {task}` so an open panel reloads that card.
  */
@@ -40,7 +44,7 @@ import {
   statSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import {
   AGENT_STATIONS,
@@ -98,7 +102,8 @@ import { startPunkte } from '../../board/board-punkte.js';
 import type { WegStore } from '../../board/board-wege.js';
 import type { OrdnungStore } from '../../board/board-ordnung.js';
 import { deriveKarte, istGeloescht } from '../../board/board-karte.js';
-import { commitZeile, pruefZeit } from '../../board/board-commit.js';
+import { bildStandText, commitZeile, keinCodeStand, pruefZeit } from '../../board/board-commit.js';
+import { pruefeBildStaende } from '../../board/board-bild-stand-pruefung.js';
 
 /**
  * Pflicht-Stand (BK 42641594): a NEW approval request has exactly one of `commit` (the state the agent's git named) and `ohneStand`
@@ -106,6 +111,11 @@ import { commitZeile, pruefZeit } from '../../board/board-commit.js';
  */
 export const STAND_PFLICHT_FEHLER =
   'a new approval request needs its state: give `--sha <stand>` (the commit, from `git rev-parse --short HEAD` in your working tree; `--commit` works too) or, for something without code (concept pictures, plans), `--ohne-stand "<Grund>"`';
+/** Stand-Sperren S2a: a decision with a picture needs the state of EVERY picture (its sidecar, `--sha`, `--stand`, or the reason it has no code). */
+export const ENTSCHEIDUNG_STAND_PFLICHT_FEHLER =
+  'a decision with a picture needs the state of EVERY picture: its sidecar (<datei>.stand.json), `--sha <stand>` (from `git rev-parse --short HEAD`) or `--stand <datei>=<sha>`, or for pictures without code (concept pictures, plans) `--ohne-stand "<Grund>"` or `--ohne-stand-fuer <datei>="<Grund>"`';
+export const BILD_PASST_NICHT_FEHLER =
+  'Bild passt nicht zu seinem Stand (bild_sha256 weicht vom gespeicherten Bild ab)';
 export const STAND_BEIDES_FEHLER =
   'commit and ohneStand exclude each other: give `--sha <stand>` or `--ohne-stand "<Grund>"`, not both';
 import { OHNE } from '../../board/board-paths.js';
@@ -338,6 +348,27 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       named.push(k.id as string);
     }
     return named;
+  };
+  /** sha256 of a stored copy (the bytes as they were uploaded: the board never re-encodes a copy); null when it cannot be read. */
+  const kopieHash = (task: string, id: string): Promise<string | null> =>
+    new Promise((resolve) => {
+      const h = createHash('sha256');
+      const st = createReadStream(deps.store.anhangPath(task, id));
+      st.on('data', (c) => h.update(c));
+      st.on('end', () => resolve(h.digest('hex')));
+      st.on('error', () => resolve(null));
+    });
+  /** W4: every picture whose state names a `bild_sha256` is checked against the stored copy; the first one that differs is returned. */
+  const bildHashFehler = async (
+    task: string,
+    refs: import('../../board/board-store.js').BoardRef[]
+  ): Promise<string | null> => {
+    for (const r of refs) {
+      if (r.art !== 'datei' || !r.kopie || !r.stand?.bild_sha256) continue;
+      if ((await kopieHash(task, r.kopie.id)) !== r.stand.bild_sha256)
+        return `${BILD_PASST_NICHT_FEHLER}: ${r.pfad.split('/').pop() || r.pfad}`;
+    }
+    return null;
   };
   /** Bytes a card holds: its own files and its accepted draft's (plan attachments included). */
   const cardBytes = (task: string) => deps.service.fileTasks(task).reduce((n, t) => n + deps.store.filesBytes(t), 0);
@@ -599,20 +630,46 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
     }
     // C2: the commit shows in the preview as Joe would see it, and a bad one is a problem here too.
     let commitZeileText: string | null = null;
+    let vorCommit: AnfrageCommit | undefined;
+    let vorOhne: { grund: string } | undefined;
     if (body.commit !== undefined) {
       const c = normalizeCommit(body.commit);
       if ('error' in c) fehler.push(c.error);
-      else commitZeileText = commitZeile(c, pruefZeit(c.geprueftAm));
+      else {
+        vorCommit = c;
+        commitZeileText = commitZeile(c, pruefZeit(c.geprueftAm));
+      }
     }
     // Pflicht-Stand: the preview refuses what the real request would refuse.
     if (body.ohneStand !== undefined) {
       const o = normalizeOhneStand(body.ohneStand);
       if ('error' in o) fehler.push(o.error);
       else {
+        vorOhne = o;
         commitZeileText = commitZeile(null, '', o);
         if (body.commit !== undefined) fehler.push(STAND_BEIDES_FEHLER);
       }
-    } else if (body.commit === undefined) fehler.push(STAND_PFLICHT_FEHLER);
+    } else if (
+      body.commit === undefined &&
+      !refs.some(
+        (x) =>
+          (x as { stand?: unknown; ohneStand?: unknown }).stand !== undefined ||
+          (x as { ohneStand?: unknown }).ohneStand !== undefined
+      )
+    )
+      fehler.push(STAND_PFLICHT_FEHLER);
+    // Stand-Sperren S2a: each picture covered, no contradiction (the same check as the real request).
+    const bpv = pruefeBildStaende({
+      refs,
+      verb: 'abnahme',
+      commit: vorCommit,
+      ohneStand: vorOhne,
+      pflichtFehler: STAND_PFLICHT_FEHLER,
+    });
+    if ('error' in bpv) {
+      if (!(fehler.includes(STAND_PFLICHT_FEHLER) && bpv.error.startsWith(STAND_PFLICHT_FEHLER)))
+        fehler.push(bpv.error);
+    }
     const pfade = refs.map((r) => r.pfad);
     const genannt = new Set(punkte.flatMap((x) => x.dateien));
     for (const d of genannt) if (!pfade.includes(d)) fehler.push(`Prüfpunkt nennt ${d}, das nicht in der Anfrage ist`);
@@ -634,6 +691,16 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       `Änderung: ${typeof aenderung === 'string' ? aenderung : ''}`,
       `Frage: ${typeof frage === 'string' ? frage : ''}`,
       ...(commitZeileText ? [commitZeileText] : []),
+      // A picture with a state of its own (sidecar, --stand ...) shows it; one covered by the request's state shows nothing more.
+      ...('refs' in bpv
+        ? bpv.refs.flatMap((x) =>
+            x.art === 'datei' && (x.stand || x.ohneStand)
+              ? [
+                  `Bild ${x.pfad.split('/').pop()}: ${x.stand ? bildStandText(x.stand) : keinCodeStand(x.ohneStand!.grund)}`,
+                ]
+              : []
+          )
+        : []),
       ...(punkte.length ? ['Prüfpunkte:'] : []),
       ...punkte.map(
         (x) => `  ${x.id.toUpperCase()} ${x.text}${x.dateien.length ? ` (${x.dateien.map(name).join(', ')})` : ''}`
@@ -751,7 +818,15 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, STAND_BEIDES_FEHLER);
     }
-    if (!commit && !ohneStand) {
+    // Without a global state each picture must carry its own (checked below, once the refs are normalized); with none at all it is the old refusal.
+    const eigenAngabe =
+      Array.isArray(body.refs) &&
+      body.refs.some(
+        (x) =>
+          !!x &&
+          ((x as { stand?: unknown }).stand !== undefined || (x as { ohneStand?: unknown }).ohneStand !== undefined)
+      );
+    if (!commit && !ohneStand && !eigenAngabe) {
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, STAND_PFLICHT_FEHLER);
     }
@@ -807,6 +882,23 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         'eine Abnahme-Anfrage braucht mindestens ein Bild oder Video, das im Board gespeichert ist'
       );
     }
+    // Stand-Sperren S2a: every picture covered (own state or the request's), no contradiction; the state of the whole is made here.
+    const bp = pruefeBildStaende({
+      refs: body.refs,
+      verb: 'abnahme',
+      commit,
+      ohneStand,
+      pflichtFehler: STAND_PFLICHT_FEHLER,
+    });
+    if ('error' in bp) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, bp.error);
+    }
+    const hashFehler = await bildHashFehler(r.task, bp.refs);
+    if (hashFehler) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, hashFehler);
+    }
     if (!limiter.take(from)) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
@@ -817,7 +909,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         task: r.task,
         station: 'anfrage',
         text: frage as string,
-        refs: body.refs,
+        refs: bp.refs,
         anfrage: {
           aenderung,
           frage,
@@ -826,6 +918,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
           pruefpunkte,
           ...(commit ? { commit } : {}),
           ...(ohneStand ? { ohneStand } : {}),
+          ...(!commit && !ohneStand && bp.stand ? { stand: bp.stand } : {}),
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {
@@ -996,6 +1089,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       teile?: unknown;
       titel?: unknown;
       worum?: unknown;
+      ohneStand?: unknown;
     };
     const frage = typeof body.frage === 'string' ? body.frage.trim() : body.frage;
     const shape =
@@ -1027,6 +1121,26 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'refs must be an array');
     }
+    // Stand-Sperren S2a: a decision that names a picture needs the state of EVERY picture (or the reason it has no code).
+    let entOhne: { grund: string } | undefined;
+    if (body.ohneStand !== undefined) {
+      const o = normalizeOhneStand(body.ohneStand);
+      if ('error' in o) {
+        reply.code(400);
+        return createErrorResponse(ApiErrorCode.INVALID_INPUT, o.error);
+      }
+      entOhne = o;
+    }
+    const bp = pruefeBildStaende({
+      refs,
+      verb: 'entscheidung',
+      ohneStand: entOhne,
+      pflichtFehler: ENTSCHEIDUNG_STAND_PFLICHT_FEHLER,
+    });
+    if ('error' in bp) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, bp.error);
+    }
     const r = await deps.service.resolveForWrite(typed);
     if (!('task' in r)) {
       const e = resolveError(r);
@@ -1045,6 +1159,11 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
       reply.code(400);
       return createErrorResponse(ApiErrorCode.INVALID_INPUT, 'teil.bild must be one of the copies this entry names');
     }
+    const hashFehler = await bildHashFehler(r.task, bp.refs);
+    if (hashFehler) {
+      reply.code(400);
+      return createErrorResponse(ApiErrorCode.INVALID_INPUT, hashFehler);
+    }
     if (!limiter.take(from)) {
       reply.code(429);
       return createErrorResponse(ApiErrorCode.RATE_LIMITED, 'too many board entries from this session (30 per 10 min)');
@@ -1055,13 +1174,14 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         task: r.task,
         station: 'entscheidung',
         text: frage as string,
-        refs,
+        refs: bp.refs,
         entscheidung: {
           ...(body.titel !== undefined ? { titel: body.titel } : {}),
           ...(body.worum !== undefined ? { worum: body.worum } : {}),
           optionen: body.optionen,
           ...(body.empfehlung !== undefined ? { empfehlung: body.empfehlung } : {}),
           ...(tc.teile ? { teile: tc.teile } : {}),
+          ...(bp.stand ? { stand: bp.stand } : {}),
           ...(words.length ? { uebersteuert: words } : {}),
         },
         autor: {

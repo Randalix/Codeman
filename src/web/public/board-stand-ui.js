@@ -180,8 +180,24 @@ function boardAmpelEl(ampel) {
  * ja" never stands without it), "nein" is yellow, a click on the short sha copies the full one. No commit: "Stand unklar" (an old
  * request, grey), or with `ohneStand` ("kein Code-Stand: <Grund>", the reason as text only).
  */
-function boardCommitEl(c, ohneStand) {
+function boardCommitEl(c, ohneStand, stand) {
   const p = boardEl('p', 'pb-commit');
+  // Stand-Sperren S2a: a request whose pictures stand at several states (or say "no code" for different reasons) has no commit of its own;
+  // `stand` is the server's statement about the whole (the states stand under each picture). One state for all: it reads like a commit.
+  if ((!c || !c.sha) && !ohneStand && stand && typeof stand === 'object') {
+    if (stand.mehrere === true) {
+      p.classList.add('ohne');
+      p.textContent = 'mehrere Stände: der Stand steht unter jedem Bild';
+      return p;
+    }
+    if (stand.ohneStand && stand.ohneStand.mehrere === true) {
+      p.classList.add('ohne');
+      p.textContent = 'kein Code-Stand (je Bild): die Gründe stehen unter jedem Bild';
+      return p;
+    }
+    if (stand.ohneStand && typeof stand.ohneStand.grund === 'string') ohneStand = stand.ohneStand;
+    else if (typeof stand.sha === 'string') c = stand;
+  }
   if (!c || !c.sha) {
     p.classList.add('ohne');
     p.textContent =
@@ -207,6 +223,77 @@ function boardCommitEl(c, ohneStand) {
   const devEl = boardEl('span', `pb-commit-dev${c.inDev === false ? ' nein' : ''}`, `in dev: ${dev}`);
   p.append('Stand: ', kurz, ` (${c.branch}, ${c.repo}) · `, devEl, ` (vom Agenten geprüft, ${zeit})`);
   return p;
+}
+
+/**
+ * The line under ONE picture (Stand-Sperren S2a): the twin of the server's `bildStandText` (board-commit.ts). The working tree is told ONLY
+ * by `dirty` (true: "nicht committet, Patch <8>", null: "Arbeitsbaum nicht geprüft", false: nothing); a snapshot (`head_sha` is not `sha`)
+ * always says "Snapshot von <7>" and never stands for "dirty"; a state from a sidecar never checked "in dev": "in dev: ungeprüft".
+ */
+function boardBildStandText(s) {
+  const teile = [`Stand ${String(s.sha).slice(0, 7)} (${s.branch}, ${s.repo})`];
+  if (s.head_sha && s.head_sha !== s.sha) teile.push(`Snapshot von ${String(s.head_sha).slice(0, 7)}`);
+  if (s.dirty === true) teile.push(`nicht committet, Patch ${String(s.patch_sha256 || '').slice(0, 8)}`);
+  else if (s.dirty === null) teile.push('Arbeitsbaum nicht geprüft');
+  if (s.quelle === 'sidecar' && s.devRef === null && s.inDev === null) teile.push('in dev: ungeprüft');
+  else if (s.quelle === 'git')
+    teile.push(`in dev: ${s.inDev === true ? 'ja' : s.inDev === false ? 'nein' : 'unbekannt'}`);
+  return teile.join(' · ');
+}
+
+/** The rest of a picture's sidecar (`extra`), small: a short scalar as `Schlüssel: Wert`, a long or multi-line text foldable, nothing cut. */
+function boardBildExtraEl(extra) {
+  const box = boardEl('div', 'pb-bild-stand-extra');
+  for (const [k, v] of Object.entries(extra || {})) {
+    const text = v === null ? 'null' : String(v);
+    if (typeof v === 'string' && (v.length > 80 || v.includes('\n'))) {
+      const d = boardEl('details', 'pb-bild-stand-lang');
+      d.append(boardEl('summary', null, k));
+      d.append(boardEl('pre', 'pb-bild-stand-pre', text));
+      box.append(d);
+    } else box.append(boardEl('p', 'pb-bild-stand-feld', `${k}: ${text}`));
+  }
+  return box;
+}
+
+/**
+ * The state of one picture as a block under it: the line (`stand`: the picture's own state, `ohneStand`: why it has no code), warning
+ * colour for "not committed" and "working tree not checked", the extras small below. A picture with neither says "Stand unklar" when
+ * `unklar` is set (a decision, where nothing else holds the state); nothing is guessed. Text only.
+ */
+function boardBildStandEl(ref, opts) {
+  if (!ref || (!(ref.stand || ref.ohneStand) && !(opts && opts.unklar))) return null;
+  const box = boardEl('div', 'pb-bild-stand');
+  if (ref.stand) {
+    const warn = ref.stand.dirty !== false;
+    box.append(boardEl('p', `pb-bild-stand-zeile${warn ? ' warn' : ''}`, boardBildStandText(ref.stand)));
+    if (ref.stand.extra && Object.keys(ref.stand.extra).length) box.append(boardBildExtraEl(ref.stand.extra));
+  } else if (ref.ohneStand)
+    box.append(boardEl('p', 'pb-bild-stand-zeile ohne', `kein Code-Stand: ${ref.ohneStand.grund}`));
+  else box.append(boardEl('p', 'pb-bild-stand-zeile ohne', 'Stand unklar'));
+  return box;
+}
+
+/** A line per picture (a copy) under a gallery, named by its file when there are several. Null when there is nothing to say. */
+function boardBilderStandEl(refs, opts) {
+  const pics = (refs || []).filter((r) => r.art === 'datei' && r.kopie && r.kopie.id);
+  const wrap = boardEl('div', 'pb-bilder-stand');
+  for (const r of pics) {
+    const b = boardBildStandEl(r, opts);
+    if (!b) continue;
+    if (pics.length > 1)
+      b.prepend(
+        boardEl(
+          'p',
+          'pb-bild-stand-name',
+          String(r.pfad || '')
+            .split('/')
+            .pop() || ''
+        )
+      );
+    wrap.append(b);
+  }
+  return wrap.children.length ? wrap : null;
 }
 
 /** The finding text of a row shows this much before "mehr" (characters / lines). */

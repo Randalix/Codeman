@@ -165,7 +165,11 @@ Object.assign(CodemanApp.prototype, {
     el.append(top, boardEntKontext(d.card, d.entscheidungen, e, { bText }), bText('p', 'pb-frage', e.frage));
     const pics = e.teile?.length ? [] : (e.refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
     if (e.teile?.length)
-      el.append(boardTeileEl(d.card.task, e.teile, e.refs, (list, k) => this._boardOpenLightbox?.(list, k)));
+      el.append(
+        boardTeileEl(d.card.task, e.teile, e.refs, (list, k) => this._boardOpenLightbox?.(list, k), undefined, {
+          unklar: true,
+        })
+      );
     if (pics.length) {
       const media = pics.map((r) => ({
         kind: r.kopie.mime.startsWith('video/') ? 'video' : 'bild',
@@ -189,6 +193,8 @@ Object.assign(CodemanApp.prototype, {
         g.append(v);
       });
       el.append(g);
+      const bs = typeof boardBilderStandEl === 'function' ? boardBilderStandEl(e.refs, { unklar: true }) : null;
+      if (bs) el.append(bs);
     }
     if (e.uebersteuert?.length) {
       const f = boardEl('span', 'pb-pill warn', '⚑ Prüfer übersteuert');

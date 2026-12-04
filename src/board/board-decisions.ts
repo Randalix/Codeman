@@ -6,7 +6,7 @@
  * (`board zurueckziehen`): it stays, marked, and no longer waits. Pure: derived from the card's entries.
  */
 
-import type { BoardEntry, BoardRef, BoardTeil } from './board-store.js';
+import type { BoardEntry, BoardRef, BoardTeil, EreignisStand } from './board-store.js';
 
 export interface BoardEntscheidung {
   id: string;
@@ -20,6 +20,8 @@ export interface BoardEntscheidung {
   empfehlung?: string;
   uebersteuert?: string[];
   teile?: BoardTeil[];
+  /** Stand-Sperren S2a: the state of the pictures as a whole (made by the server); absent for an old decision or one without a picture. */
+  stand?: EreignisStand;
   refs: BoardRef[];
   autor: BoardEntry['autor'];
   /** Joe's answer: an option key, or his own words ("Anderes"). */
@@ -110,6 +112,7 @@ export function deriveDecisions(entries: readonly BoardEntry[]): BoardEntscheidu
       if (e.entscheidung.empfehlung) d.empfehlung = e.entscheidung.empfehlung;
       if (e.entscheidung.uebersteuert) d.uebersteuert = e.entscheidung.uebersteuert;
       if (e.entscheidung.teile) d.teile = e.entscheidung.teile;
+      if (e.entscheidung.stand) d.stand = e.entscheidung.stand;
       out.push(d);
       byId.set(e.id, d);
     } else if (e.station === 'entschieden' && e.ref && e.wahl) {

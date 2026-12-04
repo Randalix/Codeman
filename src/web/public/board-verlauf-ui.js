@@ -359,7 +359,11 @@ Object.assign(CodemanApp.prototype, {
     const refs = Array.isArray(b.refs) ? b.refs : [];
     if (Array.isArray(b.teile) && b.teile.length) {
       const box = boardEl('div', 'pb-vl-bilder');
-      box.append(boardTeileEl(z.task, b.teile, refs, (list, k) => this._boardOpenLightbox?.(list, k)));
+      box.append(
+        boardTeileEl(z.task, b.teile, refs, (list, k) => this._boardOpenLightbox?.(list, k), undefined, {
+          unklar: z.art === 'entscheidung',
+        })
+      );
       return box;
     }
     const list = refs
@@ -389,6 +393,9 @@ Object.assign(CodemanApp.prototype, {
       img.onclick = () => this._boardOpenLightbox?.(list, k);
       box.append(img);
     });
+    const bs =
+      typeof boardBilderStandEl === 'function' ? boardBilderStandEl(refs, { unklar: z.art === 'entscheidung' }) : null;
+    if (bs) box.append(bs);
     return box;
   },
 });

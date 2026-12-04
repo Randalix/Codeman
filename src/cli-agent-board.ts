@@ -53,11 +53,13 @@ import {
 import { bulkPruefen, normalizeEntscheid, type Entscheid } from './board/board-entscheide.js';
 import { elternGrund, normRef, PUNKT_ARTEN, PUNKT_KEY_RE, type Beziehung, type Punkt } from './board/board-punkte.js';
 import { MAX_MS_FELD_HARD, MS_MEHRZEILIG } from './board/board-ms-info.js';
-import { commitZeile, pruefZeit } from './board/board-commit.js';
+import { bildStandText, commitZeile, pruefZeit } from './board/board-commit.js';
 import { haengtKarte, laeuftGerade } from './board/board-stand.js';
 import { ohnePunkt } from './board/board-ohnepunkt.js';
-import { normalizeOhneStand, type AnfrageCommit } from './board/board-store.js';
-import { commitStand, type CommitStand, type GitRunner } from './board-git.js';
+import { normalizeOhneStand, type AnfrageCommit, type BildStand, type BoardRef } from './board/board-store.js';
+import { loeseBildStaende, type BildAngabe, type SidecarIo } from './board/board-bild-stand.js';
+import { ereignisStand } from './board/board-anfrage-stand.js';
+import type { CommitStand, GitRunner } from './board-git.js';
 import { parseKonzeptOptionen, type KonzeptEingabeCli } from './cli-board-konzept.js';
 
 // Literal, not spread from EXIT: cli-agent.ts imports this module, so EXIT is not initialised yet at load time.
@@ -731,6 +733,29 @@ const RC_AUFRUF = 2;
 export const STAND_PFLICHT_HINWEIS =
   'board abnahme braucht --sha <stand> (git rev-parse --short HEAD in deinem Arbeitsbaum) oder, für etwas ohne Code (Konzeptbilder, Pläne), --ohne-stand "<Grund>"';
 
+/**
+ * What `board entscheidung` / `board abnahme` say about a picture that has no state at all: the file named and every way to give one (a
+ * sidecar, `--sha`, `--stand`, and for something without code `--ohne-stand` / `--ohne-stand-fuer`). The Abnahme keeps the old sentence in
+ * it (STAND_PFLICHT_HINWEIS), so what it always said still stands.
+ */
+export function standPflichtHinweis(verb: 'entscheidung' | 'abnahme', datei: string): string {
+  const name = datei.split('/').pop() || datei;
+  const wege = `${name}: kein Stand. Ein Sidecar ${name}.stand.json, --stand ${name}=<sha>, --ohne-stand-fuer ${name}="<Grund>" gehen je Bild`;
+  if (verb === 'abnahme') return `${STAND_PFLICHT_HINWEIS} (${wege})`;
+  return `board entscheidung braucht für jedes Bild einen Stand: --sha <stand> (git rev-parse --short HEAD in deinem Arbeitsbaum) oder, für etwas ohne Code (Konzeptbilder, Pläne), --ohne-stand "<Grund>" (${wege})`;
+}
+
+/** The picture refs of a call as the board stores them: the copy, and the picture's own state (or why it has none). */
+function bildRef(host: string, abs: string, kopie: unknown, angabe: BildAngabe | undefined): Record<string, unknown> {
+  return { art: 'datei', host, pfad: abs, ...(kopie ? { kopie } : {}), ...(angabe ?? {}) };
+}
+
+/** The state of the pictures as the board will see it as a whole: for the request's `commit` when all pictures stand at one state. */
+function gemeinsamerStand(host: string, angaben: Map<string, BildAngabe>) {
+  const refs: BoardRef[] = [...angaben].map(([pfad, a]) => ({ art: 'datei', host, pfad, ...a }) as BoardRef);
+  return ereignisStand(refs);
+}
+
 export interface BoardAbnahmeOptions {
   task: string;
   aenderung: string;
@@ -759,6 +784,11 @@ export interface BoardAbnahmeOptions {
   /** Injectable for tests (the agent's own git). */
   git?: GitRunner;
   now?: () => Date;
+  /** Stand-Sperren S2a: `--stand <datei>=<sha>` and `--ohne-stand-fuer <datei>="<Grund>"` for ONE picture (repeatable). */
+  stand?: string[];
+  ohneStandFuer?: string[];
+  /** Injectable for tests: where a picture's sidecar is read from. */
+  sidecar?: SidecarIo;
 }
 
 /**
@@ -781,7 +811,8 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     if (o.dev !== undefined) return failWith(deps, '--dev needs --sha (or --commit)', RC_AUFRUF);
     const g = normalizeOhneStand({ grund: o.ohneStand });
     if ('error' in g) return failWith(deps, `--ohne-stand: ${g.error.replace(/^ohneStand\.grund /, '')}`, RC_AUFRUF);
-  } else if (shaOpt === undefined) return failWith(deps, STAND_PFLICHT_HINWEIS, RC_AUFRUF);
+  }
+  // A picture without any state (no sidecar, no --sha / --stand, no --ohne-stand) is refused below, once the pictures are known (Nachtrag 1, 3).
   if (o.sha !== undefined && !/^[0-9a-f]{7,40}$/i.test(o.sha))
     return failWith(deps, `--sha ${o.sha}: 7 to 40 hex characters (git rev-parse --short HEAD)`, RC_AUFRUF);
   const aenderung = o.aenderung.trim();
@@ -801,15 +832,9 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       BOARD_EXIT.refused
     );
   }
-  // C2: the commit is looked up first; an unknown one is an error and nothing is sent.
   let commit: CommitStand | undefined;
-  if (o.dev !== undefined && shaOpt === undefined) return failWith(deps, '--dev needs --sha', RC_AUFRUF);
-  if (shaOpt !== undefined) {
-    const [sha, repoName] = shaOpt.split('@');
-    const c = await commitStand(sha, o.dev, o.cwd ?? process.cwd(), o.git, o.now);
-    if ('error' in c) return failWith(deps, c.error, BOARD_EXIT.refused);
-    commit = repoName ? { ...c, repo: repoName.slice(0, 80) } : c;
-  }
+  if (o.dev !== undefined && shaOpt === undefined && !(o.stand ?? []).length)
+    return failWith(deps, '--dev needs --sha', RC_AUFRUF);
   const host = o.host ?? hostname();
   const exists = o.fileExists ?? existsSync;
   const files: string[] = [];
@@ -824,6 +849,38 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   for (const t of teile) if (t.datei && !files.includes(t.datei)) files.push(t.datei);
   for (const x of pruef) for (const d of x.dateien) if (!files.includes(d)) files.push(d);
   if (!files.length) return failWith(deps, 'abnahme braucht --datei <bild|video>', BOARD_EXIT.refused);
+  // The state of EACH picture (sidecar, --stand, --sha, --ohne-stand ...), before anything is uploaded or sent (Stand-Sperren S2a).
+  const st = await loeseBildStaende({
+    dateien: files,
+    sha: shaOpt,
+    ohneStand: o.ohneStand,
+    stand: o.stand,
+    ohneStandFuer: o.ohneStandFuer,
+    dev: o.dev,
+    cwd: o.cwd ?? process.cwd(),
+    git: o.git,
+    now: o.now,
+    sidecar: o.sidecar,
+    readFile: o.readFile,
+    hinweis: (d) => standPflichtHinweis('abnahme', d),
+  });
+  if ('error' in st) return failWith(deps, st.error, st.rc);
+  // The request's own `commit`: the one the agent's git gave for --sha (as ever), else the one state all pictures share (from the sidecars).
+  if (o.ohneStand === undefined) {
+    if (st.globalCommit) commit = st.globalCommit;
+    else {
+      const es = gemeinsamerStand(o.host ?? hostname(), st.angaben);
+      if (es && 'sha' in es)
+        commit = {
+          sha: es.sha,
+          branch: es.branch,
+          repo: es.repo,
+          devRef: es.devRef,
+          inDev: es.inDev,
+          geprueftAm: es.geprueftAm,
+        };
+    }
+  }
   // Every picture named by a check point: refused here, before anything is uploaded.
   const ohne = files.filter((f) => !pruef.some((x) => x.dateien.includes(f)));
   if (ohne.length)
@@ -843,6 +900,8 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
       host,
       commit,
       ohneStand: o.ohneStand?.trim(),
+      angaben: st.angaben,
+      nurGlobal: st.nurGlobal,
     });
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
@@ -851,7 +910,15 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
     const c = await copyToBoard(deps, o.task, abs, o);
     results.push(c);
     if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
-    refs.push({ art: 'datei', host, pfad: abs, ...(c && 'kopie' in c ? { kopie: c.kopie } : {}) });
+    // A picture covered only by the global --sha / --ohne-stand keeps the request as it was (its `commit` / `ohneStand` is its state).
+    refs.push(
+      bildRef(
+        host,
+        abs,
+        c && 'kopie' in c ? c.kopie : undefined,
+        st.nurGlobal.has(abs) ? undefined : st.angaben.get(abs)
+      )
+    );
   }
   const copies = refs.filter((r) => r.kopie);
   if (!copies.length) {
@@ -902,7 +969,7 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
         ...d,
         kopien: copies.length,
         ...(notes.length ? { hinweise: notes } : {}),
-        ...(commit ? { commit } : { ohneStand: { grund: (o.ohneStand ?? '').trim() } }),
+        ...(commit ? { commit } : o.ohneStand !== undefined ? { ohneStand: { grund: o.ohneStand.trim() } } : {}),
       })
     );
     return BOARD_EXIT.ok;
@@ -928,6 +995,8 @@ async function vorschau(
     host: string;
     commit?: CommitStand;
     ohneStand?: string;
+    angaben: Map<string, BildAngabe>;
+    nurGlobal: Set<string>;
   }
 ): Promise<number> {
   const lokal: string[] = [];
@@ -957,7 +1026,10 @@ async function vorschau(
         ? { teile: a.teile.map((t) => ({ name: t.name, zustand: t.zustand, ...(t.text ? { text: t.text } : {}) })) }
         : {}),
       pruefpunkte: a.pruef.map((x) => ({ text: x.text, dateien: x.dateien })),
-      refs: a.files.map((f) => ({ art: 'datei', host: a.host, pfad: f, typ: typ(f) })),
+      refs: a.files.map((f) => ({
+        ...bildRef(a.host, f, undefined, a.nurGlobal.has(f) ? undefined : a.angaben.get(f)),
+        typ: typ(f),
+      })),
     },
   });
   if (!res.json?.success) return failWith(deps, describeFailure(res), codeFor(res.status));
@@ -1400,6 +1472,16 @@ export interface BoardEntscheidungOptions {
   fileSize?: (p: string) => number;
   readFile?: (p: string) => Buffer;
   cwd?: string;
+  /** Stand-Sperren S2a: the state of the pictures. Each picture: its sidecar, or `--stand <datei>=<sha>` / `--ohne-stand-fuer <datei>=<Grund>`, else the global `--sha` / `--ohne-stand`. */
+  sha?: string;
+  ohneStand?: string;
+  stand?: string[];
+  ohneStandFuer?: string[];
+  dev?: string;
+  /** Injectable for tests. */
+  git?: GitRunner;
+  now?: () => Date;
+  sidecar?: SidecarIo;
 }
 
 /** Ask Joe a decision: question, 2-6 options (`a=…`), optional recommendation and pictures. */
@@ -1464,6 +1546,22 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
     files.push(abs);
   }
   for (const t of teile) if (t.datei && !files.includes(t.datei)) files.push(t.datei);
+  // The state of EACH picture, before anything is uploaded (a decision without a picture needs none, as ever).
+  const st = await loeseBildStaende({
+    dateien: files,
+    sha: o.sha,
+    ohneStand: o.ohneStand,
+    stand: o.stand,
+    ohneStandFuer: o.ohneStandFuer,
+    dev: o.dev,
+    cwd: o.cwd ?? process.cwd(),
+    git: o.git,
+    now: o.now,
+    sidecar: o.sidecar,
+    readFile: o.readFile,
+    hinweis: (d) => standPflichtHinweis('entscheidung', d),
+  });
+  if ('error' in st) return failWith(deps, st.error, st.rc);
   const notes: string[] = [];
   const refs: Record<string, unknown>[] = [];
   const results: Awaited<ReturnType<typeof copyToBoard>>[] = [];
@@ -1471,7 +1569,7 @@ export async function agentBoardEntscheidung(deps: AgentDeps, o: BoardEntscheidu
     const c = await copyToBoard(deps, o.task, abs, o);
     results.push(c);
     if (c && 'note' in c && !notes.includes(c.note)) notes.push(c.note);
-    if (c && 'kopie' in c) refs.push({ art: 'datei', host, pfad: abs, kopie: c.kopie });
+    if (c && 'kopie' in c) refs.push(bildRef(host, abs, c.kopie, st.angaben.get(abs)));
   }
   if (!refs.length) {
     const refused = copyRefusal(deps, o.task, results);
@@ -3514,6 +3612,7 @@ interface EreignisRow {
   anfrage_id: string | null;
   frage: string | null;
   stand: unknown;
+  bilder?: { host: string; pfad: string; board_kopie: string | null; stand: unknown }[];
   geloescht: boolean;
   ersetzt: string | null;
   ersetzt_durch: string | null;
@@ -3527,7 +3626,18 @@ interface EreignisRow {
 
 /** The state of an event as one short text: the short sha, `kein Code-Stand: <Grund>` or `Stand unklar`. */
 function standText(s: unknown): string {
+  if (s && typeof s === 'object' && 'mehrere' in s) return 'mehrere Stände (je Bild)';
   if (s && typeof s === 'object' && 'sha' in s) return String((s as { sha: string }).sha).slice(0, 7);
+  if (s && typeof s === 'object' && 'ohneStand' in s) {
+    const o = (s as { ohneStand: unknown }).ohneStand;
+    return typeof o === 'string' ? `kein Code-Stand: ${o}` : 'kein Code-Stand (je Bild)';
+  }
+  return 'Stand unklar';
+}
+
+/** One picture's own state for the detail view: the line of board-commit.ts, `kein Code-Stand: <Grund>` or "Stand unklar". */
+function bildStandZeile(s: unknown): string {
+  if (s && typeof s === 'object' && 'sha' in s) return bildStandText(s as BildStand);
   if (s && typeof s === 'object' && 'ohneStand' in s)
     return `kein Code-Stand: ${(s as { ohneStand: string }).ohneStand}`;
   return 'Stand unklar';
@@ -3683,7 +3793,10 @@ export async function agentBoardEreignis(deps: AgentDeps, id: string): Promise<n
   const q = e.quelle ?? { herkunft: e.herkunft, klickweg: e.klickweg };
   out(deps, `Quelle:   ${q.herkunft ?? 'unbekannt'}${q.klickweg ? ` (${q.klickweg})` : ''}`);
   out(deps, `Zeit:     ${e.zeit ?? e.datum_iso}`);
-  if (e.typ !== 'entscheidung') out(deps, `Stand:    ${t(standText(e.stand))}`);
+  // The state of the whole, and the state of each picture (Stand-Sperren S2a); an old event or one without a picture says "Stand unklar".
+  if (e.typ !== 'entscheidung' || (e.bilder ?? []).length) out(deps, `Stand:    ${t(standText(e.stand))}`);
+  for (const b of e.bilder ?? [])
+    out(deps, `Bild:     ${t(b.pfad.split('/').pop() || b.pfad)} – ${t(bildStandZeile(b.stand))}`);
   return BOARD_EXIT.ok;
 }
 
@@ -3999,7 +4112,7 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     )
     .option(
       '--sha <hex>',
-      'REQUIRED (or --ohne-stand): the state this approval is about, 7-40 hex characters, e.g. from `git rev-parse --short HEAD` in your working tree. Looked up with the git of this repository (must exist; the full sha, branch, repo and "in dev" are read there, no fetch)'
+      'REQUIRED for every picture without a sidecar (or --ohne-stand): the state this approval is about, 7-40 hex characters, e.g. from `git rev-parse --short HEAD` in your working tree. Looked up with the git of this repository (must exist; the full sha, branch, repo and "in dev" are read there, no fetch). A picture WITH a sidecar (<datei>.stand.json) needs none: its sidecar is its state, and --sha must agree with it'
     )
     .option(
       '--commit <sha[@repo]>',
@@ -4008,6 +4121,16 @@ export function registerBoardCommands(agent: Command, run: Run): void {
     .option(
       '--ohne-stand <grund>',
       'For an approval without code (concept pictures, plans) INSTEAD of --sha: why there is no state, one line, 1-200 characters; Joe reads "kein Code-Stand: <Grund>". Excludes --sha/--commit'
+    )
+    .option(
+      '--stand <datei=sha>',
+      'The state of ONE picture without a sidecar: <datei>=<7-40 hex> (repeatable; <datei> as given to --datei, --teil or --pruef)',
+      collect
+    )
+    .option(
+      '--ohne-stand-fuer <datei=grund>',
+      'ONE picture has no code (e.g. a reference photo): <datei>=<Grund> (repeatable; not for a picture with a sidecar)',
+      collect
     )
     .option('--dev <ref>', 'The ref "in dev" is judged against (default: origin/dev, else dev); needs --sha')
     .option('--vorschau', 'Check everything and print the request as Joe would see it; nothing is sent or uploaded')
@@ -4025,6 +4148,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           pruef?: string[];
           sha?: string;
           ohneStand?: string;
+          stand?: string[];
+          ohneStandFuer?: string[];
           commit?: string;
           dev?: string;
           vorschau?: boolean;
@@ -4043,6 +4168,8 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             pruef: opts.pruef,
             sha: opts.sha,
             ohneStand: opts.ohneStand,
+            stand: opts.stand,
+            ohneStandFuer: opts.ohneStandFuer,
             commit: opts.commit,
             dev: opts.dev,
             vorschau: opts.vorschau,
@@ -4153,6 +4280,24 @@ export function registerBoardCommands(agent: Command, run: Run): void {
       "A part with its own picture and state: 'L6|knapp|<datei>|<ein Satz>' (state ok, knapp, geht nicht, offen; repeat, up to 12)",
       (v: string, prev: string[] = []) => [...prev, v]
     )
+    .option(
+      '--sha <hex>',
+      'The state the pictures were made at, 7-40 hex characters (git rev-parse --short HEAD): for every picture WITHOUT a sidecar and without its own --stand. Checked with the git of this repository (must exist)'
+    )
+    .option(
+      '--ohne-stand <grund>',
+      'For pictures without code (concept pictures, plans) INSTEAD of a state: why there is none, one line, 1-200 characters. Not for a picture that has a sidecar'
+    )
+    .option(
+      '--stand <datei=sha>',
+      'The state of ONE picture without a sidecar: <datei>=<7-40 hex> (repeatable; <datei> as given to --datei)',
+      collect
+    )
+    .option(
+      '--ohne-stand-fuer <datei=grund>',
+      'ONE picture has no code (e.g. a reference photo): <datei>=<Grund> (repeatable; not for a picture with a sidecar)',
+      collect
+    )
     .option('--trotzdem', 'Send even if the check finds technical words (the board marks it)')
     .option('--json', 'Machine-readable output')
     .action(
@@ -4166,6 +4311,10 @@ export function registerBoardCommands(agent: Command, run: Run): void {
           worum?: string;
           datei?: string[];
           teil?: string[];
+          sha?: string;
+          ohneStand?: string;
+          stand?: string[];
+          ohneStandFuer?: string[];
           trotzdem?: boolean;
           json?: boolean;
         }
@@ -4180,6 +4329,10 @@ export function registerBoardCommands(agent: Command, run: Run): void {
             worum: opts.worum,
             dateien: opts.datei,
             teile: opts.teil,
+            sha: opts.sha,
+            ohneStand: opts.ohneStand,
+            stand: opts.stand,
+            ohneStandFuer: opts.ohneStandFuer,
             trotzdem: opts.trotzdem,
           })
         )

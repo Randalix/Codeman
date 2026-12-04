@@ -574,7 +574,11 @@ Object.assign(CodemanApp.prototype, {
     const media = boardEl('div', 'pb-fuer-media');
     const teile = node?.anfrage?.teile || ent?.teile;
     if (teile?.length)
-      media.append(boardTeileEl(c.task, teile, (node || ent).refs, (list, k) => this._boardOpenLightbox?.(list, k)));
+      media.append(
+        boardTeileEl(c.task, teile, (node || ent).refs, (list, k) => this._boardOpenLightbox?.(list, k), undefined, {
+          unklar: !node,
+        })
+      );
     else {
       const list = node
         ? (this._boardNodeMedia?.(node, c.task) ?? [])
@@ -609,6 +613,11 @@ Object.assign(CodemanApp.prototype, {
             c.wartet?.art === 'abnahme' ? 'Kein Bild an der Anfrage.' : 'Ohne Bild.'
           )
         );
+    }
+    // The state of each picture (S2a): a decision's pictures say "Stand unklar" when old; a request's pictures only show a state of their own.
+    if (typeof boardBilderStandEl === 'function' && !teile?.length) {
+      const bs = boardBilderStandEl((node || ent)?.refs, { unklar: !node });
+      if (bs) media.append(bs);
     }
     el.append(media);
     const body = boardEl('div', 'pb-fuer-body');
@@ -730,7 +739,8 @@ Object.assign(CodemanApp.prototype, {
         `Anfrage von ${c.owner?.name ?? 'dem Agenten'}. Merge main, Play und Löschen nur an der Konsole.`
       )
     );
-    if (typeof boardCommitEl === 'function') body.append(boardCommitEl(n.anfrage?.commit, n.anfrage?.ohneStand));
+    if (typeof boardCommitEl === 'function')
+      body.append(boardCommitEl(n.anfrage?.commit, n.anfrage?.ohneStand, n.anfrage?.stand));
     if (n.anfrage?.technik) body.append(boardEl('p', 'pb-technik', `Technik: ${n.anfrage.technik}`));
   },
 

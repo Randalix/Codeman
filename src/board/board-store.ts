@@ -207,7 +207,15 @@ export interface BoardKopie {
 }
 
 export type BoardRef =
-  | { art: 'datei'; host: string; pfad: string; kopie?: BoardKopie }
+  | {
+      art: 'datei';
+      host: string;
+      pfad: string;
+      kopie?: BoardKopie;
+      /** Stand-Sperren S2a: the state THIS picture was made at (`stand`) or why it has none (`ohneStand`): at most one of the two. */
+      stand?: BildStand;
+      ohneStand?: { grund: string };
+    }
   | { art: 'commit'; sha: string; repo?: string };
 
 /** Magic bytes per allowed type: a declared type must match what the file starts with. */
@@ -336,6 +344,13 @@ export interface BoardAnfrage {
    * ("Stand unklar"). An older reader drops this field and shows the request without a state.
    */
   ohneStand?: { grund: string };
+  /**
+   * Stand-Sperren S2a: the state of the request's pictures as a whole, made by the SERVER from the pictures' own states (`refs[].stand` /
+   * `refs[].ohneStand`) and only when they do NOT all agree with one `commit` or `ohneStand` of the request: `{ mehrere: true }` (or
+   * `{ ohneStand: { mehrere: true } }` for pictures without code and different reasons). The states stand on the pictures. An older reader
+   * drops it and shows the request without a state.
+   */
+  stand?: EreignisStand;
 }
 
 /**
@@ -357,6 +372,152 @@ export interface AnfrageCommit {
   geprueftAm: string;
 }
 export const MAX_COMMIT_TEXT = 120;
+
+// ─── The state of ONE picture (Stand-Sperren S2a; stand-sperren-s2-plan-nachtrag-3.md) ──────────────────────────────────────────────────
+
+/** A value of `extra`: a scalar. (A list or an object is the platform's contract broken: refused loudly, never flattened.) */
+export type Skalar = string | number | boolean | null;
+
+/**
+ * The state a picture was made at. Two sources: the picture's sidecar (`quelle: 'sidecar'`, every field as the platform wrote it, the rest
+ * of the sidecar unchanged in `extra`) or the agent's own git for `--sha` / `--stand` without a sidecar (`quelle: 'git'`: `dirty: null`,
+ * "working tree not checked", no `head_sha`, no `bild_sha256`). `devRef` / `inDev` are null for a sidecar ("in dev: ungeprüft").
+ */
+export interface BildStand extends AnfrageCommit {
+  /** HEAD of the worktree that made the picture (a dirty snapshot differs from `sha`); sidecar only. */
+  head_sha?: string;
+  /** Was the worktree dirty when the picture was made? null = not checked (a state from `--sha` without a sidecar). */
+  dirty: boolean | null;
+  /** sha256 of the patch next to the picture; REQUIRED when `dirty` is true. */
+  patch_sha256?: string;
+  /** sha256 of the picture or video file as the sidecar says; the server checks it against the stored copy. */
+  bild_sha256?: string;
+  quelle: 'sidecar' | 'git';
+  /** Every other key of the sidecar, unchanged. */
+  extra?: Record<string, Skalar>;
+}
+
+/** What a decision or request says about its pictures together (made by the server, never taken from a client). */
+export type EreignisStand = BildStand | { ohneStand: { grund: string } | { mehrere: true } } | { mehrere: true };
+
+/** Limits of a sidecar and its `extra`: refused loudly (CLI rc 2, server 400, the field named), never cut. */
+export const MAX_BILD_EXTRA_KEYS = 40;
+export const MAX_BILD_TEXT = 1000;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const HEX40_RE = /^[0-9a-f]{40}$/;
+const EXTRA_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * One text value of a sidecar or of `extra`: at most MAX_BILD_TEXT characters; a newline and a tab are allowed (dev_boot is the content of a
+ * file, K12), every other control character (CR, ESC, NUL …) is not. Null when fine, else why not.
+ */
+export function bildTextProblem(v: unknown, field: string): string | null {
+  if (typeof v !== 'string') return `${field} must be text`;
+  if (v.length > MAX_BILD_TEXT) return `${field} is longer than ${MAX_BILD_TEXT} characters`;
+  if (CONTROL_RE.test(v)) return `${field} contains a control character other than newline and tab`;
+  return null;
+}
+
+/** The extra keys of a sidecar: scalars only, at most MAX_BILD_EXTRA_KEYS, text within the limits. */
+export function normalizeBildExtra(
+  raw: unknown,
+  field = 'extra'
+): { extra: Record<string, Skalar> } | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: `${field} must be an object of scalars` };
+  const out: Record<string, Skalar> = {};
+  const keys = Object.keys(raw as object);
+  if (keys.length > MAX_BILD_EXTRA_KEYS) return { error: `${field}: more than ${MAX_BILD_EXTRA_KEYS} keys` };
+  for (const k of keys) {
+    if (!EXTRA_KEY_RE.test(k) || k === '__proto__')
+      return { error: `${field}: key "${k.slice(0, 40)}" is not allowed` };
+    const v = (raw as Record<string, unknown>)[k];
+    if (typeof v === 'string') {
+      const why = bildTextProblem(v, `${field}.${k}`);
+      if (why) return { error: why };
+    } else if (typeof v === 'number') {
+      if (!Number.isFinite(v)) return { error: `${field}.${k} must be a finite number` };
+    } else if (typeof v !== 'boolean' && v !== null) {
+      return { error: `${field}.${k} must be a scalar (text, number, true, false or null), not a list or an object` };
+    }
+    out[k] = v as Skalar;
+  }
+  return { extra: out };
+}
+
+/** The state of one picture, strictly (a refusal names the field). Unknown keys are refused too: a misspelling is never lost. */
+export function normalizeBildStand(raw: unknown): BildStand | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'stand must be an object' };
+  const r = raw as Record<string, unknown>;
+  const KEYS = [
+    'sha',
+    'head_sha',
+    'branch',
+    'repo',
+    'dirty',
+    'patch_sha256',
+    'bild_sha256',
+    'quelle',
+    'devRef',
+    'inDev',
+    'geprueftAm',
+    'extra',
+  ];
+  for (const k of Object.keys(r)) if (!KEYS.includes(k)) return { error: `stand: unknown field "${k.slice(0, 40)}"` };
+  if (r.quelle !== 'sidecar' && r.quelle !== 'git') return { error: "stand.quelle: 'sidecar' or 'git'" };
+  if (r.dirty !== null && typeof r.dirty !== 'boolean') return { error: 'stand.dirty: true, false or null' };
+  const c = normalizeCommit({
+    sha: r.sha,
+    branch: r.branch,
+    repo: r.repo,
+    devRef: r.devRef ?? null,
+    inDev: r.inDev ?? null,
+    geprueftAm: r.geprueftAm,
+  });
+  if ('error' in c) return { error: c.error.replace(/^commit\./, 'stand.') };
+  const out: BildStand = { ...c, dirty: r.dirty, quelle: r.quelle };
+  if (r.head_sha !== undefined) {
+    if (typeof r.head_sha !== 'string' || !HEX40_RE.test(r.head_sha))
+      return { error: 'stand.head_sha: 40 lowercase hex characters' };
+    out.head_sha = r.head_sha;
+  }
+  if (r.patch_sha256 !== undefined) {
+    if (typeof r.patch_sha256 !== 'string' || !HEX64_RE.test(r.patch_sha256))
+      return { error: 'stand.patch_sha256: 64 lowercase hex characters' };
+    out.patch_sha256 = r.patch_sha256;
+  }
+  if (r.dirty === true && !out.patch_sha256) return { error: 'stand.patch_sha256 is required when dirty is true' };
+  if (r.bild_sha256 !== undefined) {
+    if (typeof r.bild_sha256 !== 'string' || !HEX64_RE.test(r.bild_sha256))
+      return { error: 'stand.bild_sha256: 64 lowercase hex characters' };
+    out.bild_sha256 = r.bild_sha256;
+  }
+  if (r.extra !== undefined) {
+    const x = normalizeBildExtra(r.extra, 'stand.extra');
+    if ('error' in x) return x;
+    out.extra = x.extra;
+  }
+  return out;
+}
+
+/** The state of a decision or request as a whole: a picture's state (without its own hash and extras), `{ ohneStand }` or `{ mehrere: true }`. */
+export function normalizeEreignisStand(raw: unknown): EreignisStand | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'stand must be an object' };
+  const r = raw as Record<string, unknown>;
+  if ('mehrere' in r)
+    return r.mehrere === true && Object.keys(r).length === 1
+      ? { mehrere: true }
+      : { error: 'stand: { mehrere: true }' };
+  if ('ohneStand' in r) {
+    const o = r.ohneStand as Record<string, unknown> | null;
+    if (o && typeof o === 'object' && 'mehrere' in o)
+      return o.mehrere === true && Object.keys(o).length === 1
+        ? { ohneStand: { mehrere: true } }
+        : { error: 'stand.ohneStand: { mehrere: true } or { grund }' };
+    const g = normalizeOhneStand(o);
+    return 'error' in g ? g : { ohneStand: g };
+  }
+  return normalizeBildStand(raw);
+}
 
 /** The commit of a request, strictly (a refusal says which field); null fields stay null. */
 export function normalizeCommit(raw: unknown): AnfrageCommit | { error: string } {
@@ -584,6 +745,11 @@ function normalizeAnfrage(raw: unknown, strikt = true): BoardAnfrage | { error: 
       out.ohneStand = o;
     } else if (strikt) return o;
   }
+  if (a.stand !== undefined) {
+    const x = normalizeEreignisStand(a.stand);
+    if (!('error' in x)) out.stand = x;
+    else if (strikt) return x;
+  }
   return out;
 }
 
@@ -596,6 +762,12 @@ export interface BoardEntscheidungFelder {
   empfehlung?: string;
   uebersteuert?: string[];
   teile?: BoardTeil[];
+  /**
+   * Stand-Sperren S2a: the state of the decision's pictures as a whole, made by the SERVER from the pictures' own states (the same one for all
+   * = that one, all without code = `ohneStand`, else `{ mehrere: true }`). Absent for a decision without a picture and for an old one
+   * ("Stand unklar"); an older reader drops it.
+   */
+  stand?: EreignisStand;
 }
 
 export const OPTION_KEY_RE = /^[a-z0-9]{1,8}$/;
@@ -642,6 +814,10 @@ function normalizeEntscheidung(raw: unknown): BoardEntscheidungFelder | { error:
   if (Array.isArray(r.uebersteuert)) {
     const w = r.uebersteuert.filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80));
     if (w.length) out.uebersteuert = w.slice(0, 8);
+  }
+  if (r.stand !== undefined) {
+    const x = normalizeEreignisStand(r.stand);
+    if (!('error' in x)) out.stand = x;
   }
   return out;
 }
@@ -851,8 +1027,32 @@ export function helferVon(entries: readonly BoardEntry[]): string[] {
   return out;
 }
 
+/**
+ * The picture's own state on a `datei` ref (`mitStand`): 'strikt' (writing: a bad one is refused, and so is both at once) or 'lesen' (a stored
+ * line: what is valid stays, a bad one falls away and the ref and its entry stay). Without it (`false`, the default) the fields are not read.
+ */
+function bildStandAnRef(
+  ref: Extract<BoardRef, { art: 'datei' }>,
+  r: Record<string, unknown>,
+  mitStand: 'strikt' | 'lesen'
+): Extract<BoardRef, { art: 'datei' }> | { error: string } {
+  if (r.stand !== undefined) {
+    const n = normalizeBildStand(r.stand);
+    if (!('error' in n)) ref.stand = n;
+    else if (mitStand === 'strikt') return n;
+  }
+  if (r.ohneStand !== undefined) {
+    const o = normalizeOhneStand(r.ohneStand);
+    if (!('error' in o)) {
+      if (mitStand === 'strikt' && ref.stand) return { error: 'a picture has stand or ohneStand, not both' };
+      if (!ref.stand) ref.ohneStand = o;
+    } else if (mitStand === 'strikt') return o;
+  }
+  return ref;
+}
+
 /** Validate one ref; returns the normalized ref or an error. */
-export function normalizeRef(raw: unknown): BoardRef | { error: string } {
+export function normalizeRef(raw: unknown, mitStand: false | 'strikt' | 'lesen' = false): BoardRef | { error: string } {
   if (!raw || typeof raw !== 'object') return { error: 'ref must be an object' };
   const r = raw as Record<string, unknown>;
   if (r.art === 'datei') {
@@ -861,7 +1061,10 @@ export function normalizeRef(raw: unknown): BoardRef | { error: string } {
       return { error: 'ref pfad must be an absolute path' };
     }
     if (CONTROL_RE.test(r.pfad) || r.pfad.includes('\n')) return { error: 'ref pfad contains control characters' };
-    if (r.kopie === undefined) return { art: 'datei', host: r.host, pfad: r.pfad };
+    if (r.kopie === undefined) {
+      const ref: Extract<BoardRef, { art: 'datei' }> = { art: 'datei', host: r.host, pfad: r.pfad };
+      return mitStand ? bildStandAnRef(ref, r, mitStand) : ref;
+    }
     const k = r.kopie as Record<string, unknown> | null;
     if (
       !k ||
@@ -876,7 +1079,13 @@ export function normalizeRef(raw: unknown): BoardRef | { error: string } {
     ) {
       return { error: 'ref kopie is invalid' };
     }
-    return { art: 'datei', host: r.host, pfad: r.pfad, kopie: { id: k.id, mime: k.mime, size: k.size as number } };
+    const ref: Extract<BoardRef, { art: 'datei' }> = {
+      art: 'datei',
+      host: r.host,
+      pfad: r.pfad,
+      kopie: { id: k.id, mime: k.mime, size: k.size as number },
+    };
+    return mitStand ? bildStandAnRef(ref, r, mitStand) : ref;
   }
   if (r.art === 'commit') {
     if (typeof r.sha !== 'string' || !SHA_RE.test(r.sha)) return { error: 'ref sha must be 4-40 hex characters' };
@@ -946,7 +1155,7 @@ export function parseEntryLine(line: string, task: string): BoardEntry | null {
   if (Number.isNaN(Date.parse(e.ts))) return null;
   const refs: BoardRef[] = [];
   for (const r of e.refs) {
-    const n = normalizeRef(r);
+    const n = normalizeRef(r, 'lesen');
     if ('error' in n) return null;
     refs.push(n);
   }
@@ -1534,7 +1743,7 @@ export class BoardStore {
     if (!Array.isArray(rawRefs) || rawRefs.length > MAX_REFS) throw new BoardInputError(`at most ${MAX_REFS} refs`);
     const refs: BoardRef[] = [];
     for (const r of rawRefs) {
-      const n = normalizeRef(r);
+      const n = normalizeRef(r, 'strikt');
       if ('error' in n) throw new BoardInputError(n.error);
       refs.push(n);
     }

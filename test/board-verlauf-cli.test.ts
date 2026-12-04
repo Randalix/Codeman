@@ -256,3 +256,66 @@ describe('board abnahme without a state', () => {
     }
   });
 });
+
+describe('board ereignis: the state of the whole and of each picture (Stand-Sperren S2a)', () => {
+  const st = (o: Record<string, unknown> = {}) => ({
+    sha: 'a'.repeat(40),
+    head_sha: 'b'.repeat(40),
+    branch: 'feat/x',
+    repo: 'neon',
+    dirty: true,
+    patch_sha256: 'e'.repeat(64),
+    quelle: 'sidecar',
+    devRef: null,
+    inDev: null,
+    geprueftAm: '2026-12-04T21:00:00Z',
+    ...o,
+  });
+  it('a decision with pictures: a "Stand:" line and one "Bild:" line per picture (dirty, snapshot, in dev ungeprüft, without code, old = Stand unklar)', async () => {
+    const e = ev(1, {
+      typ: 'entscheidung',
+      stand: { mehrere: true },
+      bilder: [
+        { host: 'albus', pfad: '/x/a.png', board_kopie: 'k1', stand: st() },
+        { host: 'albus', pfad: '/x/b.png', board_kopie: 'k2', stand: { ohneStand: 'Foto' } },
+        { host: 'albus', pfad: '/x/c.png', board_kopie: 'k3', stand: null },
+      ],
+      quelle: { herkunft: 'api', klickweg: null },
+      zeit: ev(1).datum_iso,
+    });
+    const x = fake(() => ok(e));
+    expect(await agentBoardEreignis(x.d, ev(1).ereignis_id)).toBe(0);
+    const t = x.out.join('\n');
+    expect(t).toContain('Stand:    mehrere Stände (je Bild)');
+    expect(t).toContain(
+      'Bild:     a.png – Stand aaaaaaa (feat/x, neon) · Snapshot von bbbbbbb · nicht committet, Patch eeeeeeee · in dev: ungeprüft'
+    );
+    expect(t).toContain('Bild:     b.png – kein Code-Stand: Foto');
+    expect(t).toContain('Bild:     c.png – Stand unklar');
+  });
+  it('a decision without a picture shows no state line (as before); --json carries bilder[].stand unchanged', async () => {
+    const x = fake(() =>
+      ok(
+        ev(2, {
+          typ: 'entscheidung',
+          stand: null,
+          bilder: [],
+          quelle: { herkunft: 'api', klickweg: null },
+          zeit: ev(2).datum_iso,
+        })
+      )
+    );
+    await agentBoardEreignis(x.d, ev(2).ereignis_id);
+    expect(x.out.join('\n')).not.toContain('Stand:');
+    const y = fake(() =>
+      ok(
+        ev(3, {
+          bilder: [{ host: 'h', pfad: '/x/a.png', board_kopie: null, stand: st({ extra: { dev_boot: 'z1\nz2' } }) }],
+        })
+      )
+    );
+    y.d.json = true;
+    await agentBoardEreignis(y.d, ev(3).ereignis_id);
+    expect(JSON.parse(y.out.join('')).bilder[0].stand.extra).toEqual({ dev_boot: 'z1\nz2' });
+  });
+});

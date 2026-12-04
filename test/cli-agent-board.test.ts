@@ -936,9 +936,25 @@ describe('abnahme/entscheidung: copies refused for an unknown card', () => {
         frage: 'Welche Farbe?',
         optionen: ['a=Blau', 'b=Schwarz'],
         dateien: ['/x/a.png'],
+        // Pflicht-Stand bei Bild (Stand-Sperren S2a, Plan Bau 3/4): the input only; the expectation stays.
+        ohneStand: 'Test ohne Code',
         ...files,
       })
     ).toBe(BOARD_EXIT.unknown);
+  });
+  it('S2a: the earlier input WITHOUT a state is now refused (exit 2) before anything is uploaded', async () => {
+    const x = deps({ status: 404, json: { success: false, errorCode: 'NOT_FOUND', error: 'no such task' } });
+    const files = { fileExists: () => true, fileSize: () => 8, readFile: () => Buffer.from('x') };
+    expect(
+      await agentBoardEntscheidung(x.d, {
+        task: '3f2a',
+        frage: 'Welche Farbe?',
+        optionen: ['a=Blau', 'b=Schwarz'],
+        dateien: ['/x/a.png'],
+        ...files,
+      })
+    ).toBe(2);
+    expect(x.calls).toHaveLength(0);
   });
 });
 

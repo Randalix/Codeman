@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
+import { createHash } from 'node:crypto';
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs';
 import { multipartFile } from '../../src/cli-agent-board.js';
 import { tmpdir } from 'node:os';
@@ -230,7 +231,8 @@ describe('board routes', () => {
           { key: 'a', text: 'L6' },
           { key: 'b', text: 'L7' },
         ],
-        refs: [{ art: 'datei', host: 'albus', pfad: '/x/l7.png', kopie: k3 }],
+        // Pflicht-Stand bei Bild (Stand-Sperren S2a, Plan Bau 3/4): the input only; the expectation stays.
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/l7.png', kopie: k3, ohneStand: { grund: 'Test ohne Code' } }],
         teile: [{ name: 'L7', zustand: 'offen', bild: k3.id }],
       },
     });
@@ -2069,6 +2071,392 @@ describe("board entries of other sessions are marked (Paket D5', no new lock)", 
       );
       for (const n of knoten) expect(n.stand ?? null).toBeNull();
       expect(alt).toBeTruthy();
+    });
+  });
+
+  describe('Stand-Sperren S2a: the state of each picture (decision and request)', () => {
+    const H40 = (c: string) => c.repeat(40);
+    const H64 = (c: string) => c.repeat(64);
+    const bytes = (n: string) =>
+      Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.from(n)]);
+    const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+    /** Uploads a picture (own bytes, so own hash) and returns its copy and its hash. */
+    const hoch = async (n: string) => {
+      const b = bytes(n);
+      const m = multipartFile(`${n}.png`, 'image/png', b);
+      const r = await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/kopie',
+        payload: m.body,
+        headers: { ...asAgent, 'content-type': m.contentType },
+      });
+      return { kopie: r.json().data.kopie as { id: string }, hash: sha(b), name: n };
+    };
+    const stand = (over: Record<string, unknown> = {}) => ({
+      sha: H40('a'),
+      head_sha: H40('a'),
+      branch: 'feat/x',
+      repo: 'neon',
+      dirty: false,
+      quelle: 'sidecar',
+      devRef: null,
+      inDev: null,
+      geprueftAm: '2026-12-04T21:00:00.000Z',
+      ...over,
+    });
+    const ref = (p: { kopie: { id: string }; name: string; hash: string }, own: Record<string, unknown>) => ({
+      art: 'datei',
+      host: 'albus',
+      pfad: `/x/${p.name}.png`,
+      kopie: p.kopie,
+      ...own,
+    });
+    const entscheidung = (refs: unknown[], extra: Record<string, unknown> = {}) =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/entscheidung',
+        headers: asAgent,
+        payload: {
+          frage: 'Welche Farbe?',
+          optionen: [
+            { key: 'a', text: 'Blau' },
+            { key: 'b', text: 'Rot' },
+          ],
+          refs,
+          ...extra,
+        },
+      });
+    const anfrage = (refs: unknown[], pics: { kopie: { id: string } }[], extra: Record<string, unknown> = {}) =>
+      h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/anfrage',
+        headers: asAgent,
+        payload: {
+          aenderung: 'Kegel ohne Ringe',
+          frage: 'Sind die Ringe weg?',
+          refs,
+          pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', bilder: pics.map((x) => x.kopie.id) }],
+          ...extra,
+        },
+      });
+    const lies = async () => (await h.app.inject({ method: 'GET', url: '/api/board/3f2a' })).json().data;
+    const eintrag = (station: string) => h.store.read(T1).filter((e) => e.station === station);
+
+    it('decision: a picture without a state is 400 (the sentence names every way); a picture state that is badly formed is 400; both at once is 400', async () => {
+      const a = await hoch('a');
+      const r = await entscheidung([ref(a, {})]);
+      expect(r.statusCode).toBe(400);
+      expect(r.json().error).toContain('--ohne-stand-fuer');
+      expect(r.json().error).toContain('a.png');
+      for (const bad of [
+        { stand: stand({ sha: 'x' }) },
+        { stand: stand({ dirty: true }) },
+        { stand: stand({ dirty: 'ja' }) },
+        { stand: { ...stand(), unbekannt: 1 } },
+        { stand: stand({ quelle: 'raten' }) },
+        { stand: stand({ extra: { liste: [1] } }) },
+        { ohneStand: { grund: '' } },
+        { stand: stand(), ohneStand: { grund: 'x' } },
+      ])
+        expect((await entscheidung([ref(a, bad)])).statusCode, JSON.stringify(bad)).toBe(400);
+      expect(eintrag('entscheidung')).toHaveLength(0);
+    });
+    it('the earlier input of "parts (teile)" (a decision with a picture and parts, NO state) is now 400', async () => {
+      const k3 = await hoch('l7');
+      const r = await h.app.inject({
+        method: 'POST',
+        url: '/api/board/3f2a/entscheidung',
+        headers: asAgent,
+        payload: {
+          frage: 'Welche Strecke zuerst?',
+          optionen: [
+            { key: 'a', text: 'L6' },
+            { key: 'b', text: 'L7' },
+          ],
+          refs: [{ art: 'datei', host: 'albus', pfad: '/x/l7.png', kopie: k3.kopie }],
+          teile: [{ name: 'L7', zustand: 'offen', bild: k3.kopie.id }],
+        },
+      });
+      expect(r.statusCode).toBe(400);
+      expect(r.json().error).toContain('l7.png');
+      expect(eintrag('entscheidung')).toHaveLength(0);
+    });
+    it("decision: everything valid is stored with the picture; the state of the whole is made from the pictures (one state: that one, without the picture's hash and extras)", async () => {
+      const a = await hoch('a');
+      const extra = { dev_boot: 'z1\nz2', profil: '-', zahl: 3, an: true, nichts: null };
+      const r = await entscheidung([ref(a, { stand: stand({ bild_sha256: a.hash, extra }) })]);
+      expect(r.statusCode).toBe(200);
+      const e = eintrag('entscheidung')[0];
+      expect(e.refs[0]).toMatchObject({
+        stand: { sha: H40('a'), dirty: false, quelle: 'sidecar', bild_sha256: a.hash, extra },
+      });
+      expect(e.entscheidung?.stand).toMatchObject({ sha: H40('a'), dirty: false, quelle: 'sidecar' });
+      expect(e.entscheidung?.stand).not.toHaveProperty('bild_sha256');
+      expect(e.entscheidung?.stand).not.toHaveProperty('extra');
+      const d = await lies();
+      expect(d.entscheidungen[0].stand.sha).toBe(H40('a'));
+      expect(d.entscheidungen[0].refs[0].stand.extra).toEqual(extra);
+    });
+    it('decision: two pictures, two states: the whole is `{ mehrere: true }`, each state stays on its picture; the same state twice stays one state', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      expect(
+        (
+          await entscheidung([
+            ref(a, { stand: stand() }),
+            ref(b, { stand: stand({ sha: H40('b'), head_sha: H40('b') }) }),
+          ])
+        ).statusCode
+      ).toBe(200);
+      const e = eintrag('entscheidung')[0];
+      expect(e.entscheidung?.stand).toEqual({ mehrere: true });
+      expect(e.refs.map((r) => (r as { stand?: { sha: string } }).stand?.sha)).toEqual([H40('a'), H40('b')]);
+      const c = await hoch('c');
+      const dd = await hoch('d');
+      expect(
+        (
+          await entscheidung([
+            ref(c, { stand: stand({ bild_sha256: c.hash }) }),
+            ref(dd, { stand: stand({ bild_sha256: dd.hash, extra: { x: 1 } }) }),
+          ])
+        ).statusCode
+      ).toBe(200);
+      expect(eintrag('entscheidung')[1].entscheidung?.stand).toMatchObject({ sha: H40('a') });
+    });
+    it('decision: pictures without code: one reason = that reason; different reasons = `ohneStand: { mehrere: true }`; a reason that reads "mehrere" stays a reason (K10); a state beside a "no code" = `{ mehrere: true }`', async () => {
+      const paar = async (n: string) => [await hoch(`${n}1`), await hoch(`${n}2`)];
+      const [a1, a2] = await paar('p');
+      await entscheidung([ref(a1, { ohneStand: { grund: 'Plan' } }), ref(a2, { ohneStand: { grund: 'Plan' } })]);
+      const [b1, b2] = await paar('q');
+      await entscheidung([ref(b1, { ohneStand: { grund: 'Plan' } }), ref(b2, { ohneStand: { grund: 'Foto' } })]);
+      const [c1] = await paar('r');
+      await entscheidung([ref(c1, { ohneStand: { grund: 'mehrere' } })]);
+      const [d1, d2] = await paar('s');
+      await entscheidung([ref(d1, { ohneStand: { grund: 'Foto' } }), ref(d2, { stand: stand() })]);
+      expect(eintrag('entscheidung').map((e) => e.entscheidung?.stand)).toEqual([
+        { ohneStand: { grund: 'Plan' } },
+        { ohneStand: { mehrere: true } },
+        { ohneStand: { grund: 'mehrere' } },
+        { mehrere: true },
+      ]);
+    });
+    it('decision: a global `ohneStand` covers the pictures that have no state of their own; without a picture nothing is needed and nothing is stored', async () => {
+      const a = await hoch('a');
+      expect((await entscheidung([ref(a, {})], { ohneStand: { grund: 'Konzept' } })).statusCode).toBe(200);
+      expect(eintrag('entscheidung')[0].refs[0]).toMatchObject({ ohneStand: { grund: 'Konzept' } });
+      expect((await entscheidung([])).statusCode).toBe(200);
+      expect(eintrag('entscheidung')[1].entscheidung?.stand).toBeUndefined();
+    });
+    it('decision: the state of the whole is never taken from a client (a `stand` in the body or in the decision is ignored)', async () => {
+      const a = await hoch('a');
+      expect(
+        (
+          await entscheidung([ref(a, { stand: stand() })], {
+            stand: { mehrere: true },
+            entscheidung: { stand: { mehrere: true } },
+          })
+        ).statusCode
+      ).toBe(200);
+      expect(eintrag('entscheidung')[0].entscheidung?.stand).toMatchObject({ sha: H40('a') });
+    });
+    it('W4: `bild_sha256` that does not match the STORED copy is 400 (the CLI check bypassed), for a decision and a request', async () => {
+      const a = await hoch('a');
+      const r = await entscheidung([ref(a, { stand: stand({ bild_sha256: H64('0') }) })]);
+      expect(r.statusCode).toBe(400);
+      expect(r.json().error).toContain('Bild passt nicht zu seinem Stand');
+      const q = await anfrage([ref(a, { stand: stand({ bild_sha256: H64('0') }) })], [a]);
+      expect(q.statusCode).toBe(400);
+      expect(q.json().error).toContain('Bild passt nicht zu seinem Stand');
+      expect(eintrag('entscheidung')).toHaveLength(0);
+      expect(eintrag('anfrage')).toHaveLength(0);
+    });
+    it("W4: the board copy is stored byte for byte (its sha256 is the uploaded file's)", async () => {
+      const a = await hoch('a');
+      expect((await entscheidung([ref(a, { ohneStand: { grund: 'Plan' } })])).statusCode).toBe(200);
+      const kopie = await h.app.inject({ method: 'GET', url: `/api/board/3f2a/kopie/${a.kopie.id}`, headers: asUi });
+      expect(sha(kopie.rawPayload)).toBe(a.hash);
+    });
+    it('request: states on every picture and no `commit`: 200; the state of the whole is made by the server (`anfrage.stand`)', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const r = await anfrage(
+        [
+          ref(a, { stand: stand({ bild_sha256: a.hash }) }),
+          ref(b, { stand: stand({ sha: H40('b'), head_sha: H40('b'), bild_sha256: b.hash }) }),
+        ],
+        [a, b]
+      );
+      expect(r.statusCode).toBe(200);
+      const e = eintrag('anfrage')[0];
+      expect(e.anfrage?.stand).toEqual({ mehrere: true });
+      expect(e.anfrage?.commit).toBeUndefined();
+      expect(e.refs).toHaveLength(2);
+      const node = (await lies()).flow.nodes.find((n: { anfrage?: unknown }) => n.anfrage);
+      expect(node.refs[1].stand.sha).toBe(H40('b'));
+    });
+    it("request: all pictures in ONE state without a `commit`: the request reads as that state; a click inherits it through `anfrageId`; two states: the click reads `mehrere` with the pictures' states", async () => {
+      const a = await hoch('a');
+      const ein = await anfrage([ref(a, { stand: stand() })], [a]);
+      expect(ein.statusCode).toBe(200);
+      h.store.append({
+        task: T1,
+        station: 'urteil',
+        text: 'p1',
+        ref: ein.json().data.id,
+        urteil: { punkt: 'p1', wert: 'ok' },
+        klick: { quelle: 'browser-ui' },
+      } as never);
+      h.store.append({
+        task: T1,
+        station: 'abnahme',
+        text: 'ok',
+        anfrageId: ein.json().data.id,
+        klick: { quelle: 'browser-ui' },
+      } as never);
+      let klick = (await lies()).flow.nodes.find(
+        (n: { station: string; autor?: unknown }) => n.station === 'abnahme' && !n.autor
+      );
+      expect(klick.stand).toMatchObject({ sha: H40('a'), branch: 'feat/x' });
+      const b = await hoch('b');
+      const c = await hoch('c');
+      const zwei = await anfrage(
+        [ref(b, { stand: stand() }), ref(c, { stand: stand({ sha: H40('c'), head_sha: H40('c') }) })],
+        [b, c]
+      );
+      h.store.append({
+        task: T1,
+        station: 'nachbessern',
+        text: 'nein',
+        anfrageId: zwei.json().data.id,
+        klick: { quelle: 'browser-ui' },
+      } as never);
+      klick = (await lies()).flow.nodes.find(
+        (n: { title: string; autor?: unknown }) => n.title === 'Nachbessern' && !n.autor
+      );
+      expect(klick.stand.mehrere).toBe(true);
+      expect(klick.stand.bilder.map((x: { stand: { sha: string } }) => x.stand.sha)).toEqual([H40('a'), H40('c')]);
+    });
+    it('request, K7: a picture without a state and no global one is 400 (the old sentence); a `commit` beside pictures that carry the SAME sha is fine, another sha is 400; a global `ohneStand` beside a picture with a state is 400; a "no code" picture beside a commit is fine', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      const commit = {
+        sha: H40('a'),
+        branch: 'feat/x',
+        repo: 'neon',
+        devRef: null,
+        inDev: null,
+        geprueftAm: '2026-12-04T21:00:00.000Z',
+      };
+      const ohne = await anfrage([ref(a, {})], [a]);
+      expect(ohne.statusCode).toBe(400);
+      expect(ohne.json().error).toContain('--ohne-stand "<Grund>"');
+      const halb = await anfrage([ref(a, { stand: stand() }), ref(b, {})], [a, b]);
+      expect(halb.statusCode).toBe(400);
+      expect((await anfrage([ref(a, { stand: stand() })], [a], { commit })).statusCode).toBe(200);
+      const widerspruch = await anfrage([ref(b, { stand: stand({ sha: H40('b'), head_sha: H40('b') }) })], [b], {
+        commit,
+      });
+      expect(widerspruch.statusCode).toBe(400);
+      expect(widerspruch.json().error).toContain('contradict');
+      const c = await hoch('c');
+      expect((await anfrage([ref(c, { stand: stand() })], [c], { ohneStand: { grund: 'Konzept' } })).statusCode).toBe(
+        400
+      );
+      const d = await hoch('d');
+      const e = await hoch('e');
+      expect(
+        (await anfrage([ref(d, { stand: stand() }), ref(e, { ohneStand: { grund: 'Foto' } })], [d, e], { commit }))
+          .statusCode
+      ).toBe(200);
+    });
+    it('request: the old way (a `commit` or an `ohneStand`, pictures without a state of their own) is unchanged and stores no `anfrage.stand`', async () => {
+      const a = await hoch('a');
+      const commit = {
+        sha: H40('a'),
+        branch: 'feat/x',
+        repo: 'neon',
+        devRef: 'origin/dev',
+        inDev: true,
+        geprueftAm: '2026-12-04T21:00:00.000Z',
+      };
+      expect((await anfrage([ref(a, {})], [a], { commit })).statusCode).toBe(200);
+      const b = await hoch('b');
+      expect((await anfrage([ref(b, {})], [b], { ohneStand: { grund: 'Plan' } })).statusCode).toBe(200);
+      for (const e of eintrag('anfrage')) {
+        expect(e.anfrage?.stand).toBeUndefined();
+        expect((e.refs[0] as { stand?: unknown }).stand).toBeUndefined();
+      }
+    });
+    it("request preview: the pictures' own states are checked and shown; a picture without any is a problem; nothing is written", async () => {
+      const refsV = (own: Record<string, unknown>) => [
+        { art: 'datei', host: 'albus', pfad: '/x/l6.png', typ: 'image/png', ...own },
+      ];
+      const post = (refs: unknown[], extra: Record<string, unknown> = {}) =>
+        h.app.inject({
+          method: 'POST',
+          url: '/api/board/3f2a/anfrage',
+          headers: asAgent,
+          payload: {
+            vorschau: true,
+            aenderung: 'Kegel ohne Ringe',
+            frage: 'Sind die Ringe weg?',
+            refs,
+            pruefpunkte: [{ text: 'Sind die Ringe am Kegel weg?', dateien: ['/x/l6.png'] }],
+            ...extra,
+          },
+        });
+      const gut = (await post(refsV({ stand: stand({ dirty: null, quelle: 'git' }) }))).json().data;
+      expect(gut.ok).toBe(true);
+      expect(gut.anzeige).toContain('Bild l6.png: Stand aaaaaaa');
+      const schlecht = (await post(refsV({}))).json().data;
+      expect(schlecht.ok).toBe(false);
+      expect(schlecht.fehler.some((f: string) => f.includes('--ohne-stand "<Grund>"'))).toBe(true);
+      const kaputt = (await post(refsV({ stand: stand({ sha: 'x' }) }))).json().data;
+      expect(kaputt.ok).toBe(false);
+      expect(eintrag('anfrage')).toHaveLength(0);
+    });
+    it('Verlauf and Ereignis: `stand` and `bilder[].stand` of a decision are exported, `extra` unchanged; a picture of an old decision has `stand: null` (nothing guessed)', async () => {
+      const a = await hoch('a');
+      const extra = { dev_boot: 'z1\nz2', geraet: 'Huff' };
+      await entscheidung([ref(a, { stand: stand({ bild_sha256: a.hash, extra }) })]);
+      const alt = await hoch('alt');
+      h.store.append({
+        task: T1,
+        station: 'entscheidung',
+        text: 'Alt?',
+        refs: [{ art: 'datei', host: 'albus', pfad: '/x/alt.png', kopie: alt.kopie }],
+        entscheidung: {
+          optionen: [
+            { key: 'a', text: 'A' },
+            { key: 'b', text: 'B' },
+          ],
+        },
+        autor: { session: AGENT, name: 'welt-w2' },
+      } as never);
+      for (const q of eintrag('entscheidung'))
+        h.store.append({
+          task: T1,
+          station: 'entschieden',
+          text: 'a',
+          ref: q.id,
+          wahl: { option: 'a', text: 'A' },
+          klick: { quelle: 'browser-ui' },
+        } as never);
+      const ereignisse = (
+        await h.app.inject({ method: 'GET', url: '/api/board/verlauf?form=ereignisse', headers: asUi })
+      ).json().data.ereignisse;
+      const neu = ereignisse.find((e: { frage: string; bilder: unknown[] }) => e.frage === 'Welche Farbe?');
+      expect(neu.stand).toMatchObject({ sha: H40('a') });
+      expect(neu.commit).toBe(H40('a'));
+      expect(neu.bilder[0].stand.extra).toEqual(extra);
+      const altE = ereignisse.find((e: { frage: string }) => e.frage === 'Alt?');
+      expect(altE.stand).toBeNull();
+      expect(altE.commit).toBeNull();
+      expect(altE.bilder[0].stand).toBeNull();
+      const einzel = (
+        await h.app.inject({ method: 'GET', url: `/api/board/ereignis/${neu.ereignis_id}`, headers: asUi })
+      ).json().data;
+      expect(einzel.bilder[0].stand.bild_sha256).toBe(a.hash);
     });
   });
 });

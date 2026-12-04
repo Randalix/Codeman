@@ -185,7 +185,7 @@ const BOARD_TEIL_AT = new Map();
  * A tap on a tile swaps the big picture; `onOpen(list, k)` opens the lightbox for a big picture.
  * `srcOf(id)`: where a copy is served (default: the card `task`'s copies; a milestone has its own).
  */
-function boardTeileEl(task, teile, refs, onOpen, srcOf) {
+function boardTeileEl(task, teile, refs, onOpen, srcOf, opts) {
   const src = srcOf || ((id) => boardUrl(`/api/board/${encodeURIComponent(task)}/kopie/${encodeURIComponent(id)}`));
   const copies = (refs || []).filter((r) => r.art === 'datei' && r.kopie?.id);
   const isVideo = (id) => !!copies.find((r) => r.kopie.id === id)?.kopie.mime.startsWith('video/');
@@ -197,6 +197,8 @@ function boardTeileEl(task, teile, refs, onOpen, srcOf) {
   const big = boardEl('div', 'pb-teil-big');
   const line = boardEl('div', 'pb-teil-line');
   const tiles = boardEl('div', 'pb-teile');
+  // Stand-Sperren S2a: the state of the picture that is shown, under it (`opts.unklar`: a decision, where "Stand unklar" is the old answer).
+  const standBox = boardEl('div', 'pb-teil-stand');
   // 0..n-1 a part, n.. an extra picture, -1 the overview.
   let at = Math.min(BOARD_TEIL_AT.get(key) ?? -1, teile.length + extras.length - 1);
   const thumb = (id) => {
@@ -211,6 +213,7 @@ function boardTeileEl(task, teile, refs, onOpen, srcOf) {
     BOARD_TEIL_AT.set(key, at);
     big.replaceChildren();
     line.replaceChildren();
+    standBox.replaceChildren();
     const t = at >= 0 && at < teile.length ? teile[at] : null;
     const extra = at >= teile.length ? extras[at - teile.length] : null;
     const id = t ? t.bild : extra ? extra.kopie.id : (overview?.kopie.id ?? teile.find((x) => x.bild)?.bild);
@@ -256,6 +259,9 @@ function boardTeileEl(task, teile, refs, onOpen, srcOf) {
       }
       m.src = src(id);
       big.append(m);
+      const shown = copies.find((r) => r.kopie.id === id);
+      const sb = typeof boardBildStandEl === 'function' ? boardBildStandEl(shown, opts) : null;
+      if (sb) standBox.append(sb);
     } else big.append(boardEl('div', 'pb-teil-ohne', t ? `${t.name}: kein Bild` : 'Kein Gesamtbild'));
     if (t || extra) {
       if (t) {
@@ -302,7 +308,7 @@ function boardTeileEl(task, teile, refs, onOpen, srcOf) {
     b.onclick = () => pick(teile.length + k);
     tiles.append(b);
   });
-  wrap.append(big, line, tiles);
+  wrap.append(big, standBox, line, tiles);
   show();
   return wrap;
 }
@@ -1545,7 +1551,12 @@ Object.assign(CodemanApp.prototype, {
     }
     // Check points (board-pruef-ui.js): only read here; Joe judges them in "Für dich".
     if (n.pruefpunkte?.length && this._boardPruefFuer) box.append(this._boardPruefFuer(d, n, { nurLesen: true }));
-    if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit, a.ohneStand));
+    if (typeof boardCommitEl === 'function') box.append(boardCommitEl(a.commit, a.ohneStand, a.stand));
+    // The state of each picture that has one of its own (a sidecar, --stand ...); a request's pictures are held by its own line above.
+    if (typeof boardBilderStandEl === 'function' && !(a.teile && a.teile.length)) {
+      const bs = boardBilderStandEl(n.refs);
+      if (bs) box.append(bs);
+    }
     if (a.technik) box.append(boardEl('p', 'pb-technik', `Technik: ${a.technik}`));
     if (a.uebersteuert?.length)
       box.append(boardEl('p', 'pb-note warn', `⚑ Prüfer übersteuert, beanstandet: ${a.uebersteuert.join(', ')}`));

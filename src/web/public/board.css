@@ -6051,3 +6051,31 @@ button.pb-agent-knopf {
   justify-self: start;
   min-height: 40px;
 }
+
+/* Stand-Sperren S2a: the state under each picture of a decision or request. */
+.pb-bild-stand {
+  margin: 2px 0 6px;
+  font-size: 0.85em;
+}
+.pb-bild-stand p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.pb-bild-stand-zeile.ohne {
+  color: var(--pb-ink-2);
+}
+.pb-bild-stand-zeile.warn {
+  color: var(--pb-warn);
+}
+.pb-bild-stand-name {
+  font-weight: 600;
+}
+.pb-bild-stand-extra {
+  font-size: 0.9em;
+  color: var(--pb-ink-2);
+}
+.pb-bild-stand-pre {
+  margin: 2px 0 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

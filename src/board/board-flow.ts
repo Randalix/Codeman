@@ -199,7 +199,7 @@ export function deriveFlow(entries: readonly BoardEntry[], options: DeriveOption
           wert: e.urteil.wert,
           ...(e.urteil.text ? { text: e.urteil.text } : {}),
           ...(e.klick ? { quelle: e.klick.quelle, ...(e.klick.weg ? { weg: e.klick.weg } : {}) } : {}),
-          stand: standVonAnfrage(req?.anfrage),
+          stand: standVonAnfrage(req?.anfrage, req?.refs),
         };
       continue;
     }

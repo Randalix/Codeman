@@ -1,10 +1,14 @@
 /**
- * @fileoverview The state ("Stand") an approval is about (downstream, Randalix fork; Pflicht-Stand, abnahme-sha-pflicht-plan.md), derived
- * when it is READ and never stored: a Joe click (`abnahme` / `nachbessern`) carries its request's id (`anfrageId`), a check-point verdict
- * (`urteil`) names the request (`ref`), and the request carries `commit` or `ohneStand`. Pure.
+ * @fileoverview The state ("Stand") an approval is about (downstream, Randalix fork; Pflicht-Stand, abnahme-sha-pflicht-plan.md; Stand-Sperren
+ * S2a, stand-sperren-s2-plan-nachtrag-*.md), derived when it is READ and never stored again: a Joe click (`abnahme` / `nachbessern`)
+ * carries its request's id (`anfrageId`), a check-point verdict (`urteil`) names the request (`ref`), and the request carries `commit`,
+ * `ohneStand` or, for pictures of several states, `stand` (made by the server) with the states on its pictures. Also: the one rule that
+ * turns the states of a decision's or request's pictures into the state of the whole (`ereignisStand`). Pure.
  *
- *   { sha, branch, repo, devRef, inDev, geprueftAm }   the commit the agent's own git named
+ *   { sha, branch, repo, devRef, inDev, geprueftAm }   the commit the agent's own git named (a request with `--sha`)
  *   { ohneStand: "<Grund>" }                            a request for something without code
+ *   { mehrere: true, bilder: [...] }                    pictures of SEVERAL states: each picture's own state is in `bilder`
+ *   { ohneStand: { mehrere: true }, bilder: [...] }     pictures without code, with different reasons
  *   null                                                "Stand unklar": an old request, or a click that names no request
  *
  * Nothing is guessed: a click without `anfrageId` (from before the id was recorded) is `null`, never "the request before it".
@@ -13,33 +17,105 @@
  *
  * @module board/board-anfrage-stand
  */
-import type { AnfrageCommit, BoardAnfrage, BoardEntry } from './board-store.js';
+import type { AnfrageCommit, BildStand, BoardAnfrage, BoardEntry, BoardRef, EreignisStand } from './board-store.js';
 
-export type AnfrageStand = AnfrageCommit | { ohneStand: string } | null;
+/** One picture's own state as the exports and the pages show it. */
+export interface BildStandZeile {
+  datei: string;
+  kopie: string | null;
+  stand: BildStand | { ohneStand: string };
+}
 
-/** The state of one request (`anfrage` of its entry). */
-export function standVonAnfrage(a: Pick<BoardAnfrage, 'commit' | 'ohneStand'> | null | undefined): AnfrageStand {
+export type AnfrageStand =
+  | AnfrageCommit
+  | { ohneStand: string }
+  | { mehrere: true; bilder: BildStandZeile[] }
+  | { ohneStand: { mehrere: true }; bilder: BildStandZeile[] }
+  | null;
+
+type DateiRef = Extract<BoardRef, { art: 'datei' }>;
+
+/** The pictures of an entry that carry their own state (or their own "no code"), in the entry's order. */
+export function bilderMitStand(refs: readonly BoardRef[] | undefined): BildStandZeile[] {
+  return (refs ?? [])
+    .filter((r): r is DateiRef => r.art === 'datei' && (!!r.stand || !!r.ohneStand))
+    .map((r) => ({
+      datei: r.pfad.split('/').pop() || r.pfad,
+      kopie: r.kopie?.id ?? null,
+      stand: r.stand ?? { ohneStand: r.ohneStand!.grund },
+    }));
+}
+
+/** The fields that make two states "the same state" (not the picture's own hash or the rest of its sidecar). */
+const gleich = (a: BildStand, b: BildStand): boolean =>
+  a.sha === b.sha &&
+  a.head_sha === b.head_sha &&
+  a.branch === b.branch &&
+  a.repo === b.repo &&
+  a.dirty === b.dirty &&
+  a.patch_sha256 === b.patch_sha256;
+
+/**
+ * The state of a decision or request as a whole, made from its pictures (the server does this; nothing a client says about it counts):
+ * all pictures in the same state = that state (without the picture's own hash and extras); all without code with ONE reason = that reason;
+ * all without code with different reasons = `{ ohneStand: { mehrere: true } }` (a real reason that reads "mehrere" stays a reason, K10);
+ * anything else = `{ mehrere: true }`. Null without any picture that has a state.
+ */
+export function ereignisStand(refs: readonly BoardRef[] | undefined): EreignisStand | null {
+  const bilder = (refs ?? []).filter((r): r is DateiRef => r.art === 'datei' && (!!r.stand || !!r.ohneStand));
+  if (!bilder.length) return null;
+  const mit = bilder.filter((r) => r.stand);
+  const ohne = bilder.filter((r) => !r.stand);
+  if (!ohne.length) {
+    const [erste, ...rest] = mit.map((r) => r.stand!);
+    if (rest.every((x) => gleich(erste, x))) {
+      const { bild_sha256: _b, extra: _e, ...gemeinsam } = erste;
+      return gemeinsam;
+    }
+    return { mehrere: true };
+  }
+  if (!mit.length) {
+    const gruende = new Set(ohne.map((r) => r.ohneStand!.grund));
+    return gruende.size === 1 ? { ohneStand: { grund: [...gruende][0] } } : { ohneStand: { mehrere: true } };
+  }
+  return { mehrere: true };
+}
+
+/** The state of one request (`anfrage` of its entry; `refs` are the entry's pictures). */
+export function standVonAnfrage(
+  a: Pick<BoardAnfrage, 'commit' | 'ohneStand' | 'stand'> | null | undefined,
+  refs?: readonly BoardRef[]
+): AnfrageStand {
   if (a?.commit) {
     const c = a.commit;
     return { sha: c.sha, branch: c.branch, repo: c.repo, devRef: c.devRef, inDev: c.inDev, geprueftAm: c.geprueftAm };
   }
   if (a?.ohneStand?.grund) return { ohneStand: a.ohneStand.grund };
+  const s = a?.stand;
+  if (s && 'mehrere' in s) return { mehrere: true, bilder: bilderMitStand(refs) };
+  if (s && 'ohneStand' in s && 'mehrere' in s.ohneStand)
+    return { ohneStand: { mehrere: true }, bilder: bilderMitStand(refs) };
+  if (s && 'ohneStand' in s && 'grund' in s.ohneStand) return { ohneStand: s.ohneStand.grund };
+  // The one state of all pictures: the picture's own state without its own hash and extras (what `ereignisStand` made of it).
+  if (s && 'sha' in s) return s;
   return null;
 }
 
 /** The state of the request an id names, among the entries of a card; `null` for no id or an id that names no request of the card. */
 export function standZuAnfrageId(
-  entries: readonly Pick<BoardEntry, 'id' | 'station' | 'anfrage'>[],
+  entries: readonly Pick<BoardEntry, 'id' | 'station' | 'anfrage' | 'refs'>[],
   anfrageId: string | undefined | null
 ): AnfrageStand {
   if (!anfrageId) return null;
   const an = entries.find((e) => e.station === 'anfrage' && e.id === anfrageId);
-  return standVonAnfrage(an?.anfrage);
+  return standVonAnfrage(an?.anfrage, an?.refs);
 }
 
-/** The short text of a state for one line: `abc1234`, `kein Code-Stand: <Grund>` or `Stand unklar`. */
+/** The short text of a state for one line: `abc1234`, `kein Code-Stand: <Grund>`, `mehrere Stände` or `Stand unklar`. */
 export function standKurz(s: AnfrageStand): string {
   if (!s) return 'Stand unklar';
-  if ('ohneStand' in s) return `kein Code-Stand: ${s.ohneStand}`;
+  if ('mehrere' in s) return 'mehrere Stände (je Bild)';
+  if ('ohneStand' in s)
+    return typeof s.ohneStand === 'string' ? `kein Code-Stand: ${s.ohneStand}` : 'kein Code-Stand (je Bild)';
   return s.sha.slice(0, 7);
 }
