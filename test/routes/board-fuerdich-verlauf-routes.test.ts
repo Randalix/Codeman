@@ -687,4 +687,234 @@ describe('GET /api/board/verlauf', () => {
     await get('projekt=neon');
     expect(spy.mock.calls.filter((c) => c[0] === TD)).toHaveLength(1);
   });
+
+  // ─── Pflicht-Stand: `stand`, the events (`form=ereignisse`), `seit >=`, `GET /api/board/ereignis/:id` ───
+  const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const commit = { sha: SHA, branch: 'feat/x', repo: 'neon', devRef: 'origin/dev', inDev: true, geprueftAm: at(1) };
+  const ereignisse = (b: any) => b.data.ereignisse as any[];
+  const ereignis = async (id: string) => {
+    const r = await app!.inject({ method: 'GET', url: `/api/board/ereignis/${id}` });
+    return { status: r.statusCode, body: r.json() as any };
+  };
+
+  it('stand: a click carries the state of ITS OWN request, also when a newer request exists; old ones read null', async () => {
+    const a1 = line(T2, 'anfrage', 1, { anfrage: { aenderung: 'Eins', frage: 'Passt eins?', commit } });
+    const a2 = line(T2, 'anfrage', 2, {
+      anfrage: { aenderung: 'Zwei', frage: 'Passt zwei?', ohneStand: { grund: 'Konzeptbild' } },
+    });
+    const a3 = line(T2, 'anfrage', 3, { anfrage: { aenderung: 'Alt', frage: 'Passt alt?' } });
+    const k1 = line(T2, 'abnahme', 4, { autor: null, anfrageId: a1.id, klick: { quelle: 'browser-ui' }, text: 'ok' });
+    const k2 = line(T2, 'nachbessern', 5, {
+      autor: null,
+      anfrageId: a2.id,
+      klick: { quelle: 'browser-ui' },
+      text: 'Nein',
+    });
+    const k3 = line(T2, 'abnahme', 6, { autor: null, anfrageId: a3.id, klick: { quelle: 'browser-ui' }, text: 'ok' });
+    const k4 = line(T2, 'abnahme', 7, { autor: null, klick: { quelle: 'browser-ui' }, text: 'ok' });
+    await boot({ [T2]: [a1, a2, a3, k1, k2, k3, k4] });
+    const r = ereignisse((await get('form=ereignisse')).body);
+    const byId = Object.fromEntries(r.map((e) => [e.ereignis_id, e]));
+    expect(byId[k1.id].stand).toMatchObject({ sha: SHA, branch: 'feat/x' });
+    expect(byId[k1.id].commit).toBe(SHA);
+    expect(byId[k2.id].stand).toEqual({ ohneStand: 'Konzeptbild' });
+    expect(byId[k2.id].commit).toBeNull();
+    expect(byId[k3.id].stand).toBeNull();
+    expect(byId[k4.id].stand).toBeNull();
+    expect(byId[k4.id].anfrage_id).toBeNull();
+    const rows = zeilen((await get('abt=gameplay')).body).filter((z) => z.art !== 'entscheidung');
+    expect(rows.some((z) => z.stand && z.stand.sha === SHA)).toBe(true);
+  });
+
+  it('events: every click, every verdict, every answer; two clicks on one request are two events; a replaced answer gives both', async () => {
+    const an = line(T2, 'anfrage', 1, { anfrage: { aenderung: 'X', frage: 'Passt?', commit } });
+    const k1 = line(T2, 'nachbessern', 2, {
+      autor: null,
+      anfrageId: an.id,
+      klick: { quelle: 'browser-ui', weg: 'domain' },
+      text: 'Eng',
+    });
+    const k2 = line(T2, 'abnahme', 3, { autor: null, anfrageId: an.id, klick: { quelle: 'api' }, text: 'ok' });
+    const u1 = line(T2, 'urteil', 4, {
+      autor: null,
+      ref: an.id,
+      urteil: { punkt: 'p1', wert: 'nachbessern' },
+      klick: { quelle: 'browser-ui' },
+    });
+    const u2 = line(T2, 'urteil', 5, {
+      autor: null,
+      ref: an.id,
+      urteil: { punkt: 'p1', wert: 'ok', text: 'doch' },
+      klick: { quelle: 'browser-ui' },
+    });
+    const q = frage(T1, 1);
+    const a1 = antwort(q, 2, 'a');
+    const a2 = antwort(q, 3, 'b', { aendert: a1.id });
+    await boot({ [T2]: [an, k1, k2, u1, u2], [T1]: [q, a1, a2] });
+    const r = ereignisse((await get('form=ereignisse')).body);
+    expect(r.filter((e) => e.typ === 'nachbessern' || e.typ === 'abnahme')).toHaveLength(2);
+    expect(r.filter((e) => e.typ === 'urteil')).toHaveLength(2);
+    expect(r.filter((e) => e.typ === 'entscheidung')).toHaveLength(2);
+    const e1 = r.find((e) => e.ereignis_id === k1.id);
+    expect(e1).toMatchObject({
+      herkunft: 'browser-ui',
+      klickweg: 'domain',
+      karte: T2,
+      abteilung: 'gameplay',
+      geloescht: false,
+    });
+    expect(r.find((e) => e.ereignis_id === k2.id)).toMatchObject({ herkunft: 'api', klickweg: null });
+    expect(r.find((e) => e.ereignis_id === u2.id).joe_antwort).toEqual({ punkt: 'p1', wert: 'ok', text: 'doch' });
+    expect(r.find((e) => e.ereignis_id === a1.id).ersetzt_durch).toBe(a2.id);
+    expect(r.find((e) => e.ereignis_id === a2.id).ersetzt).toBe(a1.id);
+    // oldest first
+    const zeiten = r.map((e) => e.datum_iso);
+    expect([...zeiten].sort()).toEqual(zeiten);
+    // the export form has no detail extras
+    expect(r[0]).not.toHaveProperty('optionen');
+  });
+
+  it('events of a deleted card stay, marked; art=urteil is only valid for form=ereignisse', async () => {
+    const an = line(TD, 'anfrage', 1, { anfrage: { aenderung: 'x', frage: 'Passt es?' } });
+    await boot({
+      [TD]: [
+        an,
+        line(TD, 'abnahme', 2, { autor: null, anfrageId: an.id, klick: { quelle: 'browser-ui' }, text: 'ok' }),
+        line(TD, 'geloescht', 9, { geloescht: { grund: 'weg' } }),
+      ],
+    });
+    const r = ereignisse((await get('form=ereignisse')).body);
+    expect(r).toHaveLength(1);
+    expect(r[0].geloescht).toBe(true);
+    expect((await get('art=urteil')).status).toBe(400);
+    expect((await get('form=ereignisse&art=urteil')).status).toBe(200);
+    expect((await get('form=unsinn')).status).toBe(400);
+    expect((await get('form=ereignisse&vor=x')).status).toBe(400);
+  });
+
+  it('technik_hex: the first hex run of 7-40 with a letter a-f; digits only is null; never in commit or stand', async () => {
+    const mk = (m: number, technik: string) =>
+      line(T2, 'anfrage', m, { anfrage: { aenderung: 'x', frage: `Passt ${m}?`, technik } });
+    const anfragen = [mk(1, 'Fix in 20261204 gebaut'), mk(2, 'commit a1b2c3d4 im Spiel'), mk(3, 'kein hash hier')];
+    const klicks = anfragen.map((a, i) =>
+      line(T2, 'abnahme', 10 + i, { autor: null, anfrageId: a.id, klick: { quelle: 'browser-ui' }, text: 'ok' })
+    );
+    await boot({ [T2]: [...anfragen, ...klicks] });
+    const r = ereignisse((await get('form=ereignisse')).body);
+    expect(r.map((e) => e.technik_hex)).toEqual([null, 'a1b2c3d4', null]);
+    expect(r.every((e) => e.commit === null && e.stand === null)).toBe(true);
+  });
+
+  it('bilder: with and without a board copy', async () => {
+    const kopie = { id: '9f9f9f9f-1111-4111-8111-111111111111', mime: 'image/png', size: 8 };
+    const an = line(T2, 'anfrage', 1, {
+      anfrage: { aenderung: 'x', frage: 'Passt es?' },
+      refs: [
+        { art: 'datei', host: 'albus', pfad: '/x/a.png', typ: 'image/png', kopie },
+        { art: 'datei', host: 'albus', pfad: '/x/b.png', typ: 'image/png' },
+      ],
+    });
+    await boot({
+      [T2]: [
+        an,
+        line(T2, 'abnahme', 2, { autor: null, anfrageId: an.id, klick: { quelle: 'browser-ui' }, text: 'ok' }),
+      ],
+    });
+    const e = ereignisse((await get('form=ereignisse')).body)[0];
+    expect(e.bilder.map((b: any) => [b.pfad, b.board_kopie])).toEqual([
+      ['/x/a.png', kopie.id],
+      ['/x/b.png', null],
+    ]);
+  });
+
+  it('seit is >= (the event of that very time is included) and invalid is 400; nach pages without gaps over equal times', async () => {
+    const an = line(T2, 'anfrage', 0, { anfrage: { aenderung: 'x', frage: 'Passt es?' } });
+    const klicks = [1, 2, 2, 2, 3].map((m) =>
+      line(T2, 'nachbessern', m, { autor: null, anfrageId: an.id, klick: { quelle: 'browser-ui' }, text: `m${m}` })
+    );
+    await boot({ [T2]: [an, ...klicks] });
+    const alle = ereignisse((await get('form=ereignisse')).body);
+    expect(alle).toHaveLength(5);
+    const ab2 = ereignisse((await get(`form=ereignisse&seit=${encodeURIComponent(at(2))}`)).body);
+    expect(ab2).toHaveLength(4);
+    expect((await get('form=ereignisse&seit=morgen')).status).toBe(400);
+    const seiteRows = (await get(`seit=${encodeURIComponent(at(2))}`)).body;
+    expect(seiteRows.data.zeilen.every((z: any) => Date.parse(z.ts) >= Date.parse(at(2)))).toBe(true);
+    // paging with n=2 over the three equal times
+    const ids: string[] = [];
+    let nach = '';
+    for (let i = 0; i < 10; i++) {
+      const b = (await get(`form=ereignisse&n=2${nach}`)).body;
+      ids.push(...ereignisse(b).map((e) => e.ereignis_id));
+      if (!b.data.weiterNach) break;
+      nach = `&nach=${encodeURIComponent(b.data.weiterNach)}`;
+    }
+    expect(ids).toEqual(alle.map((e) => e.ereignis_id));
+  });
+
+  it('GET /api/board/ereignis/:id: full id or prefix; 404, 409 with candidates, 400 for a short or bad id', async () => {
+    const q = frage(T1, 1, 'Welche Farbe?');
+    const a = antwort(q, 2, 'b');
+    const an = line(T2, 'anfrage', 3, { anfrage: { aenderung: 'x', frage: 'Passt es?', commit } });
+    const k = line(T2, 'abnahme', 4, {
+      id: 'abcd1234-1111-4111-8111-111111111111',
+      autor: null,
+      anfrageId: an.id,
+      klick: { quelle: 'browser-ui', weg: 'lokal' },
+      text: 'ok',
+    });
+    const k2 = line(T2, 'nachbessern', 5, {
+      id: 'abcd1234-2222-4222-8222-222222222222',
+      autor: null,
+      anfrageId: an.id,
+      klick: { quelle: 'browser-ui' },
+      text: 'doch nicht',
+    });
+    await boot({ [T1]: [q, a], [T2]: [an, k, k2] });
+    const voll = await ereignis(a.id);
+    expect(voll.status).toBe(200);
+    expect(voll.body.data).toMatchObject({
+      typ: 'entscheidung',
+      frage: 'Welche Farbe?',
+      zeit: a.ts,
+      quelle: { herkunft: 'browser-ui', klickweg: null },
+    });
+    expect(voll.body.data.optionen).toEqual([
+      { key: 'a', text: 'Blau' },
+      { key: 'b', text: 'Rot' },
+    ]);
+    expect(voll.body.data.joe_antwort).toEqual({ option: 'b', text: 'Rot' });
+    const pre = await ereignis(k.id.slice(0, 10));
+    expect(pre.status).toBe(200);
+    expect(pre.body.data).toMatchObject({ typ: 'abnahme', commit: SHA, aenderung: 'x', quelle: { klickweg: 'lokal' } });
+    expect((await ereignis('deadbeef')).status).toBe(404);
+    expect((await ereignis('abc')).status).toBe(400);
+    expect((await ereignis('zzzzzzzz')).status).toBe(400);
+    // two events share the prefix abcd1234: several hits
+    const mehrere = await ereignis('abcd1234');
+    expect(mehrere.status).toBe(409);
+    expect(mehrere.body.kandidaten.length).toBeGreaterThan(1);
+    expect(mehrere.body.kandidaten[0]).toHaveProperty('karte_titel');
+  });
+
+  it('K1: the export and the id lookup share the remembered result (no second pass over the protocols)', async () => {
+    const q = frage(T1, 1);
+    const a = antwort(q, 2);
+    await boot({ [T1]: [q, a] });
+    await get('form=ereignisse');
+    const bauten = (service as any).verlaufBauten;
+    await get('form=ereignisse&abt=welt');
+    await ereignis(a.id);
+    await get();
+    expect((service as any).verlaufBauten).toBe(bauten);
+  });
+
+  it('read only: the routes write nothing', async () => {
+    const q = frage(T1, 1);
+    await boot({ [T1]: [q, antwort(q, 2)] });
+    const vorher = readFileSync(join(dir, 'projekte', 'neon', 'karten', `${T1}.jsonl`), 'utf8');
+    await get('form=ereignisse');
+    await ereignis(q.id);
+    expect(readFileSync(join(dir, 'projekte', 'neon', 'karten', `${T1}.jsonl`), 'utf8')).toBe(vorher);
+  });
 });

@@ -18,6 +18,7 @@
 import { antwortKette, deriveDecisions } from './board-decisions.js';
 import { istGeloescht } from './board-karte.js';
 import type { BoardEntry, BoardRef, BoardTeil, UrteilWert } from './board-store.js';
+import { standVonAnfrage, type AnfrageStand } from './board-anfrage-stand.js';
 
 export const VERLAUF_ARTEN = ['entscheidung', 'abnahme', 'nachbessern'] as const;
 export type VerlaufArt = (typeof VERLAUF_ARTEN)[number];
@@ -67,6 +68,8 @@ export interface VerlaufZeile {
   grund?: string;
   /** The click or verdicts came over the API, not from the board page. */
   ueberApi?: boolean;
+  /** Request rows (abnahme, nachbessern, verdicts): the state the request hangs on (board-anfrage-stand.ts); null = "Stand unklar". */
+  stand?: AnfrageStand;
   pruefpunkte?: { id: string; text: string; wert: UrteilWert; urteilText?: string }[];
   bilder: VerlaufBilder;
 }
@@ -156,6 +159,7 @@ export function verlaufZeilen(k: VerlaufKarte): VerlaufZeile[] {
         frage: f.frage,
         frageTs: an.ts,
         aenderung: f.aenderung,
+        stand: standVonAnfrage(f),
         ...(klick.station === 'nachbessern' && klick.text.trim() ? { grund: klick.text.trim() } : {}),
         ...(api(klick) ? { ueberApi: true } : {}),
         bilder: bilder(f.teile, an.refs),
@@ -180,6 +184,7 @@ export function verlaufZeilen(k: VerlaufKarte): VerlaufZeile[] {
         frageTs: an.ts,
         urteile: true,
         aenderung: f.aenderung,
+        stand: standVonAnfrage(f),
         ...(liste.some(api) ? { ueberApi: true } : {}),
         pruefpunkte: liste
           .sort((a, b) => a.urteil!.punkt.localeCompare(b.urteil!.punkt, 'en', { numeric: true }))
@@ -208,6 +213,8 @@ export interface VerlaufFilter {
   abt?: string;
   /** Case-insensitive part of a word in question, title, background, options, choice, reason, card title. */
   q?: string;
+  /** Epoch ms: only rows at or after this time (`>=`, K6: a row of the same millisecond is never skipped; the reader removes doubles by `id`). */
+  seit?: number;
 }
 
 const suchtext = (z: VerlaufZeile): string =>
@@ -230,7 +237,11 @@ const suchtext = (z: VerlaufZeile): string =>
 export function filtereVerlauf(zeilen: readonly VerlaufZeile[], f: VerlaufFilter): VerlaufZeile[] {
   const q = f.q?.trim().toLowerCase();
   return zeilen.filter(
-    (z) => (!f.art?.length || f.art.includes(z.art)) && (!f.abt || z.abt === f.abt) && (!q || suchtext(z).includes(q))
+    (z) =>
+      (!f.art?.length || f.art.includes(z.art)) &&
+      (!f.abt || z.abt === f.abt) &&
+      (f.seit === undefined || Date.parse(z.ts) >= f.seit) &&
+      (!q || suchtext(z).includes(q))
   );
 }
 
@@ -255,4 +266,217 @@ export function seiteVerlauf(
   const rest = vor ? sortiert.filter((z) => vergleicheVerlauf(z, vor) > 0) : [...sortiert];
   const zeilen = rest.slice(0, n);
   return { zeilen, weiter: rest.length > n ? cursorVon(zeilen[zeilen.length - 1]) : null };
+}
+
+// ─── The events (Pflicht-Stand, Nachtrag 2 / W1): EVERY Joe event, not the condensed rows of the page ─────────────────────────────────────
+
+export const EREIGNIS_TYPEN = ['entscheidung', 'abnahme', 'nachbessern', 'urteil'] as const;
+export type EreignisTyp = (typeof EREIGNIS_TYPEN)[number];
+
+/**
+ * One Joe event, with the field names of BK's export (abnahme_export.py): a click (`abnahme`, `nachbessern`), a verdict on a check point
+ * (`urteil`) or one answer of a decision's chain (`entscheidung`). Nothing is condensed: two clicks on one request are two events, two
+ * verdicts on one point are two, a replaced answer is two (each names the other in `ersetzt` / `ersetzt_durch`).
+ */
+export interface VerlaufEreignis {
+  karte: string;
+  karte_titel: string;
+  projekt: string;
+  abteilung: string | null;
+  ereignis_id: string;
+  datum_iso: string;
+  typ: EreignisTyp;
+  /** abnahme/nachbessern: Joe's text or reason (else null); urteil: `{ punkt, wert, text? }`; entscheidung: `{ option?, text }`. */
+  joe_antwort: string | { punkt: string; wert: UrteilWert; text?: string } | { option?: string; text: string } | null;
+  /** `browser-ui` (a click on the board page) or `api` (over the API). */
+  herkunft: 'browser-ui' | 'api';
+  /** The way the click came in as stored (`domain` | `lokal`); null for an old line without the field. */
+  klickweg: 'domain' | 'lokal' | null;
+  anfrage_id: string | null;
+  frage: string | null;
+  technik: string | null;
+  /** GUESSED from `technik` (the first hex run of 7-40 characters with at least one letter a-f): no proof, never `commit`, never `stand`. */
+  technik_hex: string | null;
+  /** The full sha of the stored state, else null: NEVER guessed from `technik`. */
+  commit: string | null;
+  stand: AnfrageStand;
+  bilder: { host: string; pfad: string; board_kopie: string | null }[];
+  geloescht: boolean;
+  /** entscheidung: the id of the answer this one replaced / that replaced this one. */
+  ersetzt: string | null;
+  ersetzt_durch: string | null;
+  /** entscheidung: withdrawn AFTER the answer (the note stays with the answer). */
+  zurueckgezogen?: { grund: string; ts: string };
+  // What `board ereignis <id>` adds (not part of the export form):
+  optionen?: { key: string; text: string }[];
+  empfehlung?: string;
+  aenderung?: string;
+}
+
+/** The first run of 7-40 hex characters (word boundaries) of a free text that has at least one letter a-f; else null. A digits-only run (a date, a number) is not a hash. */
+export function technikHex(technik: string | null | undefined): string | null {
+  if (!technik) return null;
+  for (const m of technik.matchAll(/(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])/g))
+    if (/[a-fA-F]/.test(m[0])) return m[0];
+  return null;
+}
+
+const bilderVon = (refs: readonly BoardRef[] | undefined): VerlaufEreignis['bilder'] =>
+  (refs ?? [])
+    .filter((r): r is Extract<BoardRef, { art: 'datei' }> => r.art === 'datei')
+    .map((r) => ({ host: r.host, pfad: r.pfad, board_kopie: r.kopie?.id ?? null }));
+
+/** Every Joe event of one card (unsorted). Pure; reads only the protocol. */
+export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
+  const entries = k.entries;
+  const geloescht = istGeloescht(entries);
+  const basis = (e: BoardEntry) => ({
+    karte: k.task,
+    karte_titel: k.titel,
+    projekt: k.projekt,
+    abteilung: k.abt,
+    ereignis_id: e.id,
+    datum_iso: e.ts,
+    herkunft: (e.klick?.quelle === 'api' ? 'api' : 'browser-ui') as 'api' | 'browser-ui',
+    klickweg: e.klick?.weg ?? null,
+    geloescht,
+  });
+  const anfrageVon = (id: string | undefined | null) =>
+    id ? entries.find((x) => x.station === 'anfrage' && x.id === id && x.anfrage) : undefined;
+  const out: VerlaufEreignis[] = [];
+  const kette = antwortKette(entries);
+  for (const e of entries) {
+    if (e.station === 'entschieden' && e.wahl && kette.has(e.id)) {
+      const q = entries.find((x) => x.station === 'entscheidung' && x.id === e.ref && x.entscheidung);
+      const g = kette.get(e.id)!;
+      const erste = entries.findIndex((x) => x.station === 'entschieden' && x.ref === e.ref && kette.has(x.id));
+      const zurueck = entries.find((x, i) => x.station === 'zurueckgezogen' && x.ref === e.ref && i > erste);
+      out.push({
+        ...basis(e),
+        typ: 'entscheidung',
+        joe_antwort: { ...(e.wahl.option ? { option: e.wahl.option } : {}), text: e.wahl.text },
+        anfrage_id: null,
+        frage: q?.text ?? null,
+        technik: null,
+        technik_hex: null,
+        commit: null,
+        stand: null,
+        bilder: bilderVon(q?.refs),
+        ersetzt: e.aendert ?? null,
+        ersetzt_durch: g.ersetztDurch ?? null,
+        ...(zurueck ? { zurueckgezogen: { grund: zurueck.text, ts: zurueck.ts } } : {}),
+        ...(q?.entscheidung
+          ? {
+              optionen: q.entscheidung.optionen,
+              ...(q.entscheidung.empfehlung ? { empfehlung: q.entscheidung.empfehlung } : {}),
+            }
+          : {}),
+      });
+    } else if (e.station === 'abnahme' || e.station === 'nachbessern') {
+      const an = anfrageVon(e.anfrageId);
+      const stand = standVonAnfrage(an?.anfrage);
+      out.push({
+        ...basis(e),
+        typ: e.station,
+        joe_antwort: e.text.trim() || null,
+        // The click names ITS request: not the newest one. An old click without the id has no request, no state.
+        anfrage_id: e.anfrageId ?? null,
+        frage: an?.anfrage?.frage ?? null,
+        technik: an?.anfrage?.technik ?? null,
+        technik_hex: technikHex(an?.anfrage?.technik),
+        commit: stand && 'sha' in stand ? stand.sha : null,
+        stand,
+        bilder: bilderVon(an?.refs),
+        ersetzt: null,
+        ersetzt_durch: null,
+        ...(an?.anfrage ? { aenderung: an.anfrage.aenderung } : {}),
+      });
+    } else if (e.station === 'urteil' && e.urteil) {
+      const an = anfrageVon(e.ref);
+      const stand = standVonAnfrage(an?.anfrage);
+      out.push({
+        ...basis(e),
+        typ: 'urteil',
+        joe_antwort: { punkt: e.urteil.punkt, wert: e.urteil.wert, ...(e.urteil.text ? { text: e.urteil.text } : {}) },
+        anfrage_id: e.ref ?? null,
+        frage: an?.anfrage?.frage ?? null,
+        technik: an?.anfrage?.technik ?? null,
+        technik_hex: technikHex(an?.anfrage?.technik),
+        commit: stand && 'sha' in stand ? stand.sha : null,
+        stand,
+        bilder: bilderVon(an?.refs),
+        ersetzt: null,
+        ersetzt_durch: null,
+        ...(an?.anfrage ? { aenderung: an.anfrage.aenderung } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/** The export form of an event: the fields of BK's export (plus `projekt`, `ersetzt`, `ersetzt_durch`, `zurueckgezogen`); the detail extras are left out. */
+export function ereignisExport(e: VerlaufEreignis): Omit<VerlaufEreignis, 'optionen' | 'empfehlung' | 'aenderung'> {
+  const { optionen: _o, empfehlung: _e, aenderung: _a, ...rest } = e;
+  return rest;
+}
+
+/** Oldest first; the same time by id: a total order (the export pages upwards). */
+export const vergleicheEreignisse = (
+  a: Pick<VerlaufEreignis, 'datum_iso' | 'ereignis_id'>,
+  b: Pick<VerlaufEreignis, 'datum_iso' | 'ereignis_id'>
+): number =>
+  Date.parse(a.datum_iso) - Date.parse(b.datum_iso) ||
+  (a.ereignis_id < b.ereignis_id ? -1 : a.ereignis_id > b.ereignis_id ? 1 : 0);
+
+export interface EreignisFilter {
+  art?: readonly EreignisTyp[];
+  abt?: string;
+  q?: string;
+  /** Epoch ms: only events at or after this time (`>=`; the reader removes doubles by `ereignis_id`). */
+  seit?: number;
+}
+
+const ereignisText = (e: VerlaufEreignis): string => {
+  const a = e.joe_antwort;
+  return [
+    e.karte_titel,
+    e.frage,
+    e.technik,
+    e.zurueckgezogen?.grund,
+    typeof a === 'string' ? a : a?.text,
+    ...(e.optionen ?? []).map((o) => o.text),
+  ]
+    .filter((x): x is string => typeof x === 'string')
+    .join('\n')
+    .toLowerCase();
+};
+
+export function filtereEreignisse(liste: readonly VerlaufEreignis[], f: EreignisFilter): VerlaufEreignis[] {
+  const q = f.q?.trim().toLowerCase();
+  return liste.filter(
+    (e) =>
+      (!f.art?.length || f.art.includes(e.typ)) &&
+      (!f.abt || e.abteilung === f.abt) &&
+      (f.seit === undefined || Date.parse(e.datum_iso) >= f.seit) &&
+      (!q || ereignisText(e).includes(q))
+  );
+}
+
+/** The page of an ascending list behind the cursor `nach` (STRICTLY after it in the order), at most `n`; `weiter` is the time of the page's last event, `weiterNach` its cursor. */
+export function seiteEreignisse(
+  aufsteigend: readonly VerlaufEreignis[],
+  nach: { ts: string; id: string } | null,
+  n: number
+): { ereignisse: VerlaufEreignis[]; weiter: string | null; weiterNach: string | null } {
+  const rest = nach
+    ? aufsteigend.filter((e) => vergleicheEreignisse({ datum_iso: nach.ts, ereignis_id: nach.id }, e) < 0)
+    : [...aufsteigend];
+  const ereignisse = rest.slice(0, n);
+  const mehr = rest.length > n;
+  const last = ereignisse[ereignisse.length - 1];
+  return {
+    ereignisse,
+    weiter: mehr && last ? last.datum_iso : null,
+    weiterNach: mehr && last ? `${last.datum_iso}|${last.ereignis_id}` : null,
+  };
 }

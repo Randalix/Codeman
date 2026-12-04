@@ -153,9 +153,10 @@ describe('commitZeile', () => {
         /\(vom Agenten geprüft, 2026-12-03 10:41\)$/
       );
   });
-  it('no commit: "ohne Commit"', () => {
-    expect(commitZeile(undefined, 'x')).toBe('ohne Commit');
-    expect(commitZeile(null, 'x')).toBe('ohne Commit');
+  it('no commit: "Stand unklar", or "kein Code-Stand: <Grund>" with ohneStand', () => {
+    expect(commitZeile(undefined, 'x')).toBe('Stand unklar');
+    expect(commitZeile(null, 'x')).toBe('Stand unklar');
+    expect(commitZeile(undefined, 'x', { grund: 'Plan' })).toBe('kein Code-Stand: Plan');
   });
   it('the short sha is 7 characters', () => {
     expect(kurzSha(SHA)).toBe('0123456');

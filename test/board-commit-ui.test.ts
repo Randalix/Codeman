@@ -1,7 +1,7 @@
 /**
  * @fileoverview The commit line at an approval request (C2, board-stand-ui.js `boardCommitEl`, used by the card and "Für dich"):
  * the same words as the server's `commitZeile`, "in dev: ja" never without the time, "nein" marked, the short sha copies the full
- * one, no field = "ohne Commit", text only (no innerHTML).
+ * one, no field = "Stand unklar", text only (no innerHTML).
  */
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
@@ -60,13 +60,19 @@ describe('boardCommitEl', () => {
     b.click();
     expect(writeText).toHaveBeenCalledWith(SHA);
   });
-  it('without the field: "ohne Commit", grey', () => {
+  it('without the field: "Stand unklar", grey', () => {
     const win = boot();
     for (const x of [undefined, null, {}]) {
       const el = win.__el(x);
-      expect(el.textContent).toBe('ohne Commit');
+      expect(el.textContent).toBe('Stand unklar');
       expect(el.classList.contains('ohne')).toBe(true);
     }
+  });
+  it('with ohneStand: "kein Code-Stand: <Grund>", the reason as text only', () => {
+    const win = boot();
+    const el = win.__el(undefined, { grund: 'Konzeptbilder <b>x</b>' });
+    expect(el.textContent).toBe('kein Code-Stand: Konzeptbilder <b>x</b>');
+    expect(el.querySelector('b')).toBeNull();
   });
   it('markup in branch or repo stays text', () => {
     const win = boot();

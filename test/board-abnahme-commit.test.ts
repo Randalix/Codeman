@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentBoardAbnahme, BOARD_EXIT, OHNE_COMMIT_WARNUNG } from '../src/cli-agent-board.js';
+import { agentBoardAbnahme, BOARD_EXIT } from '../src/cli-agent-board.js';
 import { commitStand, refOk, runGit, SHA_RE, type GitRunner } from '../src/board-git.js';
 import type { AgentDeps, RequestOptions } from '../src/cli-agent.js';
 
@@ -168,7 +168,6 @@ describe('abnahme --commit', () => {
       inDev: true,
       geprueftAm: NOW.toISOString(),
     });
-    expect(x.err.join('\n')).not.toContain('ohne --commit');
   });
   it('sha@repo: the repo name is the one given', async () => {
     const x = routed();
@@ -183,23 +182,27 @@ describe('abnahme --commit', () => {
     expect(x.calls).toHaveLength(0);
     expect(x.err.join('\n')).toContain('no such commit');
   });
-  it('--dev without --commit: refused, nothing sent', async () => {
+  it('--dev without --sha/--commit: refused (exit 2), nothing sent', async () => {
     const x = routed();
-    expect(await agentBoardAbnahme(x.d, { ...base, dev: 'origin/dev', git: fakeGit().run })).toBe(BOARD_EXIT.refused);
+    expect(await agentBoardAbnahme(x.d, { ...base, ohneStand: 'Konzept', dev: 'origin/dev', git: fakeGit().run })).toBe(
+      2
+    );
+    expect(await agentBoardAbnahme(x.d, { ...base, dev: 'origin/dev', git: fakeGit().run })).toBe(2);
     expect(x.calls).toHaveLength(0);
   });
-  it('without --commit: goes through, the request has no commit, a yellow warning is printed', async () => {
+  it('Pflicht-Stand: neither --sha/--commit nor --ohne-stand: exit 2, the hint names BOTH ways, nothing is sent or uploaded', async () => {
     const x = routed();
-    expect(await agentBoardAbnahme(x.d, { ...base })).toBe(BOARD_EXIT.ok);
-    expect(anfrageBody(x.calls)).not.toHaveProperty('commit');
-    expect(x.err.join('\n')).toContain(OHNE_COMMIT_WARNUNG);
-    expect(OHNE_COMMIT_WARNUNG).toBe('ohne --commit: die Abnahme hängt an keinem Stand (wird Pflicht)');
+    expect(await agentBoardAbnahme(x.d, { ...base })).toBe(2);
+    expect(x.calls).toHaveLength(0);
+    expect(x.err.join('\n')).toContain('--sha <stand>');
+    expect(x.err.join('\n')).toContain('--ohne-stand "<Grund>"');
+    expect(x.err.join('\n')).toContain('git rev-parse --short HEAD');
   });
-  it('--json without --commit carries the warning as a field', async () => {
+  it('Pflicht-Stand with --json: the refusal is a JSON error and the exit is 2', async () => {
     const x = routed();
     x.d.json = true;
-    await agentBoardAbnahme(x.d, { ...base });
-    expect(JSON.parse(x.out.join('')).warning).toBe('abnahme without --commit');
+    expect(await agentBoardAbnahme(x.d, { ...base })).toBe(2);
+    expect(JSON.parse(x.out.join('')).success).toBe(false);
   });
   it('--vorschau sends the checked commit with the preview', async () => {
     const x = routed();
