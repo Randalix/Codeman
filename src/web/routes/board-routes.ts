@@ -112,6 +112,7 @@ import { StandDienst, bilderEinerWahl } from './board-stand-dienst.js';
 import { StandStore } from '../../board/board-stand-store.js';
 import { registerBoardSpielstandRoutes } from './board-spielstand-routes.js';
 import { pruefeBildStaende, pruefeOptionBilder } from '../../board/board-bild-stand-pruefung.js';
+import { bilderOhneStand } from '../../board/board-anfrage-stand.js';
 import { standPflichtAn } from '../../board/board-stand-pflicht.js';
 import { loadBoardConfig } from '../../board/tw-source.js';
 
@@ -197,34 +198,6 @@ export function darfAufKarte(deps: Pick<BoardRouteDeps, 'store' | 'service'>, ca
   if (deps.service.istKoordinator(card.projekt, from)) return true;
   // The same rule as moving and deleting a card: an area's lead, or the department's own lead.
   return deps.service.istLeitungDerAbteilung(card.projekt, card.abt ?? null, from);
-}
-
-/**
- * Does a decision or request name a picture that has no state? A picture counts when it is a stored copy (a `datei` ref with a copy) with
- * neither its own `stand` nor its own `ohneStand`, and the whole has no state that covers it (`stand`: a decision's or request's own state;
- * for a request also its `commit` / `ohneStand`). Joe's click on such a thing is never refused: it only gets the note `nachpruefung`.
- */
-export function bildOhneStand(
-  refs: readonly import('../../board/board-store.js').BoardRef[] | undefined,
-  gesamt?: { stand?: unknown; commit?: unknown; ohneStand?: unknown } | unknown
-): boolean {
-  const g = (gesamt ?? {}) as {
-    stand?: unknown;
-    commit?: unknown;
-    ohneStand?: unknown;
-    sha?: unknown;
-    mehrere?: unknown;
-  };
-  // A decision passes its own `stand` (the state itself, possibly `{ mehrere }`), a request its `anfrage` object.
-  if (
-    g.sha !== undefined ||
-    g.mehrere !== undefined ||
-    g.ohneStand !== undefined ||
-    g.commit !== undefined ||
-    g.stand !== undefined
-  )
-    return false;
-  return (refs ?? []).some((r) => r.art === 'datei' && !!r.kopie && !r.stand && !r.ohneStand);
 }
 
 export interface BoardRouteDeps {
@@ -1397,7 +1370,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         ...(aendert !== undefined ? { aendert } : {}),
         ort: 'Board (Entscheidung)',
         // N5: a question whose picture has no state (made before it was required) is answered all the same; the click carries a note.
-        ...(bildOhneStand(d.refs, d.stand) ? { nachpruefung: { grund: 'stand-fehlt' as const } } : {}),
+        ...(bilderOhneStand(d.refs).length ? { nachpruefung: { grund: 'stand-fehlt' as const } } : {}),
         klick: {
           quelle: clickOrigin(req),
           weg: klickWeg(req.raw.socket.remoteAddress, req.headers.host),
@@ -2598,7 +2571,7 @@ export function registerBoardRoutes(app: FastifyInstance, ctx0: SessionPort & Ev
         },
         anfrageId: openId,
         // N5: a request whose picture has no state and no commit / reason of the request is decided all the same; the click carries a note.
-        ...(offeneAnfrage && bildOhneStand(offeneAnfrage.refs, offeneAnfrage.anfrage)
+        ...(offeneAnfrage && bilderOhneStand(offeneAnfrage.refs, offeneAnfrage.anfrage).length
           ? { nachpruefung: { grund: 'stand-fehlt' as const } }
           : {}),
         ...(bilder.refs.length ? { refs: bilder.refs } : {}),

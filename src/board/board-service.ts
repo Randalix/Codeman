@@ -14,6 +14,7 @@
 
 import type { BoardEntry, BoardStore } from './board-store.js';
 import { deriveDecisions, gehandeltNach, openDecisions, type BoardEntscheidung } from './board-decisions.js';
+import { mitStandFehlt } from './board-anfrage-stand.js';
 import { deriveProjectMap, latestMilestoneEntry, type MapKarte, type ProjectMap } from './board-map.js';
 import { NO_FLOW_STATION_SET, SLOT_STATION, UUID_RE, helferVon } from './board-store.js';
 import { heuteEintraege, type HeuteEintrag } from './board-heute.js';
@@ -1084,13 +1085,18 @@ export class BoardService {
     const tw = snap.tasks.find((t) => t.uuid === r.task) ?? null;
     const { entries, entwurf } = this.entriesOf(r.task, this.links(snap));
     const card = this.card(r.task, tw, entries, entwurf);
+    const flow = deriveFlow(entries, { now: this.now() });
+    // The page's pictures carry `standFehlt` per copy (worked out here, never stored): a request's by its own commit / reason, a decision's alone.
+    for (const n of flow.nodes) if (n.anfrage && n.refs) n.refs = mitStandFehlt(n.refs, n.anfrage);
     return {
       card,
-      flow: deriveFlow(entries, { now: this.now() }),
+      flow,
       kommentare: deriveComments(entries),
-      entscheidungen: deriveDecisions(entries).map((d) =>
-        d.antwort ? { ...d, gehandelt: gehandeltNach(entries, d.antwort.ts) } : d
-      ),
+      entscheidungen: deriveDecisions(entries).map((d) => ({
+        ...d,
+        refs: mitStandFehlt(d.refs) ?? d.refs,
+        ...(d.antwort ? { gehandelt: gehandeltNach(entries, d.antwort.ts) } : {}),
+      })),
       slots: slotsDesTages(foldSlots(entries), this.now()),
     };
   }

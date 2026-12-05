@@ -18,7 +18,13 @@
 import { antwortKette, deriveDecisions } from './board-decisions.js';
 import { istGeloescht } from './board-karte.js';
 import type { BildStand, BoardEntry, BoardRef, BoardTeil, UrteilWert } from './board-store.js';
-import { standVonAnfrage, type AnfrageStand } from './board-anfrage-stand.js';
+import {
+  bilderOhneStand,
+  mitStandFehlt,
+  standVonAnfrage,
+  type AnfrageDeckung,
+  type AnfrageStand,
+} from './board-anfrage-stand.js';
 
 export const VERLAUF_ARTEN = ['entscheidung', 'abnahme', 'nachbessern'] as const;
 export type VerlaufArt = (typeof VERLAUF_ARTEN)[number];
@@ -29,7 +35,7 @@ export const VERLAUF_Q_MAX = 100;
 /** What a picture of a row needs: the parts and the entry's copies (the same references the card uses; no new picture route). */
 export interface VerlaufBilder {
   teile?: BoardTeil[];
-  refs: Extract<BoardRef, { art: 'datei' }>[];
+  refs: (Extract<BoardRef, { art: 'datei' }> & { standFehlt?: boolean })[];
 }
 
 export interface VerlaufZeile {
@@ -87,9 +93,14 @@ export interface VerlaufKarte {
 const dateien = (refs: readonly BoardRef[] | undefined): VerlaufBilder['refs'] =>
   (refs ?? []).filter((r): r is Extract<BoardRef, { art: 'datei' }> => r.art === 'datei' && !!r.kopie);
 
-const bilder = (teile: BoardTeil[] | undefined, refs: readonly BoardRef[] | undefined): VerlaufBilder => ({
+const bilder = (
+  teile: BoardTeil[] | undefined,
+  refs: readonly BoardRef[] | undefined,
+  anfrage?: AnfrageDeckung
+): VerlaufBilder => ({
   ...(teile?.length ? { teile } : {}),
-  refs: dateien(refs),
+  // Every copy carries `standFehlt` (true/false, worked out now, never stored): the page shows "Stand fehlt" per picture from it.
+  refs: (mitStandFehlt(dateien(refs), anfrage) ?? []) as VerlaufBilder['refs'],
 });
 
 const api = (e: BoardEntry | undefined | null): boolean => e?.klick?.quelle === 'api';
@@ -165,7 +176,7 @@ export function verlaufZeilen(k: VerlaufKarte): VerlaufZeile[] {
         stand: standVonAnfrage(f, an.refs),
         ...(klick.station === 'nachbessern' && klick.text.trim() ? { grund: klick.text.trim() } : {}),
         ...(api(klick) ? { ueberApi: true } : {}),
-        bilder: bilder(f.teile, an.refs),
+        bilder: bilder(f.teile, an.refs, f),
       });
     }
     const urteile = new Map<string, BoardEntry>();
@@ -197,7 +208,7 @@ export function verlaufZeilen(k: VerlaufKarte): VerlaufZeile[] {
             wert: e.urteil!.wert,
             ...(e.urteil!.text ? { urteilText: e.urteil!.text } : {}),
           })),
-        bilder: bilder(f.teile, an.refs),
+        bilder: bilder(f.teile, an.refs, f),
       });
     }
   }
@@ -305,7 +316,14 @@ export interface VerlaufEreignis {
   stand: AnfrageStand;
   /** Nachtrag 5: a picture of this event has no state and nothing covers it (an event from before the state was required): "Stand fehlt". */
   stand_fehlt: boolean;
-  bilder: { host: string; pfad: string; board_kopie: string | null; stand: BildStand | { ohneStand: string } | null }[];
+  /** `stand_fehlt: true` only on the picture that has no state and that nothing covers (Stand fehlt je Bild); the field is absent otherwise. */
+  bilder: {
+    host: string;
+    pfad: string;
+    board_kopie: string | null;
+    stand: BildStand | { ohneStand: string } | null;
+    stand_fehlt?: true;
+  }[];
   geloescht: boolean;
   /** entscheidung: the id of the answer this one replaced / that replaced this one. */
   ersetzt: string | null;
@@ -323,9 +341,12 @@ export interface VerlaufEreignis {
 /** The full sha of a state that names one commit (a picture's or a request's); else null. NEVER taken from free text. */
 const sidecarSha = (s: AnfrageStand): string | null => (s && 'sha' in s ? s.sha : null);
 
-/** A stored picture has no state of its own and the event's state (`stand`) does not cover it: "Stand fehlt" (Nachtrag 5, K13). */
-const fehltStand = (refs: readonly BoardRef[] | undefined, stand: AnfrageStand): boolean =>
-  stand === null && (refs ?? []).some((r) => r.art === 'datei' && !!r.kopie && !r.stand && !r.ohneStand);
+/**
+ * Some stored picture of the event has no state of its own and its request does not cover it: "Stand fehlt" (Nachtrag 5, K13; per picture since
+ * the eighth Gang). The ONE rule is `bilderOhneStand`; a decision has no request state, so `anfrage` is left out for it.
+ */
+const fehltStand = (refs: readonly BoardRef[] | undefined, anfrage?: AnfrageDeckung): boolean =>
+  bilderOhneStand(refs, anfrage).length > 0;
 
 /** The first run of 7-40 hex characters (word boundaries) of a free text that has at least one letter a-f; else null. A digits-only run (a date, a number) is not a hash. */
 export function technikHex(technik: string | null | undefined): string | null {
@@ -335,8 +356,9 @@ export function technikHex(technik: string | null | undefined): string | null {
   return null;
 }
 
-const bilderVon = (refs: readonly BoardRef[] | undefined): VerlaufEreignis['bilder'] =>
-  (refs ?? [])
+const bilderVon = (refs: readonly BoardRef[] | undefined, anfrage?: AnfrageDeckung): VerlaufEreignis['bilder'] => {
+  const fehlt = new Set(bilderOhneStand(refs, anfrage));
+  return (refs ?? [])
     .filter((r): r is Extract<BoardRef, { art: 'datei' }> => r.art === 'datei')
     .map((r) => ({
       host: r.host,
@@ -344,7 +366,9 @@ const bilderVon = (refs: readonly BoardRef[] | undefined): VerlaufEreignis['bild
       board_kopie: r.kopie?.id ?? null,
       // The picture's own state, unchanged (`extra` included); an old picture has none ("Stand unklar": null, nothing is guessed).
       stand: r.stand ?? (r.ohneStand ? { ohneStand: r.ohneStand.grund } : null),
+      ...(r.kopie && fehlt.has(r.kopie.id) ? { stand_fehlt: true as const } : {}),
     }));
+};
 
 /** Every Joe event of one card (unsorted). Pure; reads only the protocol. */
 export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
@@ -383,7 +407,7 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         // The state of the decision's pictures as a whole (made by the server); null for an old decision or one without a picture.
         commit: sidecarSha(standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs)),
         stand: standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs),
-        stand_fehlt: fehltStand(q?.refs, standVonAnfrage({ stand: q?.entscheidung?.stand }, q?.refs)),
+        stand_fehlt: fehltStand(q?.refs),
         bilder: bilderVon(q?.refs),
         ersetzt: e.aendert ?? null,
         ersetzt_durch: g.ersetztDurch ?? null,
@@ -410,8 +434,8 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         technik_hex: technikHex(an?.anfrage?.technik),
         commit: sidecarSha(stand),
         stand,
-        stand_fehlt: fehltStand(an?.refs, stand),
-        bilder: bilderVon(an?.refs),
+        stand_fehlt: fehltStand(an?.refs, an?.anfrage),
+        bilder: bilderVon(an?.refs, an?.anfrage),
         ersetzt: null,
         ersetzt_durch: null,
         ...(an?.anfrage ? { aenderung: an.anfrage.aenderung } : {}),
@@ -429,8 +453,8 @@ export function verlaufEreignisse(k: VerlaufKarte): VerlaufEreignis[] {
         technik_hex: technikHex(an?.anfrage?.technik),
         commit: sidecarSha(stand),
         stand,
-        stand_fehlt: fehltStand(an?.refs, stand),
-        bilder: bilderVon(an?.refs),
+        stand_fehlt: fehltStand(an?.refs, an?.anfrage),
+        bilder: bilderVon(an?.refs, an?.anfrage),
         ersetzt: null,
         ersetzt_durch: null,
         ...(an?.anfrage ? { aenderung: an.anfrage.aenderung } : {}),

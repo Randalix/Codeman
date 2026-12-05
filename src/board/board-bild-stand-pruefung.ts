@@ -14,7 +14,7 @@
  *
  * @module board/board-bild-stand-pruefung
  */
-import { ereignisStand } from './board-anfrage-stand.js';
+import { bilderOhneStand, ereignisStand } from './board-anfrage-stand.js';
 import { normalizeRef, type AnfrageCommit, type BoardRef, type EreignisStand } from './board-store.js';
 
 export type DateiRef = Extract<BoardRef, { art: 'datei' }>;
@@ -46,10 +46,14 @@ export function pruefeBildStaende(o: {
     refs.push(n);
   }
   const bilder = refs.filter((r): r is DateiRef => r.art === 'datei');
+  // Which pictures the request itself covers: the ONE rule of board-anfrage-stand.ts (a `commit` covers only when no picture has its own state, K15).
+  const ungedeckt = new Set(bilderOhneStand(refs, { commit: o.commit, ohneStand: o.ohneStand }));
   for (const b of bilder) {
     const eigen = !!b.stand || !!b.ohneStand;
     const global = !!o.commit || !!o.ohneStand;
-    if (!eigen && !global && o.pflicht !== false) return { error: `${o.pflichtFehler} (Bild: ${name(b)})` };
+    // A picture without a stored copy is not counted by the rule (as before): the request's own commit / reason covers it.
+    const fehlt = b.kopie ? ungedeckt.has(b.kopie.id) : !global;
+    if (!eigen && fehlt && o.pflicht !== false) return { error: `${o.pflichtFehler} (Bild: ${name(b)})` };
     if (b.stand && o.commit && !b.stand.sha.startsWith(o.commit.sha) && !o.commit.sha.startsWith(b.stand.sha))
       return {
         error: `${o.verb}: the commit (${o.commit.sha.slice(0, 7)}) and the state of picture ${name(b)} (${b.stand.sha.slice(0, 7)}) contradict each other`,

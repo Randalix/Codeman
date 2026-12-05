@@ -81,6 +81,44 @@ export function ereignisStand(refs: readonly BoardRef[] | undefined): EreignisSt
   return { mehrere: true };
 }
 
+/** What of a request covers its pictures as a whole: its own `commit` (`--sha`) or its own `ohneStand` (the agent said "no code" for all). */
+export type AnfrageDeckung = { commit?: unknown; ohneStand?: { grund?: string } | unknown } | null | undefined;
+
+/**
+ * The ONE rule "which picture has no state and nothing covers it" (Stand fehlt je Bild; stand-fehlt-je-bild-plan.md, Nachtrag 1 W1/K15):
+ * the copy ids of the pictures that are stored copies (a `datei` ref with a copy) with neither their own `stand` nor their own `ohneStand`
+ * and that the REQUEST does not cover. Covered only by what the request itself says:
+ *   - `anfrage.ohneStand` covers every such picture ("no code" for the whole request, an act of the agent);
+ *   - `anfrage.commit` covers them ONLY when NO picture of the request has its own `stand`: since Fix S2a-1 a real `--sha` gives each picture its
+ *     own state (quelle git), so a commit next to a picture with its own state was made from the OTHER pictures and covers nothing (old
+ *     Gang-2 data, a commit and no picture state, stays covered).
+ * A state made from the pictures (`stand` of the decision or request) never covers. A decision has no request state (`anfrage` left out).
+ */
+export function bilderOhneStand(refs: readonly BoardRef[] | undefined, anfrage?: AnfrageDeckung): string[] {
+  const alle = (refs ?? []).filter((r): r is DateiRef => r.art === 'datei');
+  const offen = alle.filter((r) => !!r.kopie && !r.stand && !r.ohneStand);
+  if (!offen.length) return [];
+  const a = (anfrage ?? {}) as { commit?: unknown; ohneStand?: unknown };
+  if (a.ohneStand) return [];
+  if (a.commit && !alle.some((r) => !!r.stand)) return [];
+  return offen.map((r) => r.kopie!.id);
+}
+
+/**
+ * The refs as a PAGE gets them: every `datei` ref with a copy carries `standFehlt` (true or false, by `bilderOhneStand`), worked out on delivery and
+ * never stored (a copy of the ref; the stored one is not touched). "No field" then only means an old server (the page falls back to its own rule).
+ */
+export function mitStandFehlt<T extends BoardRef>(
+  refs: readonly T[] | undefined,
+  anfrage?: AnfrageDeckung
+): (T | (T & { standFehlt: boolean }))[] | undefined {
+  if (!refs) return undefined;
+  const fehlt = new Set(bilderOhneStand(refs, anfrage));
+  return refs.map((r) =>
+    r.art === 'datei' && (r as DateiRef).kopie ? { ...r, standFehlt: fehlt.has((r as DateiRef).kopie!.id) } : r
+  );
+}
+
 /** The state of one request (`anfrage` of its entry; `refs` are the entry's pictures). */
 export function standVonAnfrage(
   a: Pick<BoardAnfrage, 'commit' | 'ohneStand' | 'stand'> | null | undefined,

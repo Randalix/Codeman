@@ -268,7 +268,10 @@ function boardBildExtraEl(extra) {
  * K13); nothing is guessed. An event WITHOUT a picture keeps "Stand unklar". Text only.
  */
 function boardBildStandEl(ref, opts) {
-  if (!ref || (!(ref.stand || ref.ohneStand) && !(opts && opts.fehlt))) return null;
+  // "Stand fehlt" comes from the server per picture (`ref.standFehlt`, true or false, worked out on delivery: Stand fehlt je Bild). Only a ref that
+  // has no such field (an older server, or a ref the server did not mark) falls back to the caller's own `opts.fehlt`.
+  const fehlt = ref && typeof ref.standFehlt === 'boolean' ? ref.standFehlt : !!(opts && opts.fehlt);
+  if (!ref || (!(ref.stand || ref.ohneStand) && !fehlt)) return null;
   const box = boardEl('div', 'pb-bild-stand');
   if (ref.stand) {
     const warn = ref.stand.dirty !== false;

@@ -912,7 +912,9 @@ export async function agentBoardAbnahme(deps: AgentDeps, o: BoardAbnahmeOptions)
   // The request's own `commit`: the one the agent's git gave for --sha (as ever), else the one state all pictures share (from the sidecars).
   if (o.ohneStand === undefined) {
     if (st.globalCommit) commit = st.globalCommit;
-    else {
+    // Stand fehlt je Bild (a): a request makes NO `commit` from the OTHER pictures while a picture has no state of its own (switch stand_pflicht off):
+    // the server then sees that picture as "Stand fehlt" instead of covered by a commit that says nothing about it.
+    else if (files.every((f) => st.angaben.has(f))) {
       const es = gemeinsamerStand(o.host ?? hostname(), st.angaben);
       // A request's own `commit` has the narrower limits of the `--sha` way (branch 120, repo 80); a longer sidecar name makes NO commit, the server
       // then forms `anfrage.stand` from the pictures and the display is the same (Fix S2a-1, W2).
@@ -4012,7 +4014,7 @@ interface EreignisRow {
   stand: unknown;
   /** A picture of the event has no state and nothing covers it: "Stand fehlt" (Nachtrag 5). */
   stand_fehlt?: boolean;
-  bilder?: { host: string; pfad: string; board_kopie: string | null; stand: unknown }[];
+  bilder?: { host: string; pfad: string; board_kopie: string | null; stand: unknown; stand_fehlt?: boolean }[];
   geloescht: boolean;
   ersetzt: string | null;
   ersetzt_durch: string | null;
@@ -4196,10 +4198,12 @@ export async function agentBoardEreignis(deps: AgentDeps, id: string): Promise<n
   // The state of the whole, and the state of each picture (Stand-Sperren S2a); an old event or one without a picture says "Stand unklar".
   if (e.typ !== 'entscheidung' || (e.bilder ?? []).length)
     out(deps, `Stand:    ${t(e.stand_fehlt ? 'Stand fehlt' : standText(e.stand))}`);
+  // "Stand fehlt" per picture, from `bilder[i].stand_fehlt`. An older server has no such field: then the event's own flag decides for every picture as before.
+  const jeBild = (e.bilder ?? []).some((x) => x.stand_fehlt === true);
   for (const b of e.bilder ?? [])
     out(
       deps,
-      `Bild:     ${t(b.pfad.split('/').pop() || b.pfad)} – ${t(bildStandZeile(b.stand, e.stand_fehlt === true))}`
+      `Bild:     ${t(b.pfad.split('/').pop() || b.pfad)} – ${t(bildStandZeile(b.stand, b.stand_fehlt === true || (!jeBild && e.stand_fehlt === true)))}`
     );
   return BOARD_EXIT.ok;
 }
