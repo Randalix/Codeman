@@ -1087,6 +1087,8 @@ export class BoardService {
     const card = this.card(r.task, tw, entries, entwurf);
     const flow = deriveFlow(entries, { now: this.now() });
     // The page's pictures carry `standFehlt` per copy (worked out here, never stored): a request's by its own commit / reason, a decision's alone.
+    // `deriveFlow` builds fresh node objects on every call (board-flow.ts: `refs: e.refs` in a new literal), and `mitStandFehlt` returns copies of the
+    // refs: replacing `n.refs` here never touches a stored entry (K19).
     for (const n of flow.nodes) if (n.anfrage && n.refs) n.refs = mitStandFehlt(n.refs, n.anfrage);
     return {
       card,
