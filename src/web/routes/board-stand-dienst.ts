@@ -24,6 +24,7 @@ import {
   faelligkeiten,
   gewaehltFuer,
   leiteSpielstand,
+  standMeldungVon,
   offenZeile,
   standPayload,
   standZeile,
@@ -31,6 +32,7 @@ import {
   weichtZeile,
   type Faellig,
   type SpielAnzeige,
+  type StandMeldung,
   type StandPayload,
   type StandTyp,
   type Wahl,
@@ -411,10 +413,17 @@ export class StandDienst {
     return m;
   }
 
-  spielstandKarte(): Map<string, { gewaehlt: boolean | null; anzeige: SpielAnzeige | null }> {
-    const m = new Map<string, { gewaehlt: boolean | null; anzeige: SpielAnzeige | null }>();
+  spielstandKarte(): Map<
+    string,
+    { gewaehlt: boolean | null; anzeige: SpielAnzeige | null; standMeldung: StandMeldung }
+  > {
+    const m = new Map<string, { gewaehlt: boolean | null; anzeige: SpielAnzeige | null; standMeldung: StandMeldung }>();
     for (const x of this.alle())
-      m.set(`${x.wahl.ereignis}|${x.wahl.kopie}`, { gewaehlt: x.wahl.payload.gewaehlt, anzeige: x.anzeige });
+      m.set(`${x.wahl.ereignis}|${x.wahl.kopie}`, {
+        gewaehlt: x.wahl.payload.gewaehlt,
+        anzeige: x.anzeige,
+        standMeldung: standMeldungVon(x.wahl),
+      });
     return m;
   }
 

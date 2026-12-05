@@ -43,7 +43,10 @@ const einzeln = (v: unknown): string | null | undefined =>
   v === undefined ? undefined : typeof v === 'string' ? v : null;
 
 /** The state of the pick of one picture of an event (S4), by `ereignis|kopie`. */
-export type SpielstandSicht = (() => Map<string, { gewaehlt: boolean | null; anzeige: unknown }>) & {
+export type SpielstandSicht = (() => Map<
+  string,
+  { gewaehlt: boolean | null; anzeige: unknown; standMeldung?: { ok: boolean; grund?: string; seit: string } }
+>) & {
   /** Events whose click came over the API: `stand_meldung` { ok: false, grund: 'ueber-api' } (the list of checks finds them). */
   vermerke?: () => Map<string, { ok: false; grund: string }>;
 };
@@ -61,7 +64,12 @@ function mitSpielstand<T extends { ereignis_id: string; bilder: { board_kopie: s
     const s = b.board_kopie ? karte.get(`${e.ereignis_id}|${b.board_kopie}`) : undefined;
     if (!s) return b;
     geaendert = true;
-    return { ...b, spielstand: { gewaehlt: s.gewaehlt, ...(s.anzeige ? { zustand: s.anzeige } : {}) } };
+    // `stand_meldung` (per picture): did the line of the mark reach a mailbox; the list of checks reads it (Plan N1 F2). Not the same as "markiert".
+    return {
+      ...b,
+      spielstand: { gewaehlt: s.gewaehlt, ...(s.anzeige ? { zustand: s.anzeige } : {}) },
+      ...(s.standMeldung ? { stand_meldung: s.standMeldung } : {}),
+    };
   });
   const mitBildern = geaendert ? { ...e, bilder } : e;
   return meldung ? { ...mitBildern, stand_meldung: meldung } : mitBildern;

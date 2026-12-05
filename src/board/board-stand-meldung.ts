@@ -306,6 +306,8 @@ export interface Wahl {
   /** The first send (it recorded the pick) and the newest one. */
   ersteSendung: GesendetZeile;
   letzteSendung: GesendetZeile;
+  /** Every send of the pick, oldest first (the first one recorded the pick). */
+  sendungen: GesendetZeile[];
   /** Sends that really went into a mailbox. */
   versendet: number;
   spielstaende: SpielstandZeile[];
@@ -330,12 +332,14 @@ export function wahlenVon(zeilen: readonly StandZeileAlle[]): Wahl[] {
         ...(z.projekt ? { projekt: z.projekt } : {}),
         ersteSendung: z,
         letzteSendung: z,
+        sendungen: [z],
         versendet: z.ok ? 1 : 0,
         spielstaende: [],
         gemeldet: [],
       });
     } else {
       w.letzteSendung = z;
+      w.sendungen.push(z);
       if (z.ok) w.versendet++;
     }
   }
@@ -347,6 +351,29 @@ export function wahlenVon(zeilen: readonly StandZeileAlle[]): Wahl[] {
     else w.gemeldet.push(z);
   }
   return [...map.values()];
+}
+
+/** What the history export says of the mark of ONE picture (`bilder[i].stand_meldung`): did the line go into a mailbox. NOT the same as "markiert". */
+export interface StandMeldung {
+  ok: boolean;
+  /** Only `ok: false`: why (no recipient, the mailbox, a line too large). */
+  grund?: string;
+  /** `ok: false`: the time of the first failure of the series that still goes on; `ok: true`: the time of the first success of the current run (ISO, with zone). */
+  seit: string;
+}
+
+/**
+ * The current state of the mark of a pick, from its sends: the newest send decides (`ok: false` only while no later send succeeded); `seit` is the start of the run
+ * of equal results the newest send belongs to, so it does not move with every repeat.
+ */
+export function standMeldungVon(w: Pick<Wahl, 'sendungen'>): StandMeldung {
+  const s = w.sendungen;
+  const letzte = s[s.length - 1];
+  let i = s.length - 1;
+  while (i > 0 && s[i - 1].ok === letzte.ok) i--;
+  return letzte.ok
+    ? { ok: true, seit: s[i].ts }
+    : { ok: false, ...(letzte.grund ? { grund: letzte.grund } : {}), seit: s[i].ts };
 }
 
 export type SpielZustand =

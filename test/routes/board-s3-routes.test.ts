@@ -1227,4 +1227,132 @@ describe("S3: Joe's click marks for good (cards)", () => {
       expect(payloads()[0].gewaehlt).toBeNull();
     });
   });
+
+  describe('review (Fix S3/S4-2): `bilder[i].stand_meldung` when the mark did not arrive (Plan N1 F2)', () => {
+    const vor = (ms: number) => vi.setSystemTime(Date.parse('2026-12-04T10:00:00Z') + ms);
+    const ereignisse = async () => {
+      const v = await app.inject({ method: 'GET', url: '/api/board/verlauf?form=ereignisse', headers: asUi });
+      return v.json().data.ereignisse as {
+        ereignis_id: string;
+        stand_meldung?: unknown;
+        bilder: { board_kopie: string; stand_meldung?: any; spielstand?: any }[];
+      }[];
+    };
+    const wahl = async (n: string, extra: Record<string, unknown> = {}) => {
+      const a = await hoch(n);
+      const id = await entscheidung([ref(a, { stand: sidecar(n) })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+        ...extra,
+      });
+      const r = await antwort(id, { option: 'a' });
+      await dienst.idle();
+      return { a, klick: r.json().data.id as string };
+    };
+    const bildVon = async (klick: string, kopie: string) =>
+      (await ereignisse()).find((e) => e.ereignis_id === klick)!.bilder.find((b) => b.board_kopie === kopie)!;
+
+    it('no recipient: `{ ok: false, grund, seit }` at the picture', async () => {
+      cfg.c = { projekte: { neon: { name: 'Neon' } } } as never;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { a, klick } = await wahl('a');
+      const sm = (await bildVon(klick, a.kopie.id)).stand_meldung;
+      expect(sm).toMatchObject({
+        ok: false,
+        grund: expect.stringMatching(/kein Empfänger/),
+        seit: '2026-12-04T10:00:00.000Z',
+      });
+      warn.mockRestore();
+    });
+    it('a full mailbox: `ok: false` with the reason of the mailbox', async () => {
+      for (let i = 0; i < 200; i++) agentInbox.post(PLAT, null, `voll ${i}`);
+      const { a, klick } = await wahl('a');
+      expect((await bildVon(klick, a.kopie.id)).stand_meldung).toMatchObject({
+        ok: false,
+        grund: expect.stringMatching(/Postfach/),
+      });
+    });
+    it('a line too large (also without extra): `ok: false` with "Zeile zu gross" (the failing send as the store holds it)', async () => {
+      const { a, klick } = await wahl('a');
+      stand.append(taskScope(T1), {
+        art: 'stand-gesendet',
+        ereignis: klick,
+        kopie: a.kopie.id,
+        ok: false,
+        an: PLAT,
+        grund: 'Zeile zu gross (20000 Byte, höchstens 16384)',
+      });
+      expect((await bildVon(klick, a.kopie.id)).stand_meldung).toMatchObject({
+        ok: false,
+        grund: expect.stringMatching(/^Zeile zu gross/),
+      });
+    });
+    it('a later success: `{ ok: true, seit }` with the time of that success; `seit` of a failure stays at the first one while it goes on', async () => {
+      for (let i = 0; i < 200; i++) agentInbox.post(PLAT, null, `voll ${i}`);
+      const { a, klick } = await wahl('a');
+      vor(STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      const noch = (await bildVon(klick, a.kopie.id)).stand_meldung;
+      expect(noch).toMatchObject({ ok: false, seit: '2026-12-04T10:00:00.000Z' }); // the second failure does not move it
+      agentInbox.resetForTests();
+      vor(2 * STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      const sm = (await bildVon(klick, a.kopie.id)).stand_meldung;
+      expect(sm).toEqual({
+        ok: true,
+        seit: new Date(Date.parse('2026-12-04T10:00:00Z') + 2 * STAND_WIEDERHOLUNG_MS).toISOString(),
+      });
+      expect(sm.grund).toBeUndefined();
+    });
+    it('a delivered line: `ok: true` from the click on, `seit` stays at the first success when repeated', async () => {
+      const { a, klick } = await wahl('a');
+      expect((await bildVon(klick, a.kopie.id)).stand_meldung).toEqual({ ok: true, seit: '2026-12-04T10:00:00.000Z' });
+      vor(STAND_WIEDERHOLUNG_MS);
+      await dienst.tick();
+      expect((await bildVon(klick, a.kopie.id)).stand_meldung).toEqual({ ok: true, seit: '2026-12-04T10:00:00.000Z' });
+    });
+    it('two pictures, one delivered and one not: each picture says its own', async () => {
+      const a = await hoch('a');
+      const b = await hoch('b');
+      for (let i = 0; i < 199; i++) agentInbox.post(PLAT, null, `voll ${i}`); // room for exactly one line
+      const id = await entscheidung([ref(a, { stand: sidecar('a') }), ref(b, { stand: sidecar('b') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id, b.kopie.id] }, OPT[1]],
+      });
+      const r = await antwort(id, { option: 'a' });
+      await dienst.idle();
+      const e = (await ereignisse()).find((x) => x.ereignis_id === r.json().data.id)!;
+      const sm = Object.fromEntries(e.bilder.map((x) => [x.board_kopie, x.stand_meldung.ok]));
+      expect(Object.values(sm).sort()).toEqual([false, true]);
+    });
+    it('"ueber-api" stays event-wide, with no field at the pictures; an event whose pictures have no state has no field at all', async () => {
+      const a = await hoch('a');
+      const id = await entscheidung([ref(a, { stand: sidecar('a') })], {
+        optionen: [{ key: 'a', text: 'Blau', bilder: [a.kopie.id] }, OPT[1]],
+      });
+      const r = await app.inject({
+        method: 'POST',
+        url: `/api/board/entscheidung/${id}/antwort`,
+        headers: { 'user-agent': 'curl/8' },
+        payload: { option: 'a' },
+      });
+      await dienst.idle();
+      const e = (await ereignisse()).find((x) => x.ereignis_id === r.json().data.id)!;
+      expect(e.stand_meldung).toEqual({ ok: false, grund: 'ueber-api' });
+      expect(e.bilder.every((x) => x.stand_meldung === undefined)).toBe(true);
+      schalter.an = false;
+      const b = await hoch('b');
+      const id2 = await entscheidung([ref(b)], { ohneOption: [b.kopie.id] });
+      const r2 = await antwort(id2, { option: 'a' });
+      await dienst.idle();
+      const e2 = (await ereignisse()).find((x) => x.ereignis_id === r2.json().data.id)!;
+      expect(e2.stand_meldung).toBeUndefined();
+      expect(e2.bilder.every((x) => x.stand_meldung === undefined && x.spielstand === undefined)).toBe(true);
+    });
+    it('`ereignis/<id>` carries the same field; `markiert` is another thing (the line reached the mailbox, the mark is still outstanding)', async () => {
+      const { a, klick } = await wahl('a');
+      const einzel = await app.inject({ method: 'GET', url: `/api/board/ereignis/${klick}`, headers: asUi });
+      const b = einzel.json().data.bilder.find((x: { board_kopie: string }) => x.board_kopie === a.kopie.id);
+      expect(b.stand_meldung.ok).toBe(true);
+      expect(b.spielstand.zustand.markierung).toBe('ausstehend');
+    });
+  });
 });
