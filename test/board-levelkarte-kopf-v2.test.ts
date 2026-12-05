@@ -157,6 +157,86 @@ describe('v1: read as it always was, no new note (N8, N9, K25)', () => {
   });
 });
 
+describe('v1/v2 border: the KEY `dev_sha` decides (Prüfer note), the same deletions as the old head test', () => {
+  it('v1: `dev_sha` there but of a wrong type, or null: the file STAYS v1 (never quietly v2), `dev_sha` is left out and named as always, no new note', () => {
+    for (const w of ['x', 7, null, 'A'.repeat(40)]) {
+      const d = p({ ...V1(), dev_sha: w });
+      expect(d.v, String(w)).toBe(1);
+      expect(d.ungueltig).toEqual(['dev_sha']);
+      expect(d.kopf.dev_sha).toBeUndefined();
+      expect(d.fehlendKopf).toEqual([]);
+      expect(d.kopfHinweise).toEqual([]);
+      const el = kopf({ ...V1(), dev_sha: w });
+      expect(el.querySelector('.pb-lk-feld-fehlt')).toBeNull();
+      expect(zeilen(el).join('\n')).not.toContain('Werkzeug');
+    }
+  });
+  it('v2 with exactly the old deletions (karte, dauer_s, dev_sha) on a v2 fixture: "Feld karte fehlt" and "Feld dauer_s fehlt" stand, NO note about dev_sha, never "undefined"', () => {
+    const roh = V2();
+    delete roh.dauer_s;
+    delete roh.dev_sha;
+    delete roh.karte;
+    const el = kopf(roh);
+    const fehlt = [...el.querySelectorAll('.pb-lk-feld-fehlt')].map((e) => e.textContent);
+    expect(fehlt).toContain('Feld karte fehlt');
+    expect(fehlt).toContain('Feld dauer_s fehlt');
+    expect(fehlt.join('\n')).not.toContain('dev_sha');
+    expect(el.textContent).not.toContain('undefined');
+    expect(el.textContent).not.toContain('dev_sha');
+    // the whole head line, word for word: no ", Stand", the date of the file, and the new tool/data lines under it
+    expect(el.querySelector('.pb-lk-choreo-zeile')!.textContent).toBe('Choreografie L07, erzeugt 2026-12-05 09:30:00');
+    expect(el.querySelector('.pb-lk-choreo-zeile')!.textContent).not.toContain(', Stand');
+  });
+  it('an undefined `dev_sha` (no key) is v2', () => {
+    expect(choreoVersion({ ...V2(), dev_sha: undefined })).toBe(2);
+  });
+});
+
+describe('`levelkarte_transform` is only checked: a text (one line, at most 300 characters), never opened, never shown, never used to place anything (w1: the field list rules)', () => {
+  it('a path as text is fine and is not kept; an object, a list, a number, two lines or 301 characters is a wrong type: left out and named', () => {
+    expect(p(mit({ levelkarte_transform: '/etc/passwd' })).ungueltig).toEqual([]);
+    expect(p(mit({ levelkarte_transform: '/etc/passwd' })).kopf).not.toHaveProperty('levelkarte_transform');
+    for (const w of [{}, { pfad: 'x' }, ['x'], 7, 'a\nb', 'x'.repeat(301), '']) {
+      const d = p(mit({ levelkarte_transform: w }));
+      expect(d.ungueltig, JSON.stringify(w)).toEqual(['levelkarte_transform']);
+      expect(d.fehlendKopf).toEqual([]);
+    }
+    expect(p(mit({ levelkarte_transform: 'x'.repeat(300) })).ungueltig).toEqual([]);
+  });
+  it('the path is never opened: the checking module imports no file module, and no other file of the board names the field (nothing can read it)', () => {
+    const root = join(__dirname, '..', 'src');
+    const choreo = readFileSync(join(root, 'board', 'board-levelkarte-choreo.ts'), 'utf8');
+    expect(choreo).not.toMatch(/from 'node:(fs|path|child_process)/);
+    for (const f of [
+      'board/board-levelkarte.ts',
+      'web/routes/board-levelkarte-routes.ts',
+      'web/public/board-levelkarte-ui.js',
+      'web/public/board-levelseite-ui.js',
+    ])
+      expect(readFileSync(join(root, f), 'utf8'), f).not.toContain('levelkarte_transform');
+  });
+  it('through the route: a path that points anywhere is neither opened nor shown (the answer does not contain it)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lk-transform-'));
+    try {
+      cpSync(new URL('./fixtures/levelkarten/', import.meta.url).pathname, root, { recursive: true });
+      cpSync(join(root, 'L07', 'L07.png'), join(root, 'L07', 'L07_choreo.png'));
+      writeFileSync(
+        join(root, 'L07', 'L07_choreo.json'),
+        JSON.stringify(mit({ levelkarte_transform: '../../../../etc/passwd' }))
+      );
+      const app = Fastify();
+      registerBoardLevelkarteRoutes(app, { levelkarten: () => root });
+      await app.ready();
+      const r = await app.inject({ method: 'GET', url: '/api/board/levelkarte/L07/ebene/choreo' });
+      expect(r.statusCode).toBe(200);
+      expect(r.body).not.toContain('etc/passwd');
+      await app.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('v2: the new head (N8 §1, N9)', () => {
   it('every field of the list: read as given, nothing missing, nothing wrong, no note', () => {
     const d = p(V2());

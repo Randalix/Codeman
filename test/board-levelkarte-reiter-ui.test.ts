@@ -262,16 +262,13 @@ describe('the choreography tab: strip, head, figures', () => {
   it('a missing head field is missing from the line and named in grey ("Feld dauer_s fehlt"); never "undefined"', () => {
     const roh = ROH() as any;
     delete roh.dauer_s;
-    delete roh.dev_sha;
     delete roh.karte;
     const b = bau(laufSt(), choreoSt({ choreo: pruefeChoreo(roh) }));
     b.tab('choreo').click();
-    expect(b.q('.pb-lk-choreo-zeile').textContent).toBe('Choreografie L07, erzeugt 2026-12-04 09:30:00');
-    expect(b.qa('.pb-lk-feld-fehlt').map((e) => e.textContent)).toEqual([
-      'Feld karte fehlt',
-      'Feld dauer_s fehlt',
-      'Feld dev_sha fehlt',
-    ]);
+    expect(b.q('.pb-lk-choreo-zeile').textContent).toBe(
+      'Choreografie L07, erzeugt 2026-12-04 09:30:00, Stand aaaaaaaaa'
+    );
+    expect(b.qa('.pb-lk-feld-fehlt').map((e) => e.textContent)).toEqual(['Feld karte fehlt', 'Feld dauer_s fehlt']);
     expect(text(b)).not.toContain('undefined');
     expect(b.q('.pb-lk-feld-fehlt').classList.contains('pb-note')).toBe(true);
   });
