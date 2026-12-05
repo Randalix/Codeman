@@ -1,5 +1,5 @@
 /**
- * @fileoverview Choreo head v2 rollback proof AT THE READER OF f06bae255 (GEPRUEFT_AB of this Gang: the S3/S4 tip; code and page read from git at run time, skipped with the reason
+ * @fileoverview Choreo head v2 rollback proof AT THE READER OF 2a9310a06 (GEPRUEFT_AB of this Gang: the S3/S4 tip; code and page read from git at run time, skipped with the reason
  * when the commit is not in the checkout). A v2 file (no `dev_sha`, the new fields, a legend entry of type G and one without colour) is shown by that older reader WITHOUT an error: the
  * new fields fall away, the older reader shows its own notes ("Feld dev_sha fehlt", the entries it does not know as unreadable) and nothing says "undefined". That is a fact, not an error.
  * The new reader reads the old reader's files (a v1 file) as it always did.
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { pruefeChoreo as pruefeNeu } from '../src/board/board-levelkarte-choreo.js';
 
-const LIVE = 'f06bae255';
+const LIVE = '2a9310a06';
 const hat = (() => {
   try {
     execFileSync('git', ['cat-file', '-e', `${LIVE}^{commit}`], { stdio: 'ignore' });
