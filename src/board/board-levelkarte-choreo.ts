@@ -34,18 +34,20 @@ export const LEGENDE_ARTEN = [
   'linie_quelle',
 ] as const;
 export const LEGENDE_SYMBOLE = ['linie', 'kreis', 'rechteck', 'pfeil', 'gestrichelt', 'quadrat'] as const;
-export const ABSCHNITT_TYPEN = ['U', 'E', 'B', 'V', 'R', 'P', '?'] as const;
+/** G: the pattern G "Gegenverkehr-Welle" (Nachtrag 8 §2, Feldliste Fassung 2); it also makes `kennzahlen.muster.G` valid (K27). */
+export const ABSCHNITT_TYPEN = ['U', 'E', 'B', 'V', 'R', 'G', 'P', '?'] as const;
 
 export interface LegendeEintrag {
   art: (typeof LEGENDE_ARTEN)[number];
-  farbe: string;
+  /** `null`: the entry shows its text and no colour symbol, without a note (Nachtrag 8 §2). */
+  farbe: string | null;
   text: string;
   symbol: (typeof LEGENDE_SYMBOLE)[number] | null;
   typ: (typeof ABSCHNITT_TYPEN)[number] | null;
   von: number | null;
   bis: number | null;
   einheit: string | null;
-  farbe_bis?: string;
+  farbe_bis?: string | null;
 }
 
 export interface ChoreoKopf {
@@ -53,7 +55,17 @@ export interface ChoreoKopf {
   karte?: string;
   erzeugt?: string;
   dauer_s?: number;
+  /** Only a file of the FORM BEFORE the rebuild (v1) has it: the tool's sha; a new file (v2) has the fields below instead. */
   dev_sha?: string;
+  /** v2 (Nachtrag 8, 9): 40 hex or null (null = git unknown). */
+  werkzeug_sha?: string | null;
+  werkzeug_branch?: string | null;
+  /** The merge base of the TOOL checkout with origin/dev; says nothing about the data when `daten_ausserhalb_repo` is true. */
+  daten_dev_sha?: string | null;
+  daten_gleich_dev?: boolean | null;
+  /** Uncommitted changes in the TOOL checkout only. */
+  schmutzig?: boolean;
+  daten_ausserhalb_repo?: boolean;
   veraltet?: boolean;
   input_sha_gespeichert?: string;
   input_sha_berechnet?: string;
@@ -101,7 +113,16 @@ export interface ChoreoLegende {
 }
 
 export interface ChoreoDaten {
+  /**
+   * The form of the file, decided in ONE place (`choreoVersion`): 1 = a file WITH `dev_sha` (before the rebuild: read as it always was, no new notes), 2 = a file
+   * without it (the new form: every missing field is named, none stays quiet).
+   */
+  v: 1 | 2;
   kopf: ChoreoKopf;
+  /** The fields of the head that are not in the file at all ("Feld <name> fehlt", grey); v1 only the five it always had. `null` is not missing. */
+  fehlendKopf: string[];
+  /** Grey notes of the head that are no missing field: `dateien` names another file, `daten_gleich_dev` contradicts `daten_ausserhalb_repo`. */
+  kopfHinweise: string[];
   werte: ChoreoWerte;
   /** Unknown fields of `kennzahlen` as `[key, text]` (the value as short JSON text), never swallowed. */
   weitere: [string, string][];
@@ -162,8 +183,7 @@ function pruefeLegende(raw: unknown, vorhanden: boolean): ChoreoLegende {
     const gut =
       r &&
       (LEGENDE_ARTEN as readonly unknown[]).includes(r.art) &&
-      typeof r.farbe === 'string' &&
-      HEX6.test(r.farbe) &&
+      (r.farbe === null || (typeof r.farbe === 'string' && HEX6.test(r.farbe))) &&
       typeof r.text === 'string' &&
       r.text.length <= 200 &&
       !STEUER_RE.test(r.text) &&
@@ -172,32 +192,74 @@ function pruefeLegende(raw: unknown, vorhanden: boolean): ChoreoLegende {
       (von === null || (typeof von === 'number' && Number.isFinite(von))) &&
       (bis === null || (typeof bis === 'number' && Number.isFinite(bis))) &&
       (einheit === null || text(einheit, 20)) &&
-      (r.farbe_bis === undefined || (typeof r.farbe_bis === 'string' && HEX6.test(r.farbe_bis)));
+      (r.farbe_bis === undefined ||
+        r.farbe_bis === null ||
+        (typeof r.farbe_bis === 'string' && HEX6.test(r.farbe_bis)));
     if (!gut || !r) {
       ungueltig.push(i + 1);
       return;
     }
     eintraege.push({
       art: r.art as LegendeEintrag['art'],
-      farbe: r.farbe as string,
+      farbe: r.farbe as string | null,
       text: r.text as string,
       symbol: symbol as LegendeEintrag['symbol'],
       typ: typ as LegendeEintrag['typ'],
       von: von as number | null,
       bis: bis as number | null,
       einheit: einheit as string | null,
-      ...(r.farbe_bis !== undefined ? { farbe_bis: r.farbe_bis as string } : {}),
+      ...(r.farbe_bis !== undefined ? { farbe_bis: r.farbe_bis as string | null } : {}),
     });
   });
   if (raw.length === 0) return { z: 'leer', eintraege: [], ungueltig: [], mehr: 0 };
   return { z: 'ok', eintraege, ungueltig, mehr: Math.max(0, raw.length - MAX_LEGENDE_EINTRAEGE) };
 }
 
-/** The checked content of a choreography JSON; `null` when it is not an object at all. */
-export function pruefeChoreo(raw: unknown): ChoreoDaten | null {
+/**
+ * THE one place that tells the two forms apart: a file WITH `dev_sha` is the form before the rebuild (v1), a file without it is the new one (v2).
+ * Nothing else in the code looks for `dev_sha` to decide this.
+ */
+export function choreoVersion(raw: Record<string, unknown>): 1 | 2 {
+  return Object.hasOwn(raw, 'dev_sha') && raw.dev_sha !== undefined ? 1 : 2;
+}
+
+/** The fields a v2 file must have, in the order of the field list (Fassung 2); a field that is not in the file is named ("Feld <name> fehlt"). `kennzahlen` is named by `fehlend`. */
+export const CHOREO_PFLICHT_V2 = [
+  'level',
+  'karte',
+  'werkzeug_sha',
+  'werkzeug_branch',
+  'daten_dev_sha',
+  'daten_gleich_dev',
+  'schmutzig',
+  'daten_ausserhalb_repo',
+  'input_sha_gespeichert',
+  'input_sha_berechnet',
+  'export',
+  'dateien',
+  'levelkarte_transform',
+  'bild_px',
+  'hinweise',
+  'veraltet',
+  'legende',
+  'linie_quelle',
+  'autos',
+  'abschnitte',
+  'erzeugt',
+  'dauer_s',
+] as const;
+/** What a v1 file always named when missing (unchanged). */
+const CHOREO_PFLICHT_V1 = ['level', 'karte', 'erzeugt', 'dauer_s', 'dev_sha'] as const;
+
+/**
+ * The checked content of a choreography JSON; `null` when it is not an object at all. `ebenenName` / `bandName` are the FIXED names the board reads next to
+ * the map (`L07_choreo.png`, `L07_choreo_band.png`): a `dateien` entry that names another file only gets a note, the board never follows a path of the file.
+ */
+export function pruefeChoreo(raw: unknown, fest?: { ebene?: string; band?: string }): ChoreoDaten | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const has = (k: string) => Object.hasOwn(r, k) && r[k] !== undefined;
+  const v = choreoVersion(r);
   const ungueltig: string[] = [];
   const kopf: ChoreoKopf = {};
   const setze = <K extends keyof ChoreoKopf>(k: K, ok: boolean) => {
@@ -215,6 +277,18 @@ export function pruefeChoreo(raw: unknown): ChoreoDaten | null {
   );
   setze('dauer_s', zahl(r.dauer_s));
   setze('dev_sha', typeof r.dev_sha === 'string' && /^[0-9a-f]{40}$/.test(r.dev_sha));
+  // The head of the new form (Nachtrag 8, 9): only a v2 file is read for it (a v1 file is read as it always was); `null` is a value ("git unknown"), never a missing field.
+  if (v === 2) {
+    const hex40 = (x: unknown) => x === null || (typeof x === 'string' && /^[0-9a-f]{40}$/.test(x));
+    const boolNull = (x: unknown) => x === null || typeof x === 'boolean';
+    setze('werkzeug_sha', hex40(r.werkzeug_sha));
+    setze('werkzeug_branch', r.werkzeug_branch === null || text(r.werkzeug_branch, 200));
+    setze('daten_dev_sha', hex40(r.daten_dev_sha));
+    setze('daten_gleich_dev', boolNull(r.daten_gleich_dev));
+    setze('schmutzig', typeof r.schmutzig === 'boolean');
+    // Only a bool: null is a wrong type here (the note says so), the display then does not claim where the data lie (K38).
+    setze('daten_ausserhalb_repo', typeof r.daten_ausserhalb_repo === 'boolean');
+  }
   setze('veraltet', typeof r.veraltet === 'boolean');
   setze(
     'input_sha_gespeichert',
@@ -277,8 +351,41 @@ export function pruefeChoreo(raw: unknown): ChoreoDaten | null {
       }
     }
   }
+  // Checked, never shown or used (Auftrag K25): `export` is one short line; `levelkarte_transform` is a path as text (the board takes its OWN transform file for
+  // the placement, never this); `dateien` is an object whose `ebene` / `band` are compared with the FIXED names (a different one only gets a note).
+  const kopfHinweise: string[] = [];
+  const einZeil = (x: unknown, max: number) =>
+    typeof x === 'string' && x.length > 0 && x.length <= max && !STEUER_RE.test(x);
+  if (v === 2 && has('export') && !einZeil(r.export, 200)) ungueltig.push('export');
+  if (v === 2 && has('levelkarte_transform') && !einZeil(r.levelkarte_transform, 300))
+    ungueltig.push('levelkarte_transform');
+  if (v === 2 && has('dateien')) {
+    const d = r.dateien as Record<string, unknown> | null;
+    if (!d || typeof d !== 'object' || Array.isArray(d) || !['ebene', 'bild', 'band'].every((n) => einZeil(d[n], 300)))
+      ungueltig.push('dateien');
+    else {
+      for (const [n, festName] of [
+        ['ebene', fest?.ebene],
+        ['band', fest?.band],
+      ] as const)
+        if (festName && d[n] !== festName)
+          kopfHinweise.push(`dateien nennt ${String(d[n]).slice(0, 120)}, das Board liest ${festName}`);
+    }
+  }
+  if (
+    v === 2 &&
+    r.daten_ausserhalb_repo === true &&
+    has('daten_gleich_dev') &&
+    r.daten_gleich_dev !== null &&
+    typeof r.daten_gleich_dev === 'boolean'
+  )
+    kopfHinweise.push('daten_gleich_dev widerspricht daten_ausserhalb_repo');
+  const fehlendKopf = (v === 1 ? CHOREO_PFLICHT_V1 : CHOREO_PFLICHT_V2).filter((f) => !has(f));
   // `autos` and `abschnitte` (announced data lists) are NOT read; only that they are there is noted (K23).
   return {
+    v,
+    fehlendKopf: [...fehlendKopf],
+    kopfHinweise,
     kopf,
     werte,
     weitere,

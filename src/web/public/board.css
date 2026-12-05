@@ -6162,3 +6162,9 @@ button.pb-agent-knopf {
   color: var(--pb-bad);
   font-weight: 600;
 }
+
+/* Choreo head v2 (Levelkarte N8, N9): the tool and the data lines. */
+.pb-lk-warn {
+  color: var(--pb-warn);
+  font-weight: 600;
+}

@@ -235,7 +235,7 @@ export function registerBoardLevelkarteRoutes(app: FastifyInstance, deps: Levelk
     }
     // `choreo`: its own schema (head, figures, legend: board-levelkarte-choreo.ts); the answer carries it as `choreo`, `kennzahlen` stays null.
     if (w.ebene === 'choreo') {
-      const c = pruefeChoreo(raw);
+      const c = pruefeChoreo(raw, { ebene: `${lv}_choreo.png`, band: `${lv}_choreo_band.png` });
       if (!c) return reply.code(422).send({ error: 'kennzahlen ungueltig', ...basis });
       return {
         lv,

@@ -614,6 +614,11 @@ function boardLkSymbolEl(e) {
 function boardLkLegendeZeile(e) {
   const li = boardEl('li', `pb-lk-leg-zeile pb-lk-leg-${String(e.art).replace(/_/g, '-')}`);
   li.dataset.art = e.art;
+  // `farbe: null` (Nachtrag 8 §2): the entry shows its text and no colour symbol, without a note.
+  if (e.farbe === null) {
+    li.append(boardEl('span', 'pb-lk-leg-text', e.text));
+    return li;
+  }
   if (e.art === 'linie_tempo' && e.farbe_bis) {
     const balken = boardEl('span', 'pb-lk-leg-balken');
     balken.style.background = `linear-gradient(to right, ${e.farbe}, ${e.farbe_bis})`;
@@ -741,9 +746,11 @@ function boardLkChoreoKopf(choreo, lv) {
   if (k.erzeugt)
     teile.push(`erzeugt ${k.erzeugt}${typeof k.dauer_s === 'number' ? ` (${boardLkZahl(k.dauer_s)} s)` : ''}`);
   else if (typeof k.dauer_s === 'number') teile.push(`(${boardLkZahl(k.dauer_s)} s)`);
+  // Only a file of the form before the rebuild (v1) has `dev_sha`: it reads as it always did.
   if (k.dev_sha) teile.push(`Stand ${String(k.dev_sha).slice(0, 9)}`);
   if (teile.length) zeile += `, ${teile.join(', ')}`;
   box.append(boardEl('p', 'pb-lk-choreo-zeile', zeile));
+  if (choreo?.v === 2) boardLkWerkzeugDaten(box, k);
   if (k.veraltet === true) {
     const sh = [];
     if (k.input_sha_gespeichert) sh.push(`gespeichert ${k.input_sha_gespeichert}`);
@@ -764,10 +771,56 @@ function boardLkChoreoKopf(choreo, lv) {
         `Linie: ${k.linie_quelle.datei} (Eingabe ${String(k.linie_quelle.input_sha).slice(0, 12)})`
       )
     );
-  for (const f of ['level', 'karte', 'erzeugt', 'dauer_s', 'dev_sha'])
-    if (k[f] === undefined && !(choreo?.ungueltig ?? []).includes(f))
-      box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-feld-fehlt', `Feld ${f} fehlt`));
+  // The server names the missing fields (v1: the five it always named; v2: the whole field list); an older answer without the list: the five.
+  const fehlt = Array.isArray(choreo?.fehlendKopf)
+    ? choreo.fehlendKopf
+    : ['level', 'karte', 'erzeugt', 'dauer_s', 'dev_sha'].filter(
+        (f) => k[f] === undefined && !(choreo?.ungueltig ?? []).includes(f)
+      );
+  for (const f of fehlt) box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-feld-fehlt', `Feld ${f} fehlt`));
+  for (const t of choreo?.kopfHinweise ?? [])
+    box.append(boardEl('p', 'pb-note pb-lk-band-klein pb-lk-kopf-hinweis', t));
   return box;
+}
+
+/**
+ * The lines of the new head (v2, Nachtrag 8, 9, K26, K38): the TOOL ("Werkzeug <sha9> (<branch>)", "Werkzeug: git unbekannt", "Werkzeug schmutzig" in red) and the DATA. Where
+ * the data lie outside the repo, grey text and NO sha of the data (`daten_dev_sha` is then the tool's merge base); in the repo "Daten <sha9>" and "gleich dev: ja / nein
+ * (warning colour) / unbekannt"; without a usable `daten_ausserhalb_repo` the sha stands with "(ob im Repo: unklar)" and "gleich dev: unbekannt", never like "in the repo".
+ */
+function boardLkWerkzeugDaten(box, k) {
+  const k9 = (x) => String(x).slice(0, 9);
+  if (k.werkzeug_sha === null) box.append(boardEl('p', 'pb-lk-werkzeug', 'Werkzeug: git unbekannt'));
+  else if (typeof k.werkzeug_sha === 'string')
+    box.append(
+      boardEl(
+        'p',
+        'pb-lk-werkzeug',
+        `Werkzeug ${k9(k.werkzeug_sha)}${k.werkzeug_branch ? ` (${k.werkzeug_branch})` : ''}`
+      )
+    );
+  if (k.schmutzig === true) box.append(boardEl('p', 'pb-lk-rot pb-lk-werkzeug-schmutzig', 'Werkzeug schmutzig'));
+  if (k.daten_ausserhalb_repo === true) {
+    box.append(
+      boardEl(
+        'p',
+        'pb-note pb-lk-band-klein pb-lk-daten-aussen',
+        'Daten außerhalb des Repos (kein git-Stand der Daten)'
+      )
+    );
+    return;
+  }
+  const bekannt = k.daten_ausserhalb_repo === false;
+  let daten = null;
+  if (k.daten_dev_sha === null) daten = 'Daten: git unbekannt';
+  else if (typeof k.daten_dev_sha === 'string') daten = `Daten ${k9(k.daten_dev_sha)}`;
+  if (daten === null && bekannt) return;
+  const p = boardEl('p', 'pb-lk-daten');
+  const gleich = bekannt ? k.daten_gleich_dev : null;
+  const gleichText = gleich === true ? 'ja' : gleich === false ? 'nein' : 'unbekannt';
+  p.append(document.createTextNode(`${daten ?? 'Daten'}${bekannt ? '' : ' (ob im Repo: unklar)'} · gleich dev: `));
+  p.append(boardEl('span', gleich === false ? 'pb-lk-warn' : 'pb-lk-gleich', gleichText));
+  box.append(p);
 }
 
 /** The figures of the choreography as definition lists in groups; unknown fields of `kennzahlen` raw under "weitere". Text only. */
@@ -844,16 +897,20 @@ function boardLkChoreoKennzahlen(choreo) {
   if (w.muster === null) gruppe('Muster', [['Typ', '–']]);
   else if (w.muster) {
     const zeilen = [];
-    for (const typ of ['U', 'E', 'B', 'V', 'R', 'P', '?']) {
+    for (const typ of ['U', 'E', 'B', 'V', 'R', 'G', 'P', '?']) {
       if (!Number.isInteger(w.muster[typ])) continue;
       const t = boardLkTypInfo(choreo, typ);
       const span = boardEl('span', 'pb-lk-muster');
+      // An entry with `farbe: null` has no colour symbol (Nachtrag 8 §2).
       const farbe = boardEl('span', 'pb-lk-leg-farbe');
       farbe.style.background = t?.farbe ?? '#c8c8c8';
-      span.append(
-        farbe,
-        document.createTextNode(`${typ}${t?.text ? ` ${t.text}` : ''}: ${boardLkDe(w.muster[typ], 0)}`)
-      );
+      if (t && t.farbe === null)
+        span.append(document.createTextNode(`${typ}${t?.text ? ` ${t.text}` : ''}: ${boardLkDe(w.muster[typ], 0)}`));
+      else
+        span.append(
+          farbe,
+          document.createTextNode(`${typ}${t?.text ? ` ${t.text}` : ''}: ${boardLkDe(w.muster[typ], 0)}`)
+        );
       zeilen.push(['', span]);
     }
     gruppe(
