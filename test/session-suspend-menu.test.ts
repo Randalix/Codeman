@@ -50,8 +50,10 @@ function menuFor(session: Session | undefined, api?: (path: string) => unknown) 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('suspend/resume in the row ⋯ menu', () => {
-  it('offers "Suspend session" for a running claude session, before "Close session"', () => {
-    expect(menuFor({ mode: 'claude' }).labels).toEqual(['Session options', 'Suspend session', 'Close session']);
+  it('offers "Suspend session" for every suspendable CLI, before "Close session"', () => {
+    for (const mode of ['claude', 'antigravity', 'pi', 'opencode']) {
+      expect(menuFor({ mode }).labels).toEqual(['Session options', 'Suspend session', 'Close session']);
+    }
   });
 
   it('offers "Wake session" for a suspended session', () => {
@@ -63,7 +65,7 @@ describe('suspend/resume in the row ⋯ menu', () => {
   });
 
   it('offers nothing for other CLIs or an unknown session (the server would refuse them)', () => {
-    for (const mode of ['opencode', 'codex', 'shell', 'pi']) {
+    for (const mode of ['codex', 'shell', 'gemini']) {
       expect(menuFor({ mode }).labels).toEqual(['Session options', 'Close session']);
     }
     expect(menuFor(undefined).labels).toEqual(['Session options', 'Close session']);

@@ -453,6 +453,19 @@ const capabilitiesSchema = z
         'blockedLines has nothing to bound without a blockedLine'
       )
       .optional(),
+    // Suspend/resume support: a tracked conversation id (claude) or the CLI's own
+    // continue flag for its most recent conversation in the working directory.
+    suspend: z
+      .object({
+        mode: z.enum(['tracked-id', 'continue']),
+        continueFlag: z.string().min(1).max(32).regex(/^\S+$/).optional(),
+      })
+      .strict()
+      .refine(
+        (v) => v.mode !== 'continue' || (typeof v.continueFlag === 'string' && v.continueFlag.length > 0),
+        'suspend.continueFlag is required when suspend.mode is "continue"'
+      )
+      .optional(),
     model: z
       .object({ source: z.enum(['flag', 'claude-settings-file', 'none']), param: z.string().optional() })
       .strict(),

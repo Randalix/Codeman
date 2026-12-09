@@ -2339,7 +2339,7 @@
                   <div class="set-row" data-search="auto suspend idle sessions memory ram free stop claude timeout">
                     <div class="set-row-text">
                       <span class="set-row-label">Auto-suspend idle sessions <span class="set-scope">synced</span></span>
-                      <span class="set-row-desc">Suspends a local Claude session that has sat idle for the time below, so its CLI stops holding memory. The session stays on the board, greyed out, and typing into it brings the same conversation back. Never while it works, runs background work or waits on a dialog. Owned SSH sessions are suspended too, but a sleeping host is never woken for this and an unreachable host is left alone for 15 minutes; other sessions (non-owned SSH, docker, adopted) are left alone. Off by default.</span>
+                      <span class="set-row-desc">Suspends an idle local Claude — or antigravity, pi or opencode — session, so its CLI stops holding memory. The session stays on the board, greyed out, and typing into it brings the same conversation back. Never while it works, runs background work or waits on a dialog; antigravity, pi and opencode only when no other session of the same CLI shares their working directory. Owned SSH sessions are suspended too, but a sleeping host is never woken for this and an unreachable host is left alone for 15 minutes; other sessions (non-owned SSH, docker, adopted) are left alone. Off by default.</span>
                     </div>
                     <label class="switch switch-sm"><input type="checkbox" id="appSettingsAutoSuspend"><span class="slider"></span></label>
                   </div>

@@ -227,6 +227,43 @@ describe('AutoSuspendService', () => {
     expect(h.calls).toEqual(['hp1', 'other', 'local', 'hp1', 'hp2', 'hp3']);
   });
 
+  it('suspends an idle remote antigravity or pi session with a live pane', async () => {
+    for (const mode of ['antigravity', 'pi'] as const) {
+      const h = harness();
+      const s = h.add(mode);
+      s.mode = mode;
+      s.remote = { hostId: 'hufflepuff', owned: true };
+      h.advance(61 * MIN);
+      expect(await h.service.tick()).toEqual([mode]);
+      expect(h.calls).toEqual([mode]);
+      expect(h.logs.some((l) => l.includes('suspended after 60 min idle'))).toBe(true);
+    }
+  });
+
+  it('a sibling-in-cwd refusal on a remote session sets no host backoff', async () => {
+    const h = harness({
+      suspendResult: (s) =>
+        s.id === 'agy1'
+          ? { ok: false, reason: 'sibling-in-cwd', message: 'another antigravity session shares this cwd' }
+          : null,
+    });
+    const first = h.add('agy1');
+    first.mode = 'antigravity';
+    first.remote = { hostId: 'hufflepuff', owned: true };
+    const second = h.add('agy2');
+    second.mode = 'antigravity';
+    second.remote = { hostId: 'hufflepuff', owned: true };
+    h.advance(61 * MIN);
+    // agy1 sits beside a sibling, agy2 on the same host is suspended in the same tick.
+    expect(await h.service.tick()).toEqual(['agy2']);
+    expect(h.calls).toEqual(['agy1', 'agy2']);
+    // The refused session is tried again after the plain retry time and then suspends.
+    h.setSuspendResult(null);
+    h.advance(AUTO_SUSPEND_RETRY_MS);
+    expect(await h.service.tick()).toEqual(['agy1']);
+    expect(h.calls).toEqual(['agy1', 'agy2', 'agy1']);
+  });
+
   it('a screen refusal on a remote session sets no host backoff', async () => {
     const h = harness({
       suspendResult: (s) => (s.id === 'r1' ? { ok: false, reason: 'dialog-open', message: 'dialog' } : null),

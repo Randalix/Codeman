@@ -480,6 +480,20 @@ export interface CliCapabilities {
     composerCompletionSigils?: string;
   };
   /**
+   * Whether and how this CLI supports session suspend/resume (stop the CLI while idle,
+   * keep the dead pane on the board, and resume the same conversation on next input).
+   *
+   * - `'tracked-id'`: Codeman tracks the conversation id (`claudeSessionId`, pinned via
+   *   `--resume <id> || --session-id <id>`). Safe even with sibling sessions in the same cwd.
+   * - `'continue'`: The CLI resumes its most recent conversation in the working directory via
+   *   `continueFlag` (e.g. `-c`). Only allowed when no other session of the same mode shares
+   *   the same `(hostId, workingDir)` (enforced by `SessionSuspendRegistry` as `'sibling-in-cwd'`).
+   */
+  suspend?: {
+    mode: 'tracked-id' | 'continue';
+    continueFlag?: string;
+  };
+  /**
    * How many columns this CLI indents its transcript body by, so a copy taken from its
    * pane can drop that much and paste flush. Claude Code indents two and puts its own
    * markers in those columns.

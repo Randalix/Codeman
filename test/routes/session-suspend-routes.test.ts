@@ -89,7 +89,7 @@ describe('POST /api/sessions/:id/suspend', () => {
 
   it('refuses an unsupported session with 409 and a reason', async () => {
     const h = await harness();
-    h.session.mode = 'opencode';
+    h.session.mode = 'shell';
     const res = await h.app.inject({ method: 'POST', url: `/api/sessions/${SESSION_ID}/suspend` });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ success: false, reason: 'unsupported-mode' });

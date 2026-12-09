@@ -1314,6 +1314,8 @@ export function buildSpawnCommand(options: {
   deepSeekConfig?: DeepSeekConfig;
   ompConfig?: OmpConfig;
   resumeSessionId?: string;
+  /** Suspend resume for a `'continue'`-mode CLI: relaunch with its continue flag (see buildSpawnCommandFromRegistry). */
+  continueLatest?: boolean;
   effort?: EffortLevel;
   /** Claude advisor model, merged into the launch's one `--settings` JSON (see buildAdvisorSettings). */
   advisorModel?: string;
@@ -1444,6 +1446,8 @@ export function buildRemoteLaunchCommand(options: {
   /** OMP only — resume/continue overrides for the remote omp relaunch (dead-pane respawn). */
   ompConfig?: OmpConfig;
   resumeSessionId?: string;
+  /** Suspend resume for a `'continue'`-mode CLI: relaunch with its continue flag (e.g. `-c`). */
+  continueLatest?: boolean;
   /**
    * Claude only — the session's model (`claude --model`), on every launch AND every
    * reattach/respawn, like the local wrapper. Ignored under a `commands.claude` host
@@ -1451,7 +1455,8 @@ export function buildRemoteLaunchCommand(options: {
    */
   model?: string;
 }): string {
-  const { mode, remote, sessionId, claudeMode, allowedTools, ompConfig, resumeSessionId, model } = options;
+  const { mode, remote, sessionId, claudeMode, allowedTools, ompConfig, resumeSessionId, continueLatest, model } =
+    options;
   // §6.3: honor the session's EFFECTIVE claude permission mode on remote instead of
   // hardcoding --dangerously-skip-permissions, so a non-granted multi-user user's
   // downgraded 'auto' actually reaches the remote agent (the default command otherwise
@@ -1525,7 +1530,12 @@ export function buildRemoteLaunchCommand(options: {
       : 'omp';
     modeCommand = remoteLoginShellCommand(ompCmd);
   } else {
-    modeCommand = defaultRemoteCommandForMode(mode);
+    // A suspend resume of a 'continue'-mode CLI relaunches with its continue flag so the
+    // agent picks up its most recent conversation in the directory (claude and omp pin
+    // an id above instead; a per-host override stays authoritative).
+    const suspendCap = getCli(mode)?.capabilities.suspend;
+    const continueFlag = continueLatest && suspendCap?.mode === 'continue' ? suspendCap.continueFlag : undefined;
+    modeCommand = defaultRemoteCommandForMode(mode, continueFlag);
   }
   const remoteName = remoteTmuxSessionName(sessionId);
 
@@ -2041,6 +2051,8 @@ function buildRemoteSessionCommand(options: {
   /** OMP only — resume/continue overrides for a remote omp relaunch. */
   ompConfig?: OmpConfig;
   resumeSessionId?: string;
+  /** Suspend resume for a `'continue'`-mode CLI — see {@link buildRemoteLaunchCommand}. */
+  continueLatest?: boolean;
   /** Claude only — see {@link buildRemoteLaunchCommand}. */
   model?: string;
 }): string {
@@ -3115,6 +3127,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       deepSeekConfig,
       ompConfig,
       resumeSessionId,
+      continueLatest,
       envOverrides,
       unsetEnvKeys,
       effort,
@@ -3167,6 +3180,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
       deepSeekConfig,
       ompConfig,
       resumeSessionId,
+      continueLatest,
       effort,
       advisorModel,
       statusLineCommand,
@@ -3189,6 +3203,7 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
               allowedTools,
               ompConfig,
               resumeSessionId,
+              continueLatest,
               model,
             })
           : localFullCmd;

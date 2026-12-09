@@ -16,14 +16,20 @@
  *   here instead of written into a dead pane, where it would vanish, and it triggers
  *   the resume. The pattern is the wake-on-LAN buffer's (`remote-wake.ts`).
  *
- * Covers claude sessions, local and SSH-remote (owned). A remote suspend stops the
- * agent in the durable remote tmux and removes that session (see
+ * Covers every CLI whose registry entry declares `capabilities.suspend`: claude pins
+ * its tracked conversation id (`tracked-id`); antigravity, pi and opencode resume their
+ * most recent conversation in the working directory with their own continue flag
+ * (`continue`), which is refused (`sibling-in-cwd`) while another session of the same
+ * mode shares the same host + directory, because `-c` would be ambiguous. A remote
+ * suspend stops the agent in the durable remote tmux and removes that session (see
  * `stopRemoteTmuxSession`); its resume wakes the host first when it has a wake target
  * (a resume is always a user's request: input or `resume`), then `restartCli()`
- * re-runs `ssh … new-session -A`, which launches claude again with the conversation
- * pinned. Other CLIs need the resume-id capture of Ark0N/Codeman#630, docker and
- * non-owned remote panes are refused with a reason.
+ * re-runs `ssh … new-session -A`, which launches the CLI again with the conversation
+ * pinned (claude) or continued (`-c`). Docker and non-owned remote panes are refused
+ * with a reason.
  */
+
+import { getCli } from './config/cli-registry/registry.js';
 
 /** Cap on input held for one session while it resumes; the oldest chunk goes first. */
 export const SUSPEND_INPUT_BUFFER_BYTES = 4096;
@@ -38,7 +44,7 @@ export interface SuspendableSession {
   readonly mode: string;
   readonly status: string;
   readonly isWorking: boolean;
-  readonly remote?: { hostId?: string; owned?: boolean; commands?: { claude?: string } } | null;
+  readonly remote?: { hostId?: string; owned?: boolean; commands?: Record<string, string | undefined> } | null;
   readonly docker?: unknown;
   readonly adopt?: unknown;
   readonly muxName: string | null;
@@ -92,6 +98,11 @@ export interface SessionSuspendDeps {
    */
   respawnRunning?(sessionId: string): boolean;
   /**
+   * For `'continue'`-mode CLIs (no tracked conversation id): true when another session of
+   * the same mode shares the same host + working directory, making `-c` ambiguous.
+   */
+  hasSiblingInCwd?(session: SuspendableSession): boolean;
+  /**
    * True while the approvals inbox holds a permission or question item for this session
    * that its own re-check still finds on the pane. The hook knows a dialog is up before
    * anything reads the screen; the screen check covers what the inbox cannot (its items
@@ -113,6 +124,7 @@ export type SuspendRefusalReason =
   | 'unsupported-mode'
   | 'remote-not-owned'
   | 'remote-override'
+  | 'sibling-in-cwd'
   | 'docker'
   | 'adopted'
   | 'no-mux'
@@ -129,20 +141,20 @@ export function suspendRefusal(session: SuspendableSession): { reason: SuspendRe
       message: 'This pane is attached to a remote tmux session Codeman did not start; it cannot be suspended.',
     };
   }
-  if (session.remote?.commands?.claude) {
+  if (session.remote?.commands?.[session.mode]) {
     return {
       reason: 'remote-override',
-      message: 'The host runs claude through its own command override, so a resume could not pin the conversation.',
+      message: `The host runs ${session.mode} through its own command override, so a resume could not pin the conversation.`,
     };
   }
   if (session.docker) {
     return { reason: 'docker', message: 'Docker sessions cannot be suspended yet.' };
   }
   if (session.adopt) return { reason: 'adopted', message: 'Adopted panes cannot be suspended.' };
-  if (session.mode !== 'claude') {
+  if (!getCli(session.mode)?.capabilities.suspend) {
     return {
       reason: 'unsupported-mode',
-      message: `Only claude sessions can be suspended for now (this one runs ${session.mode}).`,
+      message: `This CLI mode (${session.mode}) does not support suspend yet.`,
     };
   }
   if (!session.muxName) return { reason: 'no-mux', message: 'The session has no tmux pane.' };
@@ -153,17 +165,24 @@ export function suspendRefusal(session: SuspendableSession): { reason: SuspendRe
 }
 
 /**
- * True when the visible pane shows claude's composer: a `❯` line among the last
- * rows. The scrolled-back conversation above it does not count, so a resumed
- * transcript that quotes `❯` earlier is not mistaken for readiness.
+ * True when the visible pane shows the CLI's composer among the last rows: for claude
+ * (and any entry without a `workDetect.promptGlyph`) a `❯` line, for the rest the line
+ * starting with that entry's own glyph. The scrolled-back conversation above it does not
+ * count, so a resumed transcript quoting the prompt earlier is not mistaken for
+ * readiness.
  */
-export function paneShowsComposer(text: string | null): boolean {
+export function paneShowsComposer(text: string | null, mode?: string): boolean {
   if (!text) return false;
   const rows = text
     .split('\n')
     .map((r) => r.trimEnd())
-    .filter((r) => r.length > 0);
-  return rows.slice(-8).some((r) => /^\s*[❯❯]/.test(r));
+    .filter((r) => r.length > 0)
+    .slice(-8);
+  const glyph = mode ? getCli(mode)?.capabilities.workDetect?.promptGlyph : undefined;
+  if (!glyph || glyph === '❯') {
+    return rows.some((r) => /^\s*[❯❯]/.test(r));
+  }
+  return rows.some((r) => r.trimStart().startsWith(glyph));
 }
 
 /**
@@ -247,6 +266,16 @@ export class SessionSuspendRegistry {
         ok: false,
         reason: 'respawn-active',
         message: 'Respawn is running for this session; stop it before suspending.',
+      };
+    }
+    // A 'continue'-mode CLI resumes the most recent conversation in the directory, so a
+    // sibling of the same mode there would make the resume ambiguous (claude pins an id).
+    const suspendCap = getCli(session.mode)?.capabilities.suspend;
+    if (suspendCap?.mode === 'continue' && this.deps.hasSiblingInCwd?.(session)) {
+      return {
+        ok: false,
+        reason: 'sibling-in-cwd',
+        message: `Another ${session.mode} session shares this working directory; suspending would make continue-on-resume ambiguous.`,
       };
     }
     // One fresh capture serves both screen checks below.
@@ -399,7 +428,7 @@ export class SessionSuspendRegistry {
     while (this.deps.now() < deadline) {
       const text = session.muxName ? this.deps.capturePane(session.muxName) : null;
       // Two equal reads in a row: the redraw is done, not mid-frame.
-      if (paneShowsComposer(text) && text === last) {
+      if (paneShowsComposer(text, session.mode) && text === last) {
         ready = true;
         break;
       }

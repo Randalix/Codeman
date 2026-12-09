@@ -254,6 +254,9 @@ const CLAUDE: CliEntry = {
     // in them, so a copy can drop two and paste flush. Claude and codex are the only
     // entries that declare this, because theirs are the only gutters that have been measured.
     transcriptGutter: 2,
+    // Claude is the one CLI whose conversation id Codeman tracks (`claudeSessionId`),
+    // so a suspend resume pins it via `--resume <id>`.
+    suspend: { mode: 'tracked-id' },
     // The composer's own hint text (`⏵⏵ … (shift+tab to cycle)`), not `❯`, which the
     // trust dialog's selected row also carries. Measured by the agent skill's spawn_worker.
     composerReadyMark: 'shift+tab',
@@ -550,6 +553,10 @@ const OPENCODE: CliEntry = {
   capabilities: {
     ...agentDefaults(),
     ...AGENTS_DIR_SKILL,
+    // `opencode -c` continues the most recent conversation in the working directory
+    // (verified live; an empty directory starts clean), so a suspend resume relaunches
+    // with `-c` — allowed only while no sibling session of the same mode shares the cwd.
+    suspend: { mode: 'continue', continueFlag: '-c' },
     altScreen: 'strip-mux-and-mouse',
     echo: { policy: 'buffer', anchor: { kind: 'cursor' }, predictProfile: undefined },
     // Pages its own transcript on PageUp/PageDown (`messages_page_up/down`) and ignores
@@ -1112,6 +1119,10 @@ const ANTIGRAVITY: CliEntry = {
   capabilities: {
     ...agentDefaults(),
     ...AGENTS_DIR_SKILL,
+    // `agy -c` continues the most recent conversation in the working directory
+    // (verified live; an empty directory starts clean), so a suspend resume relaunches
+    // with `-c` — allowed only while no sibling session of the same mode shares the cwd.
+    suspend: { mode: 'continue', continueFlag: '-c' },
     altScreen: 'strip-mux-only',
     echo: { policy: 'buffer', anchor: { kind: 'cursor' } },
     // Measured on a live `agy` 1.3.3 pane (capture-pane every second through a prose turn
@@ -1231,6 +1242,10 @@ const PI: CliEntry = {
   },
   capabilities: {
     ...agentDefaults(),
+    // `pi -c` continues the most recent conversation in the working directory
+    // (verified live; an empty directory starts clean), so a suspend resume relaunches
+    // with `-c` — allowed only while no sibling session of the same mode shares the cwd.
+    suspend: { mode: 'continue', continueFlag: '-c' },
     // No agent skill (agentSkillInjection stays false): any project-level `.agents/skills`
     // or `.pi/skills` makes pi ask "Trust project folder?" at startup
     // (hasTrustRequiringProjectResources, pi 1.1.0), which would stall a spawned worker on

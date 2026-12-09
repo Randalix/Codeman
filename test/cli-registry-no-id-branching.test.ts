@@ -124,12 +124,6 @@ const ALLOWED_BRANCHES: Record<string, Allowance> = {
   ),
 
   // --- Downstream session suspend: claude's tracked conversation id ---
-  "session-suspend.ts::mode !== 'claude'": allow(
-    1,
-    'suspend relies on resuming the exact conversation, and claude is the only CLI whose ' +
-      'conversation id Codeman tracks (claudeSessionId, adopted after /clear); other CLIs ' +
-      'need the per-CLI resume id first (#630)'
-  ),
   "session.ts::mode === 'claude'": allow(
     2,
     "a remote resume pins claude's adopted conversation (claudeSessionId) into " +

@@ -77,6 +77,8 @@ export interface SpawnBridgeOptions {
    * passed) by TmuxManager._resolveIdleCompactionOptOut, which records it on the mux record.
    */
   idleCompactionOff?: boolean;
+  /** Suspend resume for a `'continue'`-mode CLI: append its continue flag unless a resume id is pinned. */
+  continueLatest?: boolean;
 }
 
 /**
@@ -272,5 +274,22 @@ export function buildSpawnCommandFromRegistry(entry: CliEntry, options: SpawnBri
   // entry that actually declares a gate, so a CLI with none never spawns a `--version`.
   const gatesPassed = resolveGatesPassed(entry, () => gateVersion(entry, options.claudeCliVersion));
 
-  return renderLaunch(entry.launch, params, engineValues, gatesPassed);
+  const rendered = renderLaunch(entry.launch, params, engineValues, gatesPassed);
+  // A suspend resume of a 'continue'-mode CLI: relaunch with its continue flag so the
+  // CLI picks up its most recent conversation in the directory. Skipped when a resume
+  // id is already pinned (the launch template rendered it, e.g. antigravity's
+  // --conversation), and never appended twice when the config already carries the flag
+  // (pi's continueSession).
+  if (
+    rendered &&
+    options.continueLatest &&
+    entry.capabilities.suspend?.mode === 'continue' &&
+    entry.capabilities.suspend.continueFlag &&
+    !params.resumeId
+  ) {
+    const flag = entry.capabilities.suspend.continueFlag;
+    const tokenRe = new RegExp(`(?:^|\\s)${flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`);
+    if (!tokenRe.test(rendered)) return `${rendered} ${flag}`;
+  }
+  return rendered;
 }

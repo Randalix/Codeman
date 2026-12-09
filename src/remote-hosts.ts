@@ -161,7 +161,7 @@ function overlayCliCommand(mode: SessionMode, location: 'remote' | 'docker'): st
  *     inventory is unknown here. The per-host `commands.deepseek` override names one.
  * The per-host `commands.*` override remains the escape hatch for every mode.
  */
-export function defaultRemoteCommandForMode(mode: SessionMode): string {
+export function defaultRemoteCommandForMode(mode: SessionMode, extraArgs?: string): string {
   // $SHELL, not a hardcoded bash: sshd sets it from the remote user's /etc/passwd entry, and
   // tmux exports its default-shell as SHELL into the pane, so this launches their actual
   // login shell, or the default-shell their tmux.conf picks (zsh, fish, …). `-i -l` where it
@@ -170,7 +170,10 @@ export function defaultRemoteCommandForMode(mode: SessionMode): string {
   // one arm still written here.
   const shellCommand = remoteLoginShell('');
   const cli = overlayCliCommand(mode, 'remote');
-  return cli === null ? shellCommand : remoteLoginShellCommand(cli);
+  if (cli === null) return shellCommand;
+  // `extraArgs` carries the suspend resume's continue flag (e.g. `-c`), a fixed token the
+  // registry declares, so it joins the CLI command as a plain token before shell-escaping.
+  return remoteLoginShellCommand(extraArgs ? `${cli} ${extraArgs}` : cli);
 }
 
 export function remoteSshTarget(host: Pick<RemoteHost, 'username' | 'host'>): string {

@@ -38,6 +38,10 @@ import {
 } from '../src/session-suspend.js';
 import { shouldCloseCleanlyExitedSession } from '../src/pane-exit-sweep.js';
 import { Session } from '../src/session.js';
+import { buildRemoteLaunchCommand } from '../src/tmux-manager.js';
+import { buildSpawnCommandFromRegistry } from '../src/session-cli-registry-bridge.js';
+import { getCli } from '../src/config/cli-registry/registry.js';
+import type { SessionMode, SessionRemote } from '../src/types.js';
 
 const COMPOSER = 'previous answer\n\n────\n❯ \n────\n  Opus  ctx:14%\n';
 
@@ -194,7 +198,7 @@ describe('suspendRefusal', () => {
     ['remote-override', (s: FakeSession) => (s.remote = { commands: { claude: 'my-claude' } })],
     ['docker', (s: FakeSession) => (s.docker = { container: 'x' })],
     ['adopted', (s: FakeSession) => (s.adopt = { pane: '%1' })],
-    ['unsupported-mode', (s: FakeSession) => (s.mode = 'opencode')],
+    ['unsupported-mode', (s: FakeSession) => (s.mode = 'shell')],
     ['no-mux', (s: FakeSession) => (s.muxName = null)],
     ['busy', (s: FakeSession) => (s.isWorking = true)],
     ['busy', (s: FakeSession) => (s.status = 'busy')],
@@ -203,6 +207,30 @@ describe('suspendRefusal', () => {
     const s = new FakeSession();
     mutate(s);
     expect(suspendRefusal(s)?.reason).toBe(reason);
+  });
+
+  it.each(['antigravity', 'pi', 'opencode'])('accepts an idle local %s session', (mode) => {
+    const s = new FakeSession();
+    s.mode = mode;
+    expect(suspendRefusal(s)).toBeNull();
+  });
+
+  it.each(['antigravity', 'pi', 'opencode'])('accepts an owned remote %s session', (mode) => {
+    const s = new FakeSession();
+    s.mode = mode;
+    s.remote = { owned: true, hostId: 'hufflepuff' };
+    expect(suspendRefusal(s)).toBeNull();
+  });
+
+  it.each([
+    ['pi', 'my-pi'],
+    ['antigravity', 'my-agy'],
+    ['opencode', 'my-oc'],
+  ])('refuses a %s session under a remote %s command override', (mode, command) => {
+    const s = new FakeSession();
+    s.mode = mode;
+    s.remote = { owned: true, commands: { [mode]: command } };
+    expect(suspendRefusal(s)?.reason).toBe('remote-override');
   });
 });
 
@@ -216,6 +244,32 @@ describe('paneShowsComposer', () => {
   it('ignores a ❯ far up in the scrolled-back conversation', () => {
     const old = ['❯ an old prompt', ...Array.from({ length: 12 }, (_, i) => `answer line ${i}`)].join('\n');
     expect(paneShowsComposer(old)).toBe(false);
+  });
+
+  it.each([
+    // Each CLI's own composer row, as measured in its registry entry's workDetect notes.
+    ['claude', 'answer\n\n────\n❯ \n────\n  Opus  ctx:14%\n'],
+    ['antigravity', 'answer\n\n? for shortcuts\n'],
+    ['pi', 'answer\n─────────────────\n─────────────────\n 0.8%/253k (auto)  qwen3.8-27b-pi\n'],
+    ['opencode', 'answer\n┃  Build  Big Pickle OpenCode Zen\n╹▀▀▀▀▀▀▀▀▀▀▀▀▀\n'],
+  ])('recognises the %s composer among the last rows', (mode, screen) => {
+    expect(paneShowsComposer(screen, mode)).toBe(true);
+  });
+
+  it.each([
+    ['claude', 'answer\nresuming conversation…\n'],
+    ['antigravity', 'answer\nGenerating...\n'],
+    // No `─` rule at all: pi's working frame sits INSIDE its rule, which still counts as
+    // the glyph row — a screen without any rule is the "prompt missing" case here.
+    ['pi', 'answer\nloading transcript…\n'],
+    ['opencode', 'answer\n⬝■■■■■■⬝  esc interrupt\n'],
+  ])('returns false for %s without its composer row', (mode, screen) => {
+    expect(paneShowsComposer(screen, mode)).toBe(false);
+  });
+
+  it('ignores a composer glyph far up in the scrolled-back conversation', () => {
+    const old = ['? for shortcuts', ...Array.from({ length: 12 }, (_, i) => `answer line ${i}`)].join('\n');
+    expect(paneShowsComposer(old, 'antigravity')).toBe(false);
   });
 });
 
@@ -245,6 +299,31 @@ describe('SessionSuspendRegistry.suspend', () => {
     expect(await reg.suspend(s)).toMatchObject({ ok: false, reason: 'stop-failed' });
     expect(s.suspended).toBe(false);
     expect(s.events).toEqual(['mark', 'unmark']);
+  });
+
+  it.each(['antigravity', 'pi', 'opencode'])(
+    'refuses a %s session while a sibling shares its cwd, stopping nothing',
+    async (mode) => {
+      const s = new FakeSession();
+      s.mode = mode;
+      const reg = new SessionSuspendRegistry(deps(s, { hasSiblingInCwd: () => true }));
+      expect(await reg.suspend(s)).toMatchObject({ ok: false, reason: 'sibling-in-cwd' });
+      expect(s.events).toEqual([]);
+      expect(s.suspended).toBe(false);
+    }
+  );
+
+  it('suspends a continue-mode session when it is alone in its cwd', async () => {
+    const s = new FakeSession();
+    s.mode = 'pi';
+    const reg = new SessionSuspendRegistry(deps(s, { hasSiblingInCwd: () => false }));
+    expect(await reg.suspend(s)).toEqual({ ok: true });
+  });
+
+  it('ignores hasSiblingInCwd for a tracked-id CLI (claude pins its id)', async () => {
+    const s = new FakeSession();
+    const reg = new SessionSuspendRegistry(deps(s, { hasSiblingInCwd: () => true }));
+    expect(await reg.suspend(s)).toEqual({ ok: true });
   });
 });
 
@@ -585,5 +664,62 @@ describe('suspend wiring guard', () => {
     );
     const server = readFileSync(join(SRC, 'web', 'server.ts'), 'utf-8');
     expect(server).not.toMatch(/sessionSuspend\??\.(resume|handleInput|suspend)\s*\(/);
+  });
+});
+
+describe('continueLatest: the suspend resume flag for continue-mode CLIs', () => {
+  const SESSION_ID = 'abcd1234-0000-0000-0000-000000000000';
+  const remote: SessionRemote = {
+    hostId: 'hufflepuff',
+    label: 'Hufflepuff',
+    host: '10.0.0.7',
+    username: 'ubuntu',
+    remotePath: '/home/ubuntu/work',
+  };
+
+  it.each([
+    ['antigravity', 'agy'],
+    ['pi', 'pi'],
+    ['opencode', 'opencode'],
+  ])('buildRemoteLaunchCommand carries %s -c with continueLatest, and only then', (mode, binary) => {
+    const withFlag = buildRemoteLaunchCommand({
+      mode: mode as SessionMode,
+      remote,
+      sessionId: SESSION_ID,
+      continueLatest: true,
+    });
+    expect(withFlag).toContain(`${binary} -c`);
+    const without = buildRemoteLaunchCommand({ mode: mode as SessionMode, remote, sessionId: SESSION_ID });
+    expect(without).toContain(`'${binary}'`);
+    expect(without).not.toContain(`${binary} -c`);
+  });
+
+  it('buildSpawnCommandFromRegistry appends the flag exactly once, even when the config already carries it', () => {
+    const pi = getCli('pi')!;
+    const cmd = buildSpawnCommandFromRegistry(pi, {
+      mode: 'pi',
+      sessionId: SESSION_ID,
+      continueLatest: true,
+      piConfig: { continueSession: true },
+    });
+    expect(cmd?.match(/(?:^|\s)-c(?=\s|$)/g)).toHaveLength(1);
+  });
+
+  it('buildSpawnCommandFromRegistry appends the flag for antigravity, unless a resume id is pinned', () => {
+    const agy = getCli('antigravity')!;
+    const cmd = buildSpawnCommandFromRegistry(agy, {
+      mode: 'antigravity',
+      sessionId: SESSION_ID,
+      continueLatest: true,
+    });
+    expect(cmd?.match(/(?:^|\s)-c(?=\s|$)/g)).toHaveLength(1);
+    const pinned = buildSpawnCommandFromRegistry(agy, {
+      mode: 'antigravity',
+      sessionId: SESSION_ID,
+      continueLatest: true,
+      antigravityConfig: { resumeConversationId: 'conv-1' },
+    });
+    expect(pinned).toContain('--conversation conv-1');
+    expect(pinned).not.toMatch(/(?:^|\s)-c(?=\s|$)/);
   });
 });

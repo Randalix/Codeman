@@ -13,6 +13,12 @@
  * @loadorder 6.5 (after app.js, before terminal-ui.js)
  */
 
+// CLIs the row menu offers "Suspend session" for: claude (tracked conversation id)
+// plus the 'continue'-mode CLIs. The server stays the authority (capabilities.suspend
+// in the CLI registry); this list only keeps the menu from offering an item that
+// would always be refused.
+const SUSPENDABLE_MODES = new Set(['claude', 'antigravity', 'pi', 'opencode']);
+
 Object.assign(CodemanApp.prototype, {
   _getTabRailMinimumTerminalWidth() {
     const cellWidth = this.terminal?._core?._renderService?.dimensions?.css?.cell?.width;
@@ -316,13 +322,14 @@ Object.assign(CodemanApp.prototype, {
   },
 
   // The row menu's suspend/resume item: "Wake session" for a suspended session,
-  // "Suspend session" for a claude one, nothing for other CLIs (the server would
-  // refuse them anyway; an item that always fails is noise).
+  // "Suspend session" for a suspendable CLI (claude plus the 'continue'-mode CLIs
+  // whose registry entry declares capabilities.suspend), nothing for other CLIs
+  // (the server would refuse them anyway; an item that always fails is noise).
   _suspendMenuActions(sessionId) {
     const session = this.sessions?.get?.(sessionId);
     if (!session) return [];
     if (session.suspended) return [{ label: 'Wake session', run: () => this.setSessionSuspended(sessionId, false) }];
-    if (session.mode !== 'claude') return [];
+    if (!SUSPENDABLE_MODES.has(session.mode)) return [];
     return [{ label: 'Suspend session', run: () => this.setSessionSuspended(sessionId, true) }];
   },
 
@@ -377,8 +384,8 @@ Object.assign(CodemanApp.prototype, {
             this.detachedSessions?.has(sessionId)
           ? [{ label: 'Open in a new window', run: () => this.detachSession(sessionId) }]
           : []),
-      // Suspend or resume (session-suspend.ts). Claude sessions only; the server
-      // still refuses busy, docker or foreign remote panes with a reason.
+      // Suspend or resume (session-suspend.ts). Suspendable CLIs only; the server
+      // still refuses busy, docker, foreign remote panes or cwd siblings with a reason.
       ...this._suspendMenuActions(sessionId),
       { label: 'Close session', className: 'danger', run: () => this.requestCloseSession(sessionId) },
     ];

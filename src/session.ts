@@ -3018,6 +3018,12 @@ export class Session extends EventEmitter {
     if (this._remote && this.mode === 'claude') {
       options.resumeSessionId = remoteConversation;
     }
+    // A 'continue'-mode CLI (antigravity, pi, opencode) has no tracked id to pin: the
+    // relaunch carries its continue flag instead, so it picks up its most recent
+    // conversation in the working directory (sibling ambiguity is refused at suspend).
+    if (getCli(this.mode)?.capabilities.suspend?.mode === 'continue' && !options.resumeSessionId) {
+      options.continueLatest = true;
+    }
     const newPid = await mux.respawnPane(options);
     if (!newPid) {
       console.error('[Session] restartCli: respawnPane failed for', this._muxSession.muxName);

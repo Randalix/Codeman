@@ -1166,6 +1166,23 @@ export function registerSessionRoutes(
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       log: (message) => console.log(message),
       respawnRunning: (sessionId) => ctx.respawnControllers?.get(sessionId)?.isRunning ?? false,
+      // A 'continue'-mode CLI resumes the most recent conversation in the directory, so
+      // another session of the same mode on the same host + directory would make the
+      // resume ambiguous (claude pins an id and is unaffected).
+      hasSiblingInCwd: (s) => {
+        const norm = (dir: string) => dir.replace(/\/+$/, '') || '/';
+        const target = s as Session;
+        const targetHost = target.remote?.hostId ?? '';
+        const targetDir = norm(target.remote?.remotePath ?? target.workingDir);
+        for (const other of ctx.sessions.values()) {
+          if (other.id === target.id) continue;
+          if (other.mode !== target.mode) continue;
+          if ((other.remote?.hostId ?? '') !== targetHost) continue;
+          const otherDir = norm(other.remote?.remotePath ?? other.workingDir);
+          if (otherDir === targetDir) return true;
+        }
+        return false;
+      },
       pendingDialog: (sessionId) => approvalInbox.hasLiveDialog(sessionId),
       // A resume runs only on a user's request (input to the session, `POST /resume`),
       // which is an explicit wake request in the sense of the rule above `remoteWake`.

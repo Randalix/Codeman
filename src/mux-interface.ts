@@ -186,6 +186,8 @@ export interface RespawnPaneOptions {
   ompConfig?: OmpConfig;
   /** Resume a previous Claude conversation when respawning */
   resumeSessionId?: string;
+  /** Suspend resume for a `'continue'`-mode CLI: relaunch with its continue flag (e.g. `-c`) unless a resume id is pinned. */
+  continueLatest?: boolean;
   /** Extra env vars exported before launching the CLI (preserved across respawns). */
   envOverrides?: Record<string, string>;
   /**
