@@ -622,7 +622,7 @@ export class WebServer extends EventEmitter {
   private remoteWake: RemoteWakeRegistry | null = null;
   /** Session suspend registry, hung on the routes' ctx by `registerSessionRoutes` (session-suspend.ts). */
   private sessionSuspend: SessionSuspendRegistry | null = null;
-  /** Downstream: suspends idle local claude sessions when `autoSuspendEnabled` is on. */
+  /** Downstream: suspends idle local and owned remote claude sessions when `autoSuspendEnabled` is on. */
   private autoSuspend: AutoSuspendService | null = null;
   private sse: SseStreamManager;
   private store = getStore();
@@ -1565,6 +1565,11 @@ export class WebServer extends EventEmitter {
         readSettings: readAutoSuspendSettings,
         now: () => Date.now(),
         log: (message) => console.log(message),
+        isPaneAlive: (muxName) => {
+          // A reported pane exit is a dead pane, read from the watcher's map for free.
+          if (this.mux.getPaneExit?.(muxName)) return false;
+          return this.mux.muxSessionExists(muxName) && !this.mux.isPaneDead(muxName);
+        },
       });
       this.autoSuspend = autoSuspend;
       this.cleanup.setInterval(

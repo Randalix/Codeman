@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUTO_SUSPEND_DEFAULT_IDLE_MINUTES,
+  AUTO_SUSPEND_REMOTE_HOST_RETRY_MS,
   AUTO_SUSPEND_RETRY_MS,
   AutoSuspendService,
   autoSuspendSettingsFrom,
@@ -22,7 +23,7 @@ class FakeSession implements AutoSuspendableSession {
   isWorking = false;
   muxName = 'codeman-x';
   suspended = false;
-  remote: { owned?: boolean } | null = null;
+  remote: { hostId?: string; owned?: boolean; commands?: { claude?: string } } | null = null;
   lastRealPromptAt = 0;
   lastHumanInputAt = 0;
   turnEndedAt: number | null = null;
@@ -41,7 +42,15 @@ class FakeSession implements AutoSuspendableSession {
   }
 }
 
-function harness(opts: { settings?: Partial<AutoSuspendSettings>; refuse?: SuspendResult } = {}) {
+function harness(
+  opts: {
+    settings?: Partial<AutoSuspendSettings>;
+    refuse?: SuspendResult;
+    isPaneAlive?: (muxName: string) => boolean;
+    /** Per-session override of the suspend outcome; null/undefined falls through to the default. */
+    suspendResult?: (session: FakeSession) => SuspendResult | null;
+  } = {}
+) {
   let now = T0;
   const sessions: FakeSession[] = [];
   const calls: string[] = [];
@@ -50,11 +59,14 @@ function harness(opts: { settings?: Partial<AutoSuspendSettings>; refuse?: Suspe
   let settings: AutoSuspendSettings = { enabled: true, idleMinutes: 60, ...opts.settings };
   let settingsError: Error | null = null;
   let refuse = opts.refuse ?? null;
+  let suspendResult = opts.suspendResult ?? null;
   const service = new AutoSuspendService({
     sessions: () => sessions,
     registry: {
       suspend: async (s) => {
         calls.push(s.id);
+        const custom = suspendResult?.(s as FakeSession);
+        if (custom) return custom;
         if (refuse) return refuse;
         s.setSuspended(now);
         return { ok: true };
@@ -68,6 +80,7 @@ function harness(opts: { settings?: Partial<AutoSuspendSettings>; refuse?: Suspe
     },
     now: () => now,
     log: (m) => logs.push(m),
+    ...(opts.isPaneAlive ? { isPaneAlive: opts.isPaneAlive } : {}),
   });
   return {
     service,
@@ -80,6 +93,7 @@ function harness(opts: { settings?: Partial<AutoSuspendSettings>; refuse?: Suspe
     setSettings: (s: Partial<AutoSuspendSettings>) => (settings = { ...settings, ...s }),
     failSettings: (e: Error | null) => (settingsError = e),
     setRefuse: (r: SuspendResult | null) => (refuse = r),
+    setSuspendResult: (fn: ((s: FakeSession) => SuspendResult | null) | null) => (suspendResult = fn),
     add: (id: string) => {
       const s = new FakeSession(id);
       sessions.push(s);
@@ -152,9 +166,10 @@ describe('AutoSuspendService', () => {
     expect(await h.service.tick()).toEqual(['a']);
   });
 
-  it('leaves SSH sessions, other CLIs, working and suspended sessions alone, without a log line', async () => {
+  it('leaves non-owned and overridden remote sessions, other CLIs, working and suspended sessions alone, without a log line', async () => {
     const h = harness();
-    h.add('remote').remote = { owned: true };
+    h.add('remote').remote = { owned: false };
+    h.add('remote-override').remote = { owned: true, hostId: 'hufflepuff', commands: { claude: 'my-claude' } };
     h.add('shell').mode = 'shell';
     h.add('busy').isWorking = true;
     h.add('done').suspended = true;
@@ -162,6 +177,71 @@ describe('AutoSuspendService', () => {
     expect(await h.service.tick()).toEqual([]);
     expect(h.calls).toEqual([]);
     expect(h.logs).toEqual([]);
+  });
+
+  it('suspends an owned remote claude session with a live pane once it is idle', async () => {
+    const h = harness();
+    const s = h.add('remote');
+    s.remote = { hostId: 'hufflepuff', owned: true };
+    h.advance(61 * MIN);
+    expect(await h.service.tick()).toEqual(['remote']);
+    expect(h.calls).toEqual(['remote']);
+    expect(h.logs.some((l) => l.includes('suspended after 60 min idle'))).toBe(true);
+  });
+
+  it('silently skips remote and local sessions whose pane is dead, without calling suspend', async () => {
+    const h = harness({ isPaneAlive: () => false });
+    h.add('remote').remote = { hostId: 'hufflepuff', owned: true };
+    h.add('local');
+    h.advance(600 * MIN);
+    expect(await h.service.tick()).toEqual([]);
+    expect(h.calls).toEqual([]);
+    expect(h.logs).toEqual([]);
+  });
+
+  it('a remote stop-failed backs off the whole host for 15 minutes, other hosts and locals keep going', async () => {
+    const failed = { ok: false as const, reason: 'stop-failed' as const, message: 'ssh timed out' };
+    const h = harness({
+      suspendResult: (s) => (s.remote?.hostId === 'hufflepuff' ? failed : null),
+    });
+    h.add('hp1').remote = { hostId: 'hufflepuff', owned: true };
+    h.add('hp2').remote = { hostId: 'hufflepuff', owned: true };
+    h.add('other').remote = { hostId: 'other', owned: true };
+    h.add('local');
+    h.advance(61 * MIN);
+    // hp1 fails and backs off its host, so hp2 is skipped in the same tick; the other
+    // host and the local session are still suspended.
+    expect(await h.service.tick()).toEqual(['other', 'local']);
+    expect(h.calls).toEqual(['hp1', 'other', 'local']);
+    expect(h.logs.some((l) => l.includes('left running (stop-failed)'))).toBe(true);
+    // Just before the backoff expires: the host stays untouched even when a stop would succeed.
+    h.setSuspendResult(null);
+    h.advance(AUTO_SUSPEND_REMOTE_HOST_RETRY_MS - MIN);
+    const hp3 = h.add('hp3');
+    hp3.remote = { hostId: 'hufflepuff', owned: true };
+    expect(await h.service.tick()).toEqual([]);
+    expect(h.calls).toEqual(['hp1', 'other', 'local']);
+    // After it expires: the failed and the never-tried sessions on the host are attempted again.
+    h.advance(MIN);
+    expect(await h.service.tick()).toEqual(['hp1', 'hp2', 'hp3']);
+    expect(h.calls).toEqual(['hp1', 'other', 'local', 'hp1', 'hp2', 'hp3']);
+  });
+
+  it('a screen refusal on a remote session sets no host backoff', async () => {
+    const h = harness({
+      suspendResult: (s) => (s.id === 'r1' ? { ok: false, reason: 'dialog-open', message: 'dialog' } : null),
+    });
+    h.add('r1').remote = { hostId: 'hufflepuff', owned: true };
+    h.add('r2').remote = { hostId: 'hufflepuff', owned: true };
+    h.advance(61 * MIN);
+    // r1 sits on a dialog, r2 on the same host is suspended in the same tick.
+    expect(await h.service.tick()).toEqual(['r2']);
+    expect(h.calls).toEqual(['r1', 'r2']);
+    // The refused session is tried again after the plain retry time and then suspends.
+    h.setSuspendResult(null);
+    h.advance(AUTO_SUSPEND_RETRY_MS);
+    expect(await h.service.tick()).toEqual(['r1']);
+    expect(h.calls).toEqual(['r1', 'r2', 'r1']);
   });
 
   it('a refused session is tried again after the retry time, and the reason is logged once', async () => {

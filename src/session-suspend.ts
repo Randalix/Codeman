@@ -38,7 +38,7 @@ export interface SuspendableSession {
   readonly mode: string;
   readonly status: string;
   readonly isWorking: boolean;
-  readonly remote?: { owned?: boolean; commands?: { claude?: string } } | null;
+  readonly remote?: { hostId?: string; owned?: boolean; commands?: { claude?: string } } | null;
   readonly docker?: unknown;
   readonly adopt?: unknown;
   readonly muxName: string | null;
