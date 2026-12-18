@@ -131,6 +131,11 @@ Object.assign(CodemanApp.prototype, {
    */
   _mobileOverviewState(session, hooks) {
     if (hooks && (hooks.has('permission_prompt') || hooks.has('elicitation_dialog'))) return 'needs';
+    // A suspended pane is dead on purpose and runs nothing. Its `status` is
+    // whatever it was left in (a pane recovered after a restart starts `busy`
+    // and a dead one never leaves it), so classifying by status ranked every
+    // suspended session as a running turn, above all the live quiet ones.
+    if (session.suspended === true) return 'done';
     if (session.status === 'error') return 'error';
     if (hooks && hooks.has('idle_prompt')) return 'waiting';
     if (session.status === 'busy') return 'working';
@@ -184,7 +189,8 @@ Object.assign(CodemanApp.prototype, {
    * @returns {{since: {key: string, at: number}|null}|null}
    */
   _mobileOverviewExit(state, session) {
-    if (state !== 'idle' && state !== 'working') return null;
+    const suspendedDone = state === 'done' && session.suspended === true;
+    if (state !== 'idle' && state !== 'working' && !suspendedDone) return null;
     if (typeof paneExitLabel !== 'function' || !paneExitLabel(session.paneExit, session.suspended)) return null;
     // A suspended session (session-suspend.ts) has a dead pane on purpose: it says
     // "suspended" and measures from the suspend, and its row is greyed out.

@@ -192,3 +192,36 @@ describe('the exited pill styles', () => {
     expect(readFileSync(resolve(PUBLIC, 'mobile.css'), 'utf8')).toMatch(/\.mobile-overview-pill--exited \{/);
   });
 });
+
+describe('a suspended session', () => {
+  // A suspended pane is dead on purpose, and its `status` is whatever it last
+  // was: after a Codeman restart a recovered pane starts `busy` and a dead one
+  // never leaves it. Classified as working, 42 suspended sessions ranked above
+  // every live idle one, oldest submit first (seen live 2026-12-18), so the
+  // rail no longer read as "most recently used first".
+  it('sorts after every live session, whatever status it was left in', () => {
+    const app = loadApp();
+    app.sessions = sessions([
+      { id: 'asleep-busy', status: 'busy', suspended: true, suspendedAt: 50, lastSubmitAt: 1, lastActivityAt: 40 },
+      { id: 'asleep-idle', status: 'idle', suspended: true, suspendedAt: 60, lastActivityAt: 30 },
+      { id: 'live-idle', status: 'idle', lastActivityAt: 10 },
+      { id: 'live-busy', status: 'busy', lastSubmitAt: 20, lastActivityAt: 25 },
+    ]);
+    app.sessionOrder = ['asleep-busy', 'asleep-idle', 'live-idle', 'live-busy'];
+
+    const ids = app.buildHomeSessionRows().map((row: any) => row.id);
+    expect(ids).toEqual(['live-busy', 'live-idle', 'asleep-busy', 'asleep-idle']);
+  });
+
+  it('still says "suspended", measured from the suspend', () => {
+    const app = loadApp();
+    app.sessions = sessions([{ id: 'asleep', status: 'busy', suspended: true, suspendedAt: 50 }]);
+    app.sessionOrder = ['asleep'];
+
+    const [row] = app.buildHomeSessionRows();
+    expect(row.state).toBe('done');
+    expect(row.display).toBe('exited');
+    expect(row.pill).toBe('suspended');
+    expect(row.since).toEqual({ key: 'suspended', at: 50 });
+  });
+});
