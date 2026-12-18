@@ -30,10 +30,34 @@ import {
   buildForeignDockerAttachCommand,
   buildForeignRemoteAttachCommand,
 } from './foreign-tmux.js';
-import { execSync, exec, execFile } from 'node:child_process';
+import { execSync as rawExecSync, exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { isTmuxOptionCommand, noteTmuxRedrawAll } from './tmux-redraw-window.js';
 
-const execAsync = promisify(exec);
+const rawExecAsync = promisify(exec);
+
+// Every tmux option command repaints every client on the server, which each
+// session would read as its own activity: open the redraw window before the
+// command and again once it returned (the repaint follows the command).
+// See tmux-redraw-window.ts.
+const execAsync = (async (...args: Parameters<typeof rawExecAsync>) => {
+  const redraws = isTmuxOptionCommand(args[0]);
+  if (redraws) noteTmuxRedrawAll();
+  try {
+    return await rawExecAsync(...args);
+  } finally {
+    if (redraws) noteTmuxRedrawAll();
+  }
+}) as typeof rawExecAsync;
+const execSync = ((...args: Parameters<typeof rawExecSync>) => {
+  const redraws = isTmuxOptionCommand(args[0]);
+  if (redraws) noteTmuxRedrawAll();
+  try {
+    return rawExecSync(...args);
+  } finally {
+    if (redraws) noteTmuxRedrawAll();
+  }
+}) as typeof rawExecSync;
 import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { writeFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';

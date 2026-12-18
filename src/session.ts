@@ -72,6 +72,7 @@ import {
   type KeepWarmStatus,
 } from './types.js';
 import type { GitFetchStatus } from './git-fetch.js';
+import { isTmuxRedrawQuiet } from './tmux-redraw-window.js';
 import { resolveAndClaimOmpSessionId } from './utils/omp-session-resolver.js';
 import { claudeTranscriptExists } from './utils/claude-transcript.js';
 import { probePathKind } from './utils/bounded-path-probe.js';
@@ -1387,6 +1388,9 @@ export class Session extends EventEmitter {
    */
   private _markActivity(realAction = false): void {
     this._lastActivityAt = Date.now();
+    // A tmux option command repaints every attached client at once; that
+    // repaint is not this pane's activity (see tmux-redraw-window.ts).
+    if (!realAction && isTmuxRedrawQuiet(this._lastActivityAt)) return;
     if (realAction || Date.now() >= this._wireActivitySettleUntil) {
       this._wireActivityAt = this._lastActivityAt;
       this._wireActivitySettleUntil = 0;
