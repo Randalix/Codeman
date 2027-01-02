@@ -98,3 +98,35 @@ describe('closing a picture on a phone', () => {
     expect(popupPosition(1400, 900, 2)).toEqual({ left: 460, top: 260 });
   });
 });
+
+describe('opening a picture while the on-screen keyboard is up', () => {
+  function open(method: string, { touch = true, tagName = 'TEXTAREA' } = {}) {
+    const CodemanApp = function CodemanApp() {} as unknown as new () => Record<string, any>;
+    const active = { tagName, blur: vi.fn() };
+    const context = vm.createContext({
+      CodemanApp,
+      console,
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: { activeElement: active, getElementById: () => null, addEventListener: vi.fn() },
+      window: { matchMedia: () => ({ matches: touch }), addEventListener: vi.fn() },
+    });
+    vm.runInContext(read('panels-ui.js'), context, { filename: 'panels-ui.js' });
+    const app = new CodemanApp();
+    // No overlay in this page: each method stops right after its entry steps.
+    app.$ = () => null;
+    app._updateFolderPreviewNav = () => {};
+    app._previewFolderPath = () => null;
+    void app[method]('/tmp/a.png', 's1');
+    return active.blur;
+  }
+
+  // The terminal keeps focus on a hidden textarea, so the keyboard stayed up over the picture.
+  it.each(['openFilePreview', 'openFolderGrid', 'openPathSet'])('%s puts the keyboard away', (method) => {
+    expect(open(method)).toHaveBeenCalledOnce();
+  });
+
+  it('leaves focus alone with a mouse, and when no text field has it', () => {
+    expect(open('openFilePreview', { touch: false })).not.toHaveBeenCalled();
+    expect(open('openFilePreview', { tagName: 'BUTTON' })).not.toHaveBeenCalled();
+  });
+});

@@ -4123,6 +4123,18 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /**
+   * Put the on-screen keyboard away before a full-screen view opens. The terminal keeps
+   * focus on a hidden textarea, so a tapped link otherwise leaves the keyboard covering
+   * half the picture. Only where touch is the primary pointer: with a mouse or trackpad
+   * the keyboard is a real one, and the user types on after closing the view.
+   */
+  _dismissKeyboardForOverlay() {
+    if (!window.matchMedia?.('(hover: none) and (pointer: coarse)')?.matches) return;
+    const active = document.activeElement;
+    if (active?.isContentEditable || /^(INPUT|TEXTAREA)$/.test(active?.tagName || '')) active.blur();
+  },
+
+  /**
    * @param {object} [options]
    * @param {{folderId: string, name: string}} [options.folderFile] A file of a
    *   granted folder (folder grid): rendered from the folder's by-name routes, so
@@ -4130,6 +4142,7 @@ Object.assign(CodemanApp.prototype, {
    */
   async openFilePreview(filePath, sessionId = this.activeSessionId, attachmentId = null, options = {}) {
     if (!sessionId || !filePath) return;
+    this._dismissKeyboardForOverlay();
     const folderFile = options.folderFile || null;
     // Prev/next only while browsing a folder grid; a preview opened from anywhere
     // else ends that browsing.
@@ -4414,6 +4427,7 @@ Object.assign(CodemanApp.prototype, {
    */
   async openFolderGrid(folderPath, sessionId = this.activeSessionId) {
     if (!sessionId || !folderPath) return;
+    this._dismissKeyboardForOverlay();
     const overlay = this.$('folderGridOverlay');
     const body = this.$('folderGridBody');
     if (!overlay || !body) return;
@@ -4464,6 +4478,7 @@ Object.assign(CodemanApp.prototype, {
    */
   async openPathSet(pathText, sessionId = this.activeSessionId) {
     if (!sessionId || !pathText) return;
+    this._dismissKeyboardForOverlay();
     const overlay = this.$('folderGridOverlay');
     const body = this.$('folderGridBody');
     if (!overlay || !body) return;
