@@ -6104,10 +6104,14 @@ Object.assign(CodemanApp.prototype, {
 
     // Calculate position (cascade from center, with offset for multiple popups)
     const windowCount = this.imagePopups.size;
-    const centerX = (window.innerWidth - 600) / 2;
-    const centerY = (window.innerHeight - 500) / 2;
-    const offsetX = centerX + (windowCount % 5) * 30;
-    const offsetY = centerY + (windowCount % 5) * 30;
+    // Size as .image-popup-window renders it (600x500, capped at 90% of the screen). The
+    // clamp keeps the header, and with it the close button, on a phone's screen.
+    const popupW = Math.max(300, Math.min(600, window.innerWidth * 0.9));
+    const popupH = Math.max(250, Math.min(500, window.innerHeight * 0.9));
+    const freeX = Math.max(0, window.innerWidth - popupW);
+    const freeY = Math.max(0, window.innerHeight - popupH);
+    const offsetX = Math.min(freeX, freeX / 2 + (windowCount % 5) * 30);
+    const offsetY = Math.min(freeY, freeY / 2 + (windowCount % 5) * 30);
 
     // Get session name for display
     const session = this.sessions.get(sessionId);

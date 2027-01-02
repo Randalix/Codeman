@@ -2284,6 +2284,12 @@ html.mobile-init .file-browser-panel {
     display: none;
   }
 
+  /* The window starts at y=0, which is under the status bar in the iOS home-screen
+     app. iOS keeps taps there, so without this the close button is unreachable. */
+  .file-preview-overlay .file-preview-header {
+    padding-top: calc(0.5rem + var(--safe-area-top));
+  }
+
   .file-preview-editbar {
     padding-bottom: calc(0.4rem + var(--safe-area-bottom));
   }
@@ -3437,6 +3443,20 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
     padding: 0.15rem 0.25rem;
     align-items: center;
     justify-content: center;
+  }
+
+  /* Closing a picture is the only way out on touch (no Escape), so it gets a full
+     touch target. The negative margin keeps the header from growing with it. */
+  .file-preview-actions .file-preview-close {
+    min-width: 44px;
+    min-height: 44px;
+    margin: -0.4rem -0.6rem -0.4rem 0;
+    font-size: 1.5rem;
+  }
+
+  .image-popup-actions button {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   /* Simplify button hover states */
